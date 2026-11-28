@@ -20,6 +20,7 @@ import {
   Menu
 } from 'lucide-react';
 import HamburgerDrawer from '../components/HamburgerDrawer';
+import { persistCustomerSession, resolveCustomerSession } from '../utils/persistentVault';
 
 const TRANSLATIONS = {
   en: {
@@ -164,20 +165,20 @@ export default function HomeLookup() {
 
   // Auto-redirect if phone is already paired to a private customer account
   useEffect(() => {
-    try {
-      const boundId = localStorage.getItem('my_khata_customer_id');
-      if (boundId) {
+    let isMounted = true;
+    resolveCustomerSession().then((boundId) => {
+      if (isMounted && boundId) {
         navigate(`/tab/${encodeURIComponent(boundId)}`, { replace: true });
       }
-    } catch {}
+    }).catch(() => {});
+    return () => { isMounted = false; };
   }, [navigate]);
 
   // Permanent Device Binding: locks phone directly to customer tab
   const bindAndNavigate = useCallback((targetCustomerId, targetPath = null) => {
     if (!targetCustomerId) return;
     try {
-      localStorage.setItem('my_khata_customer_id', targetCustomerId);
-      document.cookie = `khata_customer_id=${encodeURIComponent(targetCustomerId)}; path=/; max-age=315360000; SameSite=Lax`;
+      persistCustomerSession(targetCustomerId);
     } catch (e) {
       console.warn('Binding error:', e);
     }

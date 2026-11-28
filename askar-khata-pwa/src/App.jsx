@@ -1,10 +1,11 @@
-import { Component, Suspense } from 'react';
+import { Component, Suspense, useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import CustomerTab from './pages/CustomerTab';
 import CustomerTabPreview from './pages/CustomerTabPreview';
 import HomeLookup from './pages/HomeLookup';
 import { KhataStatement } from './KhataStatement';
 import DevPortal from './pages/DevPortal';
+import { resolveCustomerSession } from './utils/persistentVault';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -71,33 +72,58 @@ class ErrorBoundary extends Component {
 
 /**
  * RootDispatcher: Direct-to-Balance Gateway for Laborers & Camp Patrons
- * Whenever the worker taps the PWA icon on their home screen (which loads '/'),
- * this dispatcher immediately checks persistent localStorage and 10-year cookies.
- * If configured previously by the shop owner, it bypasses all search/login screens
- * and directly renders the worker's personal live balance!
+ * Employs Triple-Lock Session Synchronization (LocalStorage + 10-Yr Cookie + Durable IndexedDB Vault)
+ * Guarantees zero auto-logouts across mobile browsers, WhatsApp webviews, and Play Store app.
  */
 function RootDispatcher() {
-  try {
-    // 1. Check persistent localStorage device binding
-    let savedId = localStorage.getItem('my_khata_customer_id');
+  const [resolvedId, setResolvedId] = useState(() => {
+    try {
+      // 1. Check persistent localStorage device binding
+      let savedId = localStorage.getItem('my_khata_customer_id');
 
-    // 2. Check 10-year cookie fallback (shared across PWA standalone & Safari/Chrome webviews)
-    if (!savedId) {
-      const match = document.cookie.match(/(?:^|;\s*)khata_customer_id=([^;]+)/);
-      if (match) savedId = decodeURIComponent(match[1]);
-    }
+      // 2. Check 10-year cookie fallback (shared across PWA standalone & Safari/Chrome webviews)
+      if (!savedId) {
+        const match = document.cookie.match(/(?:^|;\s*)khata_customer_id=([^;]+)/);
+        if (match) savedId = decodeURIComponent(match[1]);
+      }
 
-    // 3. Fallback to single previously viewed account cache
-    if (!savedId) {
-      const legacyId = localStorage.getItem('my_khata_id') || localStorage.getItem('khata_last_customer_id');
-      if (legacyId) savedId = legacyId;
-    }
+      // 3. Fallback to legacy single previously viewed account cache
+      if (!savedId) {
+        const legacyId = localStorage.getItem('my_khata_id') || localStorage.getItem('khata_last_customer_id');
+        if (legacyId) savedId = legacyId;
+      }
 
-    if (savedId) {
-      return <Navigate to={`/tab/${encodeURIComponent(savedId)}`} replace />;
+      return savedId || null;
+    } catch {
+      return null;
     }
-  } catch (e) {
-    console.warn('RootDispatcher device binding lookup error:', e);
+  });
+
+  const [checkingVault, setCheckingVault] = useState(!resolvedId);
+
+  useEffect(() => {
+    if (!resolvedId) {
+      resolveCustomerSession().then((id) => {
+        if (id) {
+          setResolvedId(id);
+        }
+        setCheckingVault(false);
+      }).catch(() => {
+        setCheckingVault(false);
+      });
+    }
+  }, [resolvedId]);
+
+  if (resolvedId) {
+    return <Navigate to={`/tab/${encodeURIComponent(resolvedId)}`} replace />;
+  }
+
+  if (checkingVault) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-emerald-400 font-bold text-sm tracking-wide">
+        Connecting to Khata...
+      </div>
+    );
   }
 
   return <HomeLookup />;

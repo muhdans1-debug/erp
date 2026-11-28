@@ -1,0 +1,39 @@
+{
+  "packageId": "bh.layali.app",
+  "host": "askar-khata-pwa.vercel.app",
+  "name": "Layali — Supermarket & Khata",
+  "launcherName": "Layali",
+  "themeColor": "#059669",
+  "navigationColor": "#022c22",
+  "backgroundColor": "#022c22",
+  "enableNotifications": true,
+  "startUrl": "/?source=twa",
+  "iconUrl": "https://askar-khata-pwa.vercel.app/pwa-512x512.png",
+  "maskableIconUrl": "https://askar-khata-pwa.vercel.app/pwa-512x512.png",
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "webManifestUrl": "https://askar-khata-pwa.vercel.app/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": {
+      "enabled": false
+    },
+    "playBilling": {
+      "enabled": false
+    }
+  },
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://askar-khata-pwa.vercel.app/",
+  "shareTarget": {
+    "enabled": false
+  },
+  "signingKey": {
+    "path": "../keys/layali-release-key.jks",
+    "alias": "layali-playstore"
+  }
+}

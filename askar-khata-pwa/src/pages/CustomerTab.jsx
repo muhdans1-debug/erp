@@ -52,6 +52,7 @@ import {
 } from '../utils/phoneLockAuth';
 import BenefitPayModal from '../components/BenefitPayModal';
 import { generateBenefitPayPayload } from '../utils/benefitPay';
+import { persistCustomerSession } from '../utils/persistentVault';
 
 const STORE_PHONE = '+97317000000';
 const STORE_WHATSAPP = '97336000000';
@@ -911,8 +912,7 @@ export default function CustomerTab() {
       if (!isDevSession) {
         try {
           const bindId = customerRecord.id || customerId;
-          localStorage.setItem('my_khata_customer_id', bindId);
-          document.cookie = `khata_customer_id=${encodeURIComponent(bindId)}; path=/; max-age=315360000; SameSite=Lax`;
+          persistCustomerSession(bindId);
           createReceiptDeviceToken(bindId);
         } catch {}
       }

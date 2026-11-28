@@ -16,6 +16,12 @@ export interface Env {
   DR_SYNC_SECRET?: string;
   DEVICE_TOKEN_SECRET?: string;
   BENEFIT_WEBHOOK_SECRET?: string;
+  WHATSAPP_TOKEN?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_WABA_ID?: string;
+  WHATSAPP_SENDER_PHONE?: string;
+  WHATSAPP_PWA_BASE_URL?: string;
+  WHATSAPP_WEBHOOK_VERIFY_TOKEN?: string;
 }
 
 let cachedClient: DbClient | null = null;

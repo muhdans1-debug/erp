@@ -1,0 +1,810 @@
+import { Hono } from 'hono';
+import { getDb, type Env, type DbClient } from '../db.ts';
+import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
+import { requireManagerAuth } from '../middleware/auth.ts';
+
+export const whatsappRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
+
+whatsappRouter.use('*', tenantMiddleware);
+
+const GRAPH_API_VERSION = 'v21.0';
+const DEFAULT_PWA_URL = 'https://askar-khata-pwa.vercel.app';
+const DEFAULT_WEBHOOK_VERIFY_TOKEN = 'askar_layali_webhook_secret_2026';
+
+/**
+ * Normalizes phone numbers to standard Bahrain / International format
+ * Example inputs: '33419252', '+973 3341 9252', '00973-3341-9252' -> '97333419252'
+ */
+export function normalizeBahrainPhone(rawPhone: string): string {
+  if (!rawPhone) return '';
+  const cleaned = String(rawPhone).replace(/\D/g, '');
+  if (!cleaned) return '';
+
+  if (cleaned.startsWith('973') && cleaned.length === 11) {
+    return cleaned;
+  }
+  if (cleaned.length === 8) {
+    return `973${cleaned}`;
+  }
+  if (cleaned.length === 9 && cleaned.startsWith('0')) {
+    return `973${cleaned.slice(1)}`;
+  }
+  if (cleaned.startsWith('00')) {
+    return cleaned.slice(2);
+  }
+  return cleaned;
+}
+
+/**
+ * Gets active WhatsApp configuration from Cloudflare Worker environment bindings
+ */
+export function getWhatsAppConfig(env: Env) {
+  const token = (env.WHATSAPP_TOKEN || '').trim();
+  const phoneNumberId = (env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
+  const wabaId = (env.WHATSAPP_WABA_ID || '').trim();
+  const pwaBaseUrl = (env.WHATSAPP_PWA_BASE_URL || DEFAULT_PWA_URL).trim().replace(/\/+$/, '');
+  const verifyToken = (env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || DEFAULT_WEBHOOK_VERIFY_TOKEN).trim();
+
+  const isConfigured = Boolean(token && phoneNumberId);
+  return {
+    token,
+    phoneNumberId,
+    wabaId,
+    pwaBaseUrl,
+    verifyToken,
+    isConfigured
+  };
+}
+
+/**
+ * Sends a raw text message via Meta WhatsApp Cloud API
+ */
+export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody: string) {
+  const config = getWhatsAppConfig(env);
+  const normalizedTo = normalizeBahrainPhone(toPhone);
+
+  if (!normalizedTo) {
+    return { success: false, error: 'Invalid or missing recipient phone number', to: '' };
+  }
+
+  // Fallback to Simulation Mode if credentials are not configured
+  if (!config.isConfigured) {
+    console.log(`📱 [WhatsApp SIMULATOR] To: +${normalizedTo}\n${messageBody}\n-----------------------------------`);
+    return {
+      success: true,
+      simulated: true,
+      messageId: `wamid.sim_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      to: normalizedTo
+    };
+  }
+
+  const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'text',
+    text: {
+      preview_url: true,
+      body: messageBody
+    }
+  };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      const metaError = data?.error || null;
+      const errorMsg = metaError?.message || `HTTP ${res.status} ${res.statusText}`;
+      console.warn(`⚠️ [WhatsApp API Warning] Could not dispatch to +${normalizedTo}: ${errorMsg}`, metaError || '');
+      return {
+        success: false,
+        simulated: false,
+        error: errorMsg,
+        metaError,
+        to: normalizedTo
+      };
+    }
+
+    const msgId = data?.messages?.[0]?.id || `wamid.${Date.now()}`;
+    console.log(`✅ [WhatsApp LIVE SENT] Message dispatched to +${normalizedTo} (ID: ${msgId})`);
+    return {
+      success: true,
+      simulated: false,
+      messageId: msgId,
+      to: normalizedTo
+    };
+  } catch (err: any) {
+    const errorMsg = err?.message || 'Network error';
+    console.warn(`⚠️ [WhatsApp Network Warning] Failed to reach Meta Graph API: ${errorMsg}`);
+    return {
+      success: false,
+      simulated: false,
+      error: errorMsg,
+      to: normalizedTo
+    };
+  }
+}
+
+/**
+ * Logs every WhatsApp dispatch into WhatsAppMessageLog database table
+ */
+export async function logWhatsAppMessage(db: DbClient, {
+  id,
+  tenantId = 'tenant_askar_01',
+  customerId,
+  customerName,
+  phone,
+  messageType,
+  status = 'SENT',
+  errorMessage = null,
+  pwaLink = null,
+  balanceSnapshot = 0.0
+}: {
+  id?: string;
+  tenantId?: string;
+  customerId: string;
+  customerName: string;
+  phone: string;
+  messageType: string;
+  status?: string;
+  errorMessage?: string | null;
+  pwaLink?: string | null;
+  balanceSnapshot?: number;
+}) {
+  try {
+    const logId = id || `wa_log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await db.execute({
+      sql: `INSERT OR REPLACE INTO WhatsAppMessageLog (
+        id, tenantId, customerId, customerName, phone, messageType, status,
+        sentAt, errorMessage, pwaLink, balanceSnapshot, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      args: [
+        logId,
+        tenantId,
+        customerId || 'unknown',
+        customerName || '',
+        phone || '',
+        messageType || 'CUSTOM',
+        status,
+        errorMessage,
+        pwaLink,
+        balanceSnapshot
+      ]
+    });
+    return logId;
+  } catch (err: any) {
+    console.warn('⚠️ [WhatsApp Log Error]:', err?.message);
+    return null;
+  }
+}
+
+/**
+ * Updates WhatsApp message delivery status from Meta Webhook
+ * Lifecycle transitions: SENT -> DELIVERED -> READ (or FAILED)
+ */
+export async function updateWhatsAppMessageStatus(db: DbClient, {
+  wamid,
+  status,
+  timestamp,
+  errorMessage = null
+}: {
+  wamid: string;
+  status: string;
+  timestamp?: string | number;
+  errorMessage?: string | null;
+}) {
+  if (!wamid) return false;
+  try {
+    const normalizedStatus = String(status || '').toUpperCase();
+    const tsIso = timestamp 
+      ? (!isNaN(Number(timestamp)) ? new Date(Number(timestamp) * 1000).toISOString() : new Date(timestamp).toISOString())
+      : new Date().toISOString();
+    
+    let statusSql = '';
+    const args: any[] = [normalizedStatus];
+
+    if (normalizedStatus === 'DELIVERED') {
+      statusSql = `, deliveredAt = ?`;
+      args.push(tsIso);
+    } else if (normalizedStatus === 'READ') {
+      statusSql = `, readAt = ?`;
+      args.push(tsIso);
+    } else if (normalizedStatus === 'FAILED') {
+      statusSql = `, failedAt = ?, errorMessage = ?`;
+      args.push(tsIso, errorMessage || 'Delivery failed');
+    }
+
+    args.push(tsIso, wamid); // for updatedAt and WHERE id = ?
+
+    const res = await db.execute({
+      sql: `UPDATE WhatsAppMessageLog SET status = ?${statusSql}, updatedAt = ? WHERE id = ?`,
+      args
+    });
+
+    return (res.rowsAffected || 0) > 0;
+  } catch (err: any) {
+    console.warn('⚠️ [WhatsApp Status Update Error]:', err?.message);
+    return false;
+  }
+}
+
+/**
+ * 1. ONBOARDING MESSAGE (Message 1)
+ */
+export async function sendOnboardingMessage(env: Env, db: DbClient, customer: any) {
+  if (!customer) return { success: false, error: 'No customer provided' };
+
+  const phone = customer.phone || customer.mobile;
+  const custName = (customer.name || 'Valued Customer').trim();
+  const customerId = customer.id || customer.access_token;
+  const config = getWhatsAppConfig(env);
+  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const balance = Number(customer.balance || 0);
+
+  if (!phone || String(phone).trim().length < 7) {
+    const failId = `wa_nophone_${customerId}_${Date.now()}`;
+    await logWhatsAppMessage(db, {
+      id: failId,
+      customerId,
+      customerName: custName,
+      phone: '',
+      messageType: 'ONBOARDING',
+      status: 'FAILED',
+      errorMessage: 'Customer has no valid phone number registered',
+      pwaLink: pwaTabLink,
+      balanceSnapshot: balance
+    });
+    return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
+  }
+
+  const messageText = 
+`🛒 *Layali Askar Coldstore*
+
+Hello *${custName}*,
+Your Khata grocery account is now ready!
+
+📱 *Open your digital card here:*
+${pwaTabLink}
+
+• Check your daily purchases
+• Check your balance anytime
+• Pay easily with BenefitPay
+
+Thank you!
+*Layali Askar Coldstore, Bahrain*`;
+
+  const sendRes = await sendWhatsAppMessage(env, phone, messageText);
+  const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
+
+  await logWhatsAppMessage(db, {
+    id: logId,
+    customerId,
+    customerName: custName,
+    phone: sendRes.to || normalizeBahrainPhone(phone),
+    messageType: 'ONBOARDING',
+    status: sendRes.success ? 'SENT' : 'FAILED',
+    errorMessage: sendRes.error || null,
+    pwaLink: pwaTabLink,
+    balanceSnapshot: balance
+  });
+
+  return {
+    ...sendRes,
+    logId
+  };
+}
+
+/**
+ * 2. PRE-PAYROLL / PRE-PAYDAY STATEMENT MESSAGE (Message 2)
+ */
+export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, customer: any, balanceAmount?: number) {
+  if (!customer) return { success: false, error: 'No customer provided' };
+
+  const phone = customer.phone || customer.mobile;
+  const custName = (customer.name || 'Valued Customer').trim();
+  const customerId = customer.id || customer.access_token;
+  const config = getWhatsAppConfig(env);
+  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const pwaStatementLink = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+  const balNum = Number(balanceAmount !== undefined ? balanceAmount : (customer.balance || 0));
+  const formattedBal = balNum.toFixed(3);
+
+  if (!phone || String(phone).trim().length < 7) {
+    const failId = `wa_nophone_${customerId}_${Date.now()}`;
+    await logWhatsAppMessage(db, {
+      id: failId,
+      customerId,
+      customerName: custName,
+      phone: '',
+      messageType: 'PRE_PAYDAY_STATEMENT',
+      status: 'FAILED',
+      errorMessage: 'Customer has no valid phone number registered',
+      pwaLink: pwaStatementLink,
+      balanceSnapshot: balNum
+    });
+    return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
+  }
+
+  const messageText = 
+`📋 *Layali Askar Coldstore*
+
+Hello *${custName}*,
+Reminder: Tomorrow is salary / payday.
+
+💰 *Total Bill Due:* *BD ${formattedBal}*
+
+📄 *View Bill & Download PDF:*
+${pwaStatementLink}
+
+📱 *Open Digital Card:*
+${pwaTabLink}
+
+You can pay at the counter or via BenefitPay.
+Thank you!
+*Layali Askar Coldstore, Bahrain*`;
+
+  const sendRes = await sendWhatsAppMessage(env, phone, messageText);
+  const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
+
+  await logWhatsAppMessage(db, {
+    id: logId,
+    customerId,
+    customerName: custName,
+    phone: sendRes.to || normalizeBahrainPhone(phone),
+    messageType: 'PRE_PAYDAY_STATEMENT',
+    status: sendRes.success ? 'SENT' : 'FAILED',
+    errorMessage: sendRes.error || null,
+    pwaLink: pwaStatementLink,
+    balanceSnapshot: balNum
+  });
+
+  return {
+    ...sendRes,
+    logId
+  };
+}
+
+/**
+ * Pre-Payday Batch Runner
+ */
+export async function runPrePaydayBatch(env: Env, db: DbClient) {
+  const now = new Date();
+  const bahrainOffsetMs = 3 * 60 * 60 * 1000;
+  const bahrainNow = new Date(now.getTime() + bahrainOffsetMs);
+  const tomorrow = new Date(bahrainNow.getTime() + 24 * 60 * 60 * 1000);
+
+  const tomorrowDayOfMonth = tomorrow.getUTCDate();
+  const todayDateStr = bahrainNow.toISOString().slice(0, 10);
+
+  try {
+    const res = await db.execute({
+      sql: `SELECT id, name, phone, COALESCE(balance, 0.0) AS balance, 
+                   COALESCE(payday_day_of_month, 28) AS payday_day_of_month,
+                   last_pre_payday_whatsapp_date
+            FROM Customer
+            WHERE COALESCE(payday_day_of_month, 28) = ?
+              AND phone IS NOT NULL 
+              AND TRIM(phone) != ''
+              AND COALESCE(balance, 0.0) > 0
+              AND (last_pre_payday_whatsapp_date IS NULL OR last_pre_payday_whatsapp_date != ?)`,
+      args: [tomorrowDayOfMonth, todayDateStr]
+    });
+
+    const candidates = res.rows || [];
+    const results: any[] = [];
+    for (const customer of candidates) {
+      const sendRes = await sendPrePaydayStatementMessage(env, db, customer, Number(customer.balance || 0));
+      if (sendRes.success) {
+        await db.execute({
+          sql: `UPDATE Customer SET last_pre_payday_whatsapp_date = ? WHERE id = ?`,
+          args: [todayDateStr, customer.id]
+        }).catch(() => {});
+      }
+      results.push({
+        customerId: customer.id,
+        name: customer.name,
+        phone: customer.phone,
+        balance: customer.balance,
+        status: sendRes.success ? 'SENT' : 'FAILED',
+        error: sendRes.error || null,
+        messageId: (sendRes as any).messageId || null
+      });
+    }
+
+    return {
+      success: true,
+      todayDate: todayDateStr,
+      targetPayday: tomorrowDayOfMonth,
+      totalChecked: candidates.length,
+      dispatched: results.filter(r => r.status === 'SENT').length,
+      details: results
+    };
+  } catch (err: any) {
+    console.error('❌ [WhatsApp Pre-Payday Error]:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+/**
+ * Batch Onboards Existing Customers
+ */
+export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
+  dryRun = false,
+  limit = 200,
+  delayMs = 200
+}: {
+  dryRun?: boolean;
+  limit?: number;
+  delayMs?: number;
+} = {}) {
+  try {
+    const query = `
+      SELECT c.id, c.name, c.phone, COALESCE(c.balance, 0.0) AS balance,
+             (SELECT COUNT(*) FROM WhatsAppMessageLog l 
+              WHERE l.customerId = c.id 
+                AND l.messageType = 'ONBOARDING' 
+                AND l.status IN ('SENT', 'DELIVERED', 'READ')) AS onboardedCount
+      FROM Customer c
+      ORDER BY c.name ASC
+    `;
+    const res = await db.execute(query);
+    const allCustomers = res.rows || [];
+
+    const needingOnboard = allCustomers.filter(c => Number(c.onboardedCount || 0) === 0);
+    const withPhone = needingOnboard.filter(c => c.phone && String(c.phone).trim().length >= 7);
+    const missingPhone = needingOnboard.filter(c => !c.phone || String(c.phone).trim().length < 7);
+
+    if (dryRun) {
+      return {
+        success: true,
+        dryRun: true,
+        totalCustomers: allCustomers.length,
+        alreadyOnboardedCount: allCustomers.length - needingOnboard.length,
+        eligibleToSend: withPhone.length,
+        missingPhoneCount: missingPhone.length,
+        eligibleCustomers: withPhone.slice(0, 50).map(c => ({
+          id: c.id,
+          name: c.name,
+          phone: c.phone,
+          balance: c.balance
+        })),
+        missingPhoneCustomers: missingPhone.slice(0, 50).map(c => ({
+          id: c.id,
+          name: c.name,
+          balance: c.balance
+        }))
+      };
+    }
+
+    const targetBatch = withPhone.slice(0, limit);
+    const results: any[] = [];
+    let sentCount = 0;
+    let failCount = 0;
+
+    for (const customer of targetBatch) {
+      const sendRes = await sendOnboardingMessage(env, db, customer);
+      if (sendRes.success) {
+        sentCount++;
+      } else {
+        failCount++;
+      }
+      results.push({
+        customerId: customer.id,
+        name: customer.name,
+        phone: customer.phone,
+        success: sendRes.success,
+        messageId: (sendRes as any).messageId || null,
+        error: sendRes.error || null
+      });
+
+      if (delayMs > 0 && targetBatch.length > 1) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
+    }
+
+    return {
+      success: true,
+      dryRun: false,
+      totalCustomers: allCustomers.length,
+      alreadyOnboardedCount: allCustomers.length - needingOnboard.length,
+      attemptedCount: targetBatch.length,
+      sentCount,
+      failCount,
+      missingPhoneCount: missingPhone.length,
+      results
+    };
+  } catch (err: any) {
+    console.error('❌ [WhatsApp Batch Onboarding Error]:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+/**
+ * WhatsApp Delivery Analytics & Telemetry Engine
+ */
+export async function getWhatsAppAnalytics(db: DbClient) {
+  try {
+    const statsRes = await db.execute(`
+      SELECT 
+        COUNT(*) AS totalLogged,
+        SUM(CASE WHEN status IN ('SENT', 'DELIVERED', 'READ') THEN 1 ELSE 0 END) AS totalSent,
+        SUM(CASE WHEN status IN ('DELIVERED', 'READ') THEN 1 ELSE 0 END) AS totalDelivered,
+        SUM(CASE WHEN status = 'READ' THEN 1 ELSE 0 END) AS totalRead,
+        SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS totalFailed
+      FROM WhatsAppMessageLog
+    `);
+    const stats = statsRes.rows?.[0] || {};
+    const totalSent = Number(stats.totalSent || 0);
+    const totalDelivered = Number(stats.totalDelivered || 0);
+    const totalRead = Number(stats.totalRead || 0);
+    const totalFailed = Number(stats.totalFailed || 0);
+    const totalLogged = Number(stats.totalLogged || 0);
+
+    const custRes = await db.execute(`
+      SELECT 
+        COUNT(*) AS totalCustomers,
+        SUM(CASE WHEN phone IS NOT NULL AND TRIM(phone) != '' THEN 1 ELSE 0 END) AS customersWithPhone
+      FROM Customer
+    `);
+    const custStats = custRes.rows?.[0] || {};
+    const totalCustomers = Number(custStats.totalCustomers || 0);
+    const customersWithPhone = Number(custStats.customersWithPhone || 0);
+    const customersWithoutPhone = Math.max(0, totalCustomers - customersWithPhone);
+
+    const onboardedRes = await db.execute(`
+      SELECT COUNT(DISTINCT customerId) AS onboardedCustomers
+      FROM WhatsAppMessageLog
+      WHERE messageType = 'ONBOARDING' AND status IN ('SENT', 'DELIVERED', 'READ')
+    `);
+    const onboardedCustomers = Number(onboardedRes.rows?.[0]?.onboardedCustomers || 0);
+
+    const deliveryRatePct = totalSent > 0 ? ((totalDelivered / totalSent) * 100).toFixed(1) : '100.0';
+    const readRatePct = totalDelivered > 0 ? ((totalRead / totalDelivered) * 100).toFixed(1) : '0.0';
+    const phoneCoveragePct = totalCustomers > 0 ? ((customersWithPhone / totalCustomers) * 100).toFixed(1) : '0.0';
+
+    const typeRes = await db.execute(`
+      SELECT messageType, COUNT(*) as count 
+      FROM WhatsAppMessageLog 
+      GROUP BY messageType
+    `);
+    const breakdownByType: Record<string, number> = {};
+    (typeRes.rows || []).forEach(r => {
+      breakdownByType[String(r.messageType)] = Number(r.count);
+    });
+
+    const logsRes = await db.execute(`
+      SELECT id, tenantId, customerId, customerName, phone, messageType, status,
+             sentAt, deliveredAt, readAt, failedAt, errorMessage, pwaLink, balanceSnapshot, createdAt
+      FROM WhatsAppMessageLog
+      ORDER BY createdAt DESC
+      LIMIT 100
+    `);
+
+    return {
+      success: true,
+      metrics: {
+        totalSent,
+        totalDelivered,
+        totalRead,
+        totalFailed,
+        totalLogged,
+        deliveryRatePct: Number(deliveryRatePct),
+        readRatePct: Number(readRatePct),
+        totalCustomers,
+        customersWithPhone,
+        customersWithoutPhone,
+        phoneCoveragePct: Number(phoneCoveragePct),
+        onboardedCustomers
+      },
+      breakdownByType,
+      recentLogs: logsRes.rows || []
+    };
+  } catch (err: any) {
+    console.error('❌ [WhatsApp Analytics Error]:', err);
+    return { success: false, error: err?.message };
+  }
+}
+
+/**
+ * Retries a previously failed message
+ */
+export async function retryFailedMessage(env: Env, db: DbClient, logId: string) {
+  try {
+    const res = await db.execute({
+      sql: `SELECT * FROM WhatsAppMessageLog WHERE id = ? LIMIT 1`,
+      args: [logId]
+    });
+    const logEntry: any = res.rows?.[0];
+    if (!logEntry) {
+      return { success: false, error: 'Message log not found' };
+    }
+
+    const custRes = await db.execute({
+      sql: `SELECT * FROM Customer WHERE id = ? LIMIT 1`,
+      args: [logEntry.customerId]
+    });
+    const customer: any = custRes.rows?.[0];
+    if (!customer) {
+      return { success: false, error: 'Associated customer not found in database' };
+    }
+
+    let retryRes: any;
+    if (logEntry.messageType === 'ONBOARDING') {
+      retryRes = await sendOnboardingMessage(env, db, customer);
+    } else {
+      retryRes = await sendPrePaydayStatementMessage(env, db, customer, logEntry.balanceSnapshot || customer.balance);
+    }
+
+    return {
+      success: retryRes.success,
+      originalLogId: logId,
+      newResult: retryRes
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message };
+  }
+}
+
+/* ========================================================================= */
+/*                          HONO ROUTE DEFINITIONS                           */
+/* ========================================================================= */
+
+// 1. WhatsApp Configuration & Service Status
+whatsappRouter.get('/status', async (c) => {
+  const config = getWhatsAppConfig(c.env);
+  return c.json({
+    success: true,
+    service: 'Meta WhatsApp Cloud API (v21.0)',
+    isConfigured: config.isConfigured,
+    phoneNumberId: config.phoneNumberId ? `...${config.phoneNumberId.slice(-4)}` : null,
+    wabaId: config.wabaId ? `...${config.wabaId.slice(-4)}` : null,
+    pwaBaseUrl: config.pwaBaseUrl,
+    mode: config.isConfigured ? 'LIVE_META' : 'SIMULATION'
+  });
+});
+
+// 2. Meta Webhook Verification Endpoint (GET)
+whatsappRouter.get('/webhook', async (c) => {
+  const config = getWhatsAppConfig(c.env);
+  const mode = c.req.query('hub.mode');
+  const token = c.req.query('hub.verify_token');
+  const challenge = c.req.query('hub.challenge');
+
+  if (mode === 'subscribe' && token === config.verifyToken) {
+    console.log('✅ [WhatsApp Webhook] Meta challenge successfully verified on Edge Worker.');
+    return c.text(challenge || '', 200);
+  } else {
+    console.warn('⚠️ [WhatsApp Webhook] Verification token mismatch:', { mode, tokenReceived: token });
+    return c.text('Forbidden: Token mismatch', 403);
+  }
+});
+
+// 3. Meta Webhook Event Notification Endpoint (POST)
+whatsappRouter.post('/webhook', async (c) => {
+  try {
+    const db = getDb(c.env);
+    const body: any = await c.req.json().catch(() => ({}));
+    const entries = body.entry || [];
+    let processedCount = 0;
+
+    for (const entry of entries) {
+      const changes = entry.changes || [];
+      for (const change of changes) {
+        const val = change.value || {};
+
+        if (val.statuses && Array.isArray(val.statuses)) {
+          for (const st of val.statuses) {
+            const wamid = st.id;
+            const rawStatus = (st.status || '').toUpperCase();
+            const timestamp = st.timestamp;
+            const errorMessage = st.errors ? JSON.stringify(st.errors) : null;
+
+            if (wamid && rawStatus) {
+              await updateWhatsAppMessageStatus(db, {
+                wamid,
+                status: rawStatus,
+                timestamp,
+                errorMessage
+              });
+              processedCount++;
+            }
+          }
+        }
+
+        if (val.messages && Array.isArray(val.messages)) {
+          for (const msg of val.messages) {
+            console.log(`💬 [WhatsApp Inbound from +${msg.from}]:`, msg.text?.body || msg.type);
+          }
+        }
+      }
+    }
+
+    return c.json({ success: true, processed: processedCount }, 200);
+  } catch (err: any) {
+    console.error('❌ [WhatsApp Webhook Error]:', err);
+    return c.json({ success: false, error: err?.message }, 200);
+  }
+});
+
+// 4. WhatsApp Delivery Analytics & KPI Telemetry
+whatsappRouter.get('/analytics', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const analytics = await getWhatsAppAnalytics(db);
+  return c.json(analytics);
+});
+
+// 5. Batch Onboarding for Existing Customers (Preview & Run)
+whatsappRouter.post('/batch-onboard-existing', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const body: any = await c.req.json().catch(() => ({}));
+  const { dryRun = false, limit = 200, delayMs = 200 } = body;
+
+  const result = await batchOnboardExistingCustomers(c.env, db, {
+    dryRun: Boolean(dryRun),
+    limit: Number(limit) || 200,
+    delayMs: Number(delayMs) || 200
+  });
+
+  return c.json(result);
+});
+
+// 6. Retry / Resend a Message
+whatsappRouter.post('/retry/:logId', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const logId = c.req.param('logId') || '';
+  const result = await retryFailedMessage(c.env, db, logId);
+  return c.json(result);
+});
+
+// 7. Manual Trigger: Send Onboarding Message (Message 1)
+whatsappRouter.post('/send-onboarding/:customerId', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const customerId = c.req.param('customerId') || '';
+
+  const custRes = await db.execute({
+    sql: `SELECT id, name, phone, COALESCE(balance, 0.0) AS balance FROM Customer WHERE id = ? LIMIT 1`,
+    args: [customerId]
+  });
+  const customer: any = custRes.rows?.[0];
+  if (!customer) {
+    return c.json({ success: false, error: 'Customer not found' }, 404);
+  }
+
+  const res = await sendOnboardingMessage(c.env, db, customer);
+  return c.json(res);
+});
+
+// 8. Manual Trigger: Send Pre-Payday Statement Message (Message 2)
+whatsappRouter.post('/send-pre-payday/:customerId', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const customerId = c.req.param('customerId') || '';
+
+  const custRes = await db.execute({
+    sql: `SELECT id, name, phone, COALESCE(balance, 0.0) AS balance FROM Customer WHERE id = ? LIMIT 1`,
+    args: [customerId]
+  });
+  const customer: any = custRes.rows?.[0];
+  if (!customer) {
+    return c.json({ success: false, error: 'Customer not found' }, 404);
+  }
+
+  const res = await sendPrePaydayStatementMessage(c.env, db, customer, Number(customer.balance || 0));
+  return c.json(res);
+});
+
+// 9. Batch Trigger: Run Pre-Payday Check
+whatsappRouter.post('/send-pre-payday-reminders', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const result = await runPrePaydayBatch(c.env, db);
+  return c.json(result);
+});

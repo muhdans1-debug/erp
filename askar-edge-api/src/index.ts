@@ -15,6 +15,7 @@ import { procurementRouter } from './routes/procurement.ts';
 import { hardwareRouter } from './routes/hardware.ts';
 import { resilienceRouter } from './routes/resilience.ts';
 import { imagesRouter } from './routes/images.ts';
+import { whatsappRouter } from './routes/whatsapp.ts';
 import { getMasterServerTimeInfo, getRegionalIsoString } from './utils/time.ts';
 
 const app = new Hono<{ Bindings: Env; Variables: TenantContext }>();
@@ -691,6 +692,10 @@ app.route('/', resilienceRouter);
 // Produce & Product Image CDN (Cloudflare R2 Dual-Asset Storage)
 app.route('/api/images', imagesRouter);
 app.route('/images', imagesRouter);
+
+// WhatsApp Meta Cloud API (v21.0), Webhooks & Delivery Analytics
+app.route('/api/whatsapp', whatsappRouter);
+app.route('/whatsapp', whatsappRouter);
 
 // Procurement Distributors & Automation Trigger
 app.get('/api/distributors', async (c) => {

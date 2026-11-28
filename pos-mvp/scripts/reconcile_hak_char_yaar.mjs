@@ -3,7 +3,14 @@ import fs from 'fs';
 import path from 'path';
 
 const url = 'libsql://askar-pos-primary-muhdans1.aws-ap-south-1.turso.io';
-const authToken = 'eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTM5MDgyNDAsImlkIjoiMDFhMTg0YjgtMjIwMS03YzJhLThlY2EtZDVkNDcyZjkxZGRlIiwia2lkIjoiQ0cxaFB3c3d5VWgwUlE5dzNZRDZRRmxuYk9rWUNCYklfVWJkSEhXS1hNNCIsInJpZCI6Ijk3MzEwYzA5LTMxYjUtNDNkNi1hY2ViLWNmYWY1MTIzZDRkNSJ9.U5P8GYK31KnUbgtrdvNKwau-ARB17g-Zk3PFBkz_Olu3DV5QQaFFTwbylLPV_LZMDwzwwJr-2lOelcD3IWyjAg';
+
+const envContent = fs.readFileSync('pos-mvp/.env', 'utf8');
+let authToken = '';
+for (const line of envContent.split('\n')) {
+  if (line.startsWith('TURSO_AUTH_TOKEN=')) {
+    authToken = line.split('=')[1].trim().replace(/^['"]|['"]$/g, '');
+  }
+}
 
 const client = createClient({ url, authToken });
 

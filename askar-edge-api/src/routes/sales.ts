@@ -1066,13 +1066,13 @@ const handleVoidSaleEdge = async (c: any) => {
               args: [ledgerEntry.id]
             },
             {
-              sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, sale_id)
-                    VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?)`,
-              args: [revId, customerId, reversalDelta, `VOID-${ledgerEntry.reference || cleanId}`, ledgerEntry.tenantId || 'tenant_askar_01', subType, ledgerEntry.sale_id || null]
+              sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, sale_id, mess_id)
+                    VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?, ?)`,
+              args: [revId, customerId, reversalDelta, `VOID-${ledgerEntry.reference || cleanId}`, ledgerEntry.tenantId || 'tenant_askar_01', subType, ledgerEntry.sale_id || null, ledgerEntry.mess_id || null]
             },
             {
-              sql: `UPDATE Customer SET balance = MAX(0, balance + ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
-              args: [reversalDelta, customerId]
+              sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+              args: [customerId, customerId]
             }
           ];
 

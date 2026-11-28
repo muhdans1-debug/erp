@@ -53,14 +53,14 @@ khataRouter.get('/customers', async (c) => {
       db.execute({
         sql: `SELECT mess_id, ROUND(COALESCE(SUM(amount), 0), 3) as totalBalance, COUNT(DISTINCT customerId) as memberCount
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY mess_id`,
         args: []
       }).catch(() => ({ rows: [] })),
       db.execute({
         sql: `SELECT customerId, ROUND(COALESCE(SUM(amount), 0), 3) as messShare
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY customerId`,
         args: []
       }).catch(() => ({ rows: [] }))
@@ -191,14 +191,14 @@ async function getKhataLedger(c: any) {
       db.execute({
         sql: `SELECT mess_id, ROUND(COALESCE(SUM(amount), 0), 3) as totalBalance, COUNT(DISTINCT customerId) as memberCount
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY mess_id`,
         args: []
       }).catch(() => ({ rows: [] })),
       db.execute({
         sql: `SELECT customerId, ROUND(COALESCE(SUM(amount), 0), 3) as messShare
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY customerId`,
         args: []
       }).catch(() => ({ rows: [] }))
@@ -303,7 +303,7 @@ async function getKhataJournal(c: any) {
 
   const whereClauses = [
     "((kl.timestamp BETWEEN ? AND ?) OR (datetime(kl.timestamp) BETWEEN datetime(?) AND datetime(?)))",
-    "(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%')"
+    "(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%' AND kl.type != 'VOIDED' AND kl.reference NOT LIKE 'VOIDED-%')"
   ];
   const baseArgs = [startIso, endIso, startIso, endIso];
 
@@ -2815,14 +2815,14 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
       db.execute({
         sql: `SELECT mess_id, ROUND(COALESCE(SUM(amount), 0), 3) as totalBalance
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY mess_id`,
         args: []
       }),
       db.execute({
         sql: `SELECT mess_id, customerId, ROUND(COALESCE(SUM(amount), 0), 3) as balance
               FROM KhataLedger
-              WHERE mess_id IS NOT NULL AND mess_id != ''
+              WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY mess_id, customerId`,
         args: []
       })
@@ -4183,23 +4183,24 @@ const handleVoidLedgerEntryEdge = async (c: any) => {
 
     const revId = `tx_rev_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     statements.push({
-      sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, notes)
-            VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?)`,
+      sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, mess_id, notes)
+            VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?, ?)`,
       args: [
         revId,
         customerId,
         reversalDelta,
         `REV-${String(entry.id || '').slice(-8)}`,
         entry.tenantId || 'tenant_askar_01',
-        entry.subledger_type || 'PERSONAL',
+        entry.subledger_type || (entry.mess_id ? 'MESS_SHARE' : 'PERSONAL'),
+        entry.mess_id || null,
         `Reversal for voided ledger entry ${entry.id}: ${reason}`
       ]
     });
 
     if (customerId) {
       statements.push({
-        sql: `UPDATE Customer SET balance = MAX(0, balance + ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
-        args: [reversalDelta, customerId]
+        sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        args: [customerId, customerId]
       });
     }
 

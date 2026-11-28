@@ -96,7 +96,7 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
     const mTotRes = await db.execute(`
       SELECT mess_id, ROUND(COALESCE(SUM(amount), 0), 3) as totalBalance, COUNT(DISTINCT customerId) as memberCount
       FROM KhataLedger
-      WHERE mess_id IS NOT NULL AND mess_id != ''
+      WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
       GROUP BY mess_id
     `);
     for (const r of mTotRes.rows || []) {
@@ -113,7 +113,7 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
     const shareRes = await db.execute(`
       SELECT customerId, mess_id, ROUND(COALESCE(SUM(amount), 0), 3) as share
       FROM KhataLedger
-      WHERE mess_id IS NOT NULL AND mess_id != ''
+      WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
       GROUP BY customerId, mess_id
     `);
     for (const r of shareRes.rows || []) {

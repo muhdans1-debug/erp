@@ -83,7 +83,8 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
             body: JSON.stringify({
               amount: parsedAmount,
               reference: reference.trim() || 'Previous Physical Book Balance',
-              managerPin: managerPin || '1234'
+              managerPin: managerPin || '1234',
+              idempotencyKey: `OB_CUST_${customer.id}_${Math.round(parsedAmount * 1000)}`
             }),
             signal: AbortSignal.timeout(4500)
           });

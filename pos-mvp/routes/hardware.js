@@ -941,6 +941,24 @@ fastify.post('/api/nfc/mess-groups', async (request, reply) => {
 
       // 3. Post Previous Book Balance using Zero-Fils Drift Odd-Member Split Algorithm
       if (cleanPrevBalance > 0 && Array.isArray(member_ids) && member_ids.length > 0) {
+        // Idempotency check: prevent duplicate migration within 60s
+        const dupCheck = await db.execute({
+          sql: `SELECT id FROM KhataLedger 
+                WHERE mess_id = ? AND type = 'OPENING_BALANCE'
+                  AND (created_at >= datetime('now', '-60 seconds') OR timestamp >= datetime('now', '-60 seconds'))
+                LIMIT 1`,
+          args: [messId]
+        });
+        if (dupCheck.rows && dupCheck.rows.length > 0) {
+          fastify.log.warn(`Suppressed duplicate opening balance submission for mess ${messId}`);
+          return reply.send({
+            success: true,
+            message: 'Duplicate opening balance submission suppressed (idempotency guard)',
+            duplicateSuppressed: true,
+            messGroup: { id: messId, name: cleanName }
+          });
+        }
+
         const totalFils = Math.round(cleanPrevBalance * 1000);
         const baseFils = Math.floor(totalFils / member_ids.length);
         const remainderFils = totalFils % member_ids.length;

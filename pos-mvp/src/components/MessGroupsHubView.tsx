@@ -149,7 +149,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       const payload = {
         previousBalance: amt,
         description: addBalanceDescription.trim() || undefined,
-        member_ids: balanceModalGroup.members.map((m: MessMemberItem) => m.id)
+        member_ids: balanceModalGroup.members.map((m: MessMemberItem) => m.id),
+        idempotencyKey: `OB_MESS_${balanceModalGroup.id}_${Math.round(amt * 1000)}`
       };
 
       const mgrPin = getManagerPin();
@@ -529,9 +530,9 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
       if (res && res.ok) {
         const data = await res.json();
-        
+
         if (departureStrategy === 'SETTLE_ON_DEPARTURE' && departureSettleMethod === 'CASH') {
-          kickCashDrawer().catch(() => {});
+          kickCashDrawer().catch(() => { });
         }
         playThankYouVoice('KHATA_PAYMENT');
 
@@ -547,7 +548,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
           paymentMethod: departureStrategy === 'SETTLE_ON_DEPARTURE' ? departureSettleMethod : (departureStrategy === 'ABSORB_BY_ROOMMATES' ? 'ABSORBED' : 'PERSONAL_TRANSFER'),
           receiptNo: `DEP-${Date.now().toString().slice(-6)}`,
           timestamp: new Date().toISOString()
-        }).catch(() => {});
+        }).catch(() => { });
 
         const msg = data.message || `✅ ${departingMember.name} departed from ${selectedGroup.group_name}!`;
         if (showToast) showToast(msg, 'success');
@@ -1818,11 +1819,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                       {/* Option 1: Absorb by Roommates */}
                       <label
-                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
-                          departureStrategy === 'ABSORB_BY_ROOMMATES'
-                            ? 'border-indigo-600 bg-indigo-50/60'
-                            : 'border-slate-200 hover:bg-slate-50'
-                        }`}
+                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'ABSORB_BY_ROOMMATES'
+                          ? 'border-indigo-600 bg-indigo-50/60'
+                          : 'border-slate-200 hover:bg-slate-50'
+                          }`}
                       >
                         <input
                           type="radio"
@@ -1848,11 +1848,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                       {/* Option 2: Settle on Departure */}
                       <label
-                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
-                          departureStrategy === 'SETTLE_ON_DEPARTURE'
-                            ? 'border-emerald-600 bg-emerald-50/60'
-                            : 'border-slate-200 hover:bg-slate-50'
-                        }`}
+                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'SETTLE_ON_DEPARTURE'
+                          ? 'border-emerald-600 bg-emerald-50/60'
+                          : 'border-slate-200 hover:bg-slate-50'
+                          }`}
                       >
                         <input
                           type="radio"
@@ -1874,11 +1873,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                               <button
                                 type="button"
                                 onClick={(e) => { e.preventDefault(); setDepartureSettleMethod('CASH'); }}
-                                className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${
-                                  departureSettleMethod === 'CASH'
-                                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                                    : 'border-slate-300 bg-white text-slate-700'
-                                }`}
+                                className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${departureSettleMethod === 'CASH'
+                                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700'
+                                  }`}
                               >
                                 <Banknote size={13} />
                                 <span>Cash</span>
@@ -1886,11 +1884,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                               <button
                                 type="button"
                                 onClick={(e) => { e.preventDefault(); setDepartureSettleMethod('BENEFIT_PAY'); }}
-                                className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${
-                                  departureSettleMethod === 'BENEFIT_PAY'
-                                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                                    : 'border-slate-300 bg-white text-slate-700'
-                                }`}
+                                className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${departureSettleMethod === 'BENEFIT_PAY'
+                                  ? 'border-indigo-600 bg-indigo-600 text-white'
+                                  : 'border-slate-300 bg-white text-slate-700'
+                                  }`}
                               >
                                 <CreditCard size={13} />
                                 <span>BenefitPay</span>
@@ -1902,11 +1899,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                       {/* Option 3: Convert to Personal Tab */}
                       <label
-                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${
-                          departureStrategy === 'CONVERT_TO_PERSONAL'
-                            ? 'border-amber-600 bg-amber-50/60'
-                            : 'border-slate-200 hover:bg-slate-50'
-                        }`}
+                        className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'CONVERT_TO_PERSONAL'
+                          ? 'border-amber-600 bg-amber-50/60'
+                          : 'border-slate-200 hover:bg-slate-50'
+                          }`}
                       >
                         <input
                           type="radio"

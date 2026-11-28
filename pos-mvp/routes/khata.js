@@ -829,7 +829,8 @@ export default async function khataRoutes(fastify, options) {
         period = 'day',
         search = '',
         limit = 100,
-        offset = 0
+        offset = 0,
+        includeVoids = false
       } = request.query || {};
 
       const numLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
@@ -838,10 +839,15 @@ export default async function khataRoutes(fastify, options) {
       const { startIso, endIso, startDateStr, endDateStr } = getRegionalPeriodRange(period, startDate, endDate);
 
       const whereClauses = [
-        "((kl.timestamp BETWEEN ? AND ?) OR (datetime(kl.timestamp) BETWEEN datetime(?) AND datetime(?)))",
-        "(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%')"
+        "((kl.timestamp BETWEEN ? AND ?) OR (datetime(kl.timestamp) BETWEEN datetime(?) AND datetime(?)))"
       ];
       const baseArgs = [startIso, endIso, startIso, endIso];
+
+      const showVoids = String(includeVoids) === 'true' || String(includeVoids) === '1';
+      if (!showVoids) {
+        whereClauses.push("kl.type NOT IN ('VOIDED', 'VOID_REVERSAL', 'VOID')");
+        whereClauses.push("(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'VOIDED-%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%')");
+      }
 
       // Type filter
       const upperType = String(type || 'ALL').toUpperCase();
@@ -867,10 +873,10 @@ export default async function khataRoutes(fastify, options) {
       // 1. Fetch Summary Stats for the date range
       const summarySql = `
         SELECT 
-          ROUND(COALESCE(SUM(CASE WHEN (kl.type IN ('SALE', 'CHARGE') OR (kl.amount > 0 AND kl.type NOT IN ('CARD_DEPOSIT', 'DEPOSIT', 'OPENING_BALANCE'))) THEN kl.amount ELSE 0 END), 0), 3) AS totalCreditIssued,
-          COUNT(CASE WHEN (kl.type IN ('SALE', 'CHARGE') OR (kl.amount > 0 AND kl.type NOT IN ('CARD_DEPOSIT', 'DEPOSIT', 'OPENING_BALANCE'))) THEN 1 END) AS creditCount,
-          ROUND(COALESCE(SUM(CASE WHEN (kl.type IN ('PAYMENT', 'PAYMENT_IN') OR kl.amount < 0) THEN ABS(kl.amount) ELSE 0 END), 0), 3) AS totalPaymentsCollected,
-          COUNT(CASE WHEN (kl.type IN ('PAYMENT', 'PAYMENT_IN') OR kl.amount < 0) THEN 1 END) AS paymentCount,
+          ROUND(COALESCE(SUM(CASE WHEN (kl.type IN ('SALE', 'CHARGE') OR (kl.amount > 0 AND kl.type NOT IN ('CARD_DEPOSIT', 'DEPOSIT', 'OPENING_BALANCE', 'VOIDED', 'VOID_REVERSAL', 'VOID'))) THEN kl.amount ELSE 0 END), 0), 3) AS totalCreditIssued,
+          COUNT(CASE WHEN (kl.type IN ('SALE', 'CHARGE') OR (kl.amount > 0 AND kl.type NOT IN ('CARD_DEPOSIT', 'DEPOSIT', 'OPENING_BALANCE', 'VOIDED', 'VOID_REVERSAL', 'VOID'))) THEN 1 END) AS creditCount,
+          ROUND(COALESCE(SUM(CASE WHEN (kl.type IN ('PAYMENT', 'PAYMENT_IN') OR (kl.amount < 0 AND kl.type NOT IN ('VOIDED', 'VOID_REVERSAL', 'VOID'))) THEN ABS(kl.amount) ELSE 0 END), 0), 3) AS totalPaymentsCollected,
+          COUNT(CASE WHEN (kl.type IN ('PAYMENT', 'PAYMENT_IN') OR (kl.amount < 0 AND kl.type NOT IN ('VOIDED', 'VOID_REVERSAL', 'VOID'))) THEN 1 END) AS paymentCount,
           ROUND(COALESCE(SUM(CASE WHEN kl.type = 'CARD_DEPOSIT' THEN kl.amount ELSE 0 END), 0), 3) AS totalDeposits,
           COUNT(CASE WHEN kl.type = 'CARD_DEPOSIT' THEN 1 END) AS depositCount,
           COUNT(DISTINCT kl.customerId) AS uniquePartiesCount,
@@ -2544,6 +2550,24 @@ export default async function khataRoutes(fastify, options) {
 
       const customer = custCheck.rows[0];
       const customerId = customer.id;
+
+      // Idempotency & 60-second duplicate submission guard
+      const recentDupCheck = await db.execute({
+        sql: `SELECT id FROM KhataLedger 
+              WHERE customerId = ? AND amount = ? AND type = 'OPENING_BALANCE'
+                AND (created_at >= datetime('now', '-60 seconds') OR timestamp >= datetime('now', '-60 seconds'))
+              LIMIT 1`,
+        args: [customerId, cleanAmt]
+      });
+      if (recentDupCheck.rows && recentDupCheck.rows.length > 0) {
+        return reply.send({
+          success: true,
+          message: 'Duplicate book balance suppressed: An identical balance was already added in the last 60 seconds.',
+          duplicateSuppressed: true,
+          customer
+        });
+      }
+
       const nowIso = getRegionalIsoString();
       const rawRef = body.reference || body.description || body.notes;
       const refText = rawRef && String(rawRef).trim()
@@ -4951,6 +4975,12 @@ export default async function khataRoutes(fastify, options) {
             });
           }
         }
+
+        // Mark the original ledger entry as VOIDED
+        await tx.execute({
+          sql: `UPDATE KhataLedger SET type = 'VOIDED', reference = CASE WHEN reference LIKE 'VOIDED-%' THEN reference ELSE 'VOIDED-' || reference END, syncStatus = 'PENDING' WHERE id = ?`,
+          args: [entry.id]
+        });
 
         await tx.execute({
           sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)

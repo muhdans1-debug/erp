@@ -301,9 +301,12 @@ async function getKhataJournal(c: any) {
 
   const { startIso, endIso, startDateStr, endDateStr } = getRegionalPeriodRange(period, startDate, endDate);
 
+  const includeVoids = c.req.query('includeVoids') === 'true' || c.req.query('includeVoids') === '1';
   const whereClauses = [
     "((kl.timestamp BETWEEN ? AND ?) OR (datetime(kl.timestamp) BETWEEN datetime(?) AND datetime(?)))",
-    "(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%' AND kl.type != 'VOIDED' AND kl.reference NOT LIKE 'VOIDED-%')"
+    includeVoids
+      ? "(COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%')"
+      : "(COALESCE(kl.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(kl.reference, '') NOT LIKE 'Mess Equal Split Rebalance%' AND kl.type != 'VOIDED' AND kl.reference NOT LIKE 'VOIDED-%')"
   ];
   const baseArgs = [startIso, endIso, startIso, endIso];
 
@@ -3152,6 +3155,37 @@ khataRouter.post('/nfc/mess-groups/:id/balance', requireManagerAuth, async (c) =
     }
     const cleanName = String(groupRes.rows[0].group_name || 'Mess Group');
 
+    // Idempotency & Rapid Double-Submission Guard (Prevents duplicate migration within 60s)
+    const idempotencyKey = String(body.idempotencyKey || body.idempotency_key || '').trim();
+    if (idempotencyKey) {
+      const existCheck = await db.execute({
+        sql: `SELECT id FROM KhataLedger WHERE reference LIKE ? OR id LIKE ? LIMIT 1`,
+        args: [`%${idempotencyKey}%`, `%${idempotencyKey}%`]
+      });
+      if (existCheck.rows && existCheck.rows.length > 0) {
+        return c.json({
+          success: true,
+          message: 'Opening balance already applied for this mess group (idempotent request).',
+          alreadyProcessed: true
+        });
+      }
+    }
+
+    const recentDupCheck = await db.execute({
+      sql: `SELECT id, amount FROM KhataLedger 
+            WHERE mess_id = ? AND type = 'OPENING_BALANCE' 
+              AND (timestamp >= datetime('now', '-60 seconds') OR created_at >= datetime('now', '-60 seconds'))
+            LIMIT 1`,
+      args: [groupId]
+    });
+    if (recentDupCheck.rows && recentDupCheck.rows.length > 0) {
+      return c.json({
+        success: true,
+        message: 'Duplicate migration suppressed: An opening balance was already posted for this room in the last 60 seconds.',
+        duplicateSuppressed: true
+      });
+    }
+
     let memberIds: string[] = Array.isArray(body.member_ids) && body.member_ids.length > 0 ? body.member_ids : [];
     if (memberIds.length === 0) {
       const membersRes = await db.execute({
@@ -3253,6 +3287,24 @@ khataRouter.post('/customers/:id/book-balance', async (c) => {
 
     const customer = custCheck.rows[0];
     const customerId = String(customer.id);
+
+    // Idempotency & 60-second duplicate submission guard
+    const recentDupCheck = await db.execute({
+      sql: `SELECT id FROM KhataLedger 
+            WHERE customerId = ? AND amount = ? AND type = 'OPENING_BALANCE'
+              AND (timestamp >= datetime('now', '-60 seconds') OR created_at >= datetime('now', '-60 seconds'))
+            LIMIT 1`,
+      args: [customerId, cleanPrevBalance]
+    });
+    if (recentDupCheck.rows && recentDupCheck.rows.length > 0) {
+      return c.json({
+        success: true,
+        message: 'Duplicate book balance suppressed: An identical balance was already added in the last 60 seconds.',
+        duplicateSuppressed: true,
+        customer
+      });
+    }
+
     const nowIso = new Date().toISOString();
     const rawRef = body.reference || body.description || body.notes;
     const refText = rawRef && String(rawRef).trim()

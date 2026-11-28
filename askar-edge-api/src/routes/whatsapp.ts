@@ -148,7 +148,9 @@ export async function logWhatsAppMessage(db: DbClient, {
   status = 'SENT',
   errorMessage = null,
   pwaLink = null,
-  balanceSnapshot = 0.0
+  balanceSnapshot = 0.0,
+  body = null,
+  direction = 'OUTBOUND'
 }: {
   id?: string;
   tenantId?: string;
@@ -160,14 +162,16 @@ export async function logWhatsAppMessage(db: DbClient, {
   errorMessage?: string | null;
   pwaLink?: string | null;
   balanceSnapshot?: number;
+  body?: string | null;
+  direction?: string;
 }) {
   try {
     const logId = id || `wa_log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await db.execute({
       sql: `INSERT OR REPLACE INTO WhatsAppMessageLog (
         id, tenantId, customerId, customerName, phone, messageType, status,
-        sentAt, errorMessage, pwaLink, balanceSnapshot, createdAt, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        sentAt, errorMessage, pwaLink, balanceSnapshot, body, direction, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
       args: [
         logId,
         tenantId,
@@ -178,7 +182,9 @@ export async function logWhatsAppMessage(db: DbClient, {
         status,
         errorMessage,
         pwaLink,
-        balanceSnapshot
+        balanceSnapshot,
+        body,
+        direction || 'OUTBOUND'
       ]
     });
     return logId;
@@ -295,7 +301,9 @@ Thank you!
     status: sendRes.success ? 'SENT' : 'FAILED',
     errorMessage: sendRes.error || null,
     pwaLink: pwaTabLink,
-    balanceSnapshot: balance
+    balanceSnapshot: balance,
+    body: messageText,
+    direction: 'OUTBOUND'
   });
 
   return {
@@ -365,7 +373,9 @@ Thank you!
     status: sendRes.success ? 'SENT' : 'FAILED',
     errorMessage: sendRes.error || null,
     pwaLink: pwaStatementLink,
-    balanceSnapshot: balNum
+    balanceSnapshot: balNum,
+    body: messageText,
+    direction: 'OUTBOUND'
   });
 
   return {
@@ -723,7 +733,32 @@ whatsappRouter.post('/webhook', async (c) => {
 
         if (val.messages && Array.isArray(val.messages)) {
           for (const msg of val.messages) {
-            console.log(`💬 [WhatsApp Inbound from +${msg.from}]:`, msg.text?.body || msg.type);
+            const fromPhone = normalizeBahrainPhone(msg.from);
+            const msgText = msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
+            const msgId = msg.id || `inbound_${Date.now()}`;
+            console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText);
+
+            try {
+              const custRes = await db.execute({
+                sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer WHERE phone LIKE ? OR phone LIKE ? LIMIT 1`,
+                args: [`%${fromPhone}%`, `%${fromPhone.replace(/^973/, '')}%`]
+              });
+              const cust: any = custRes.rows?.[0];
+              const customerId = cust?.id || `anon_${fromPhone}`;
+              const customerName = cust?.name || `Customer (+${fromPhone})`;
+              const balance = Number(cust?.balance || 0);
+
+              await db.execute({
+                sql: `INSERT OR REPLACE INTO WhatsAppMessageLog (
+                  id, tenantId, customerId, customerName, phone, messageType, status,
+                  sentAt, deliveredAt, readAt, body, direction, balanceSnapshot, createdAt, updatedAt
+                ) VALUES (?, 'tenant_askar_01', ?, ?, ?, 'INBOUND_CHAT', 'READ', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'INBOUND', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+                args: [msgId, customerId, customerName, fromPhone, msgText, balance]
+              });
+              processedCount++;
+            } catch (inboundErr: any) {
+              console.warn('⚠️ [WhatsApp Inbound Save Error]:', inboundErr?.message);
+            }
           }
         }
       }
@@ -807,4 +842,132 @@ whatsappRouter.post('/send-pre-payday-reminders', requireManagerAuth, async (c) 
   const db = getDb(c.env);
   const result = await runPrePaydayBatch(c.env, db);
   return c.json(result);
+});
+
+// 10. WhatsApp Web Messenger API: Get All Customer Chat Threads
+whatsappRouter.get('/chats', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  try {
+    const res = await db.execute(`
+      SELECT 
+        COALESCE(c.id, l.customerId) as customerId,
+        COALESCE(c.name, l.customerName) as customerName,
+        COALESCE(c.phone, l.phone) as phone,
+        COALESCE(c.balance, l.balanceSnapshot, 0.0) as balance,
+        MAX(l.sentAt) as lastMessageAt,
+        COUNT(l.id) as messageCount,
+        SUM(CASE WHEN l.direction = 'INBOUND' AND l.status != 'READ' THEN 1 ELSE 0 END) as unreadCount,
+        (SELECT l2.body FROM WhatsAppMessageLog l2 WHERE (l2.customerId = COALESCE(c.id, l.customerId) OR l2.phone = COALESCE(c.phone, l.phone)) AND l2.body IS NOT NULL ORDER BY l2.createdAt DESC LIMIT 1) as lastMessageBody,
+        (SELECT l2.messageType FROM WhatsAppMessageLog l2 WHERE l2.customerId = COALESCE(c.id, l.customerId) OR l2.phone = COALESCE(c.phone, l.phone) ORDER BY l2.createdAt DESC LIMIT 1) as lastMessageType,
+        (SELECT l2.status FROM WhatsAppMessageLog l2 WHERE l2.customerId = COALESCE(c.id, l.customerId) OR l2.phone = COALESCE(c.phone, l.phone) ORDER BY l2.createdAt DESC LIMIT 1) as lastMessageStatus,
+        (SELECT l2.direction FROM WhatsAppMessageLog l2 WHERE l2.customerId = COALESCE(c.id, l.customerId) OR l2.phone = COALESCE(c.phone, l.phone) ORDER BY l2.createdAt DESC LIMIT 1) as lastMessageDirection
+      FROM WhatsAppMessageLog l
+      LEFT JOIN Customer c ON (l.customerId = c.id OR (c.phone IS NOT NULL AND c.phone != '' AND l.phone LIKE '%' || c.phone || '%'))
+      GROUP BY COALESCE(c.id, l.customerId)
+      ORDER BY lastMessageAt DESC
+    `);
+    return c.json({ success: true, chats: res.rows || [] });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message, chats: [] }, 500);
+  }
+});
+
+// 11. WhatsApp Web Messenger API: Get Full Message Thread for Customer
+whatsappRouter.get('/chat/:customerId', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const customerId = c.req.param('customerId') || '';
+  try {
+    const custRes = await db.execute({
+      sql: `SELECT id, name, phone, COALESCE(balance, 0.0) as balance FROM Customer WHERE id = ? LIMIT 1`,
+      args: [customerId]
+    });
+    const customer: any = custRes.rows?.[0] || null;
+    const phoneFilter = customer?.phone ? customer.phone.replace(/\D/g, '') : '';
+
+    const res = await db.execute({
+      sql: `SELECT 
+        id, tenantId, customerId, customerName, phone, messageType, status,
+        sentAt, deliveredAt, readAt, failedAt, errorMessage, pwaLink,
+        balanceSnapshot, body, COALESCE(direction, 'OUTBOUND') as direction, createdAt
+      FROM WhatsAppMessageLog
+      WHERE customerId = ? ${phoneFilter ? 'OR phone LIKE ?' : ''}
+      ORDER BY createdAt ASC`,
+      args: phoneFilter ? [customerId, `%${phoneFilter}%`] : [customerId]
+    });
+
+    const config = getWhatsAppConfig(c.env);
+    // Format fallback body for older records where body was null
+    const messages = (res.rows || []).map((m: any) => {
+      let bodyText = m.body;
+      if (!bodyText) {
+        const pwaTabLink = m.pwaLink || `${config.pwaBaseUrl}/tab/${encodeURIComponent(m.customerId)}`;
+        if (m.messageType === 'ONBOARDING') {
+          bodyText = `🛒 *Layali Askar Coldstore*\n\nHello *${m.customerName}*,\nYour Khata grocery account is now ready!\n\n📱 *Open your digital card here:*\n${pwaTabLink}\n\n• Check your daily purchases\n• Check your balance anytime\n• Pay easily with BenefitPay\n\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+        } else if (m.messageType === 'PRE_PAYDAY_STATEMENT') {
+          bodyText = `📋 *Layali Askar Coldstore*\n\nHello *${m.customerName}*,\nReminder: Tomorrow is salary / payday.\n\n💰 *Total Bill Due:* *BD ${Number(m.balanceSnapshot || 0).toFixed(3)}*\n\n📱 *Open Digital Card:*\n${pwaTabLink}\n\nYou can pay at the counter or via BenefitPay.\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+        } else {
+          bodyText = `Layali Cold Store notification sent to ${m.customerName}.`;
+        }
+      }
+      return {
+        ...m,
+        body: bodyText
+      };
+    });
+
+    return c.json({
+      success: true,
+      customer,
+      messages
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message, messages: [] }, 500);
+  }
+});
+
+// 12. WhatsApp Web Messenger API: Send Custom Chat Message
+whatsappRouter.post('/send-chat', requireManagerAuth, async (c) => {
+  const db = getDb(c.env);
+  const body: any = await c.req.json().catch(() => ({}));
+  const { customerId, phone, message } = body;
+
+  if (!phone || !message) {
+    return c.json({ success: false, error: 'Phone number and message body are required' }, 400);
+  }
+
+  let custName = 'Customer';
+  let balance = 0.0;
+  if (customerId) {
+    const custRes = await db.execute({
+      sql: `SELECT name, balance FROM Customer WHERE id = ? LIMIT 1`,
+      args: [customerId]
+    });
+    if (custRes.rows?.[0]) {
+      custName = (custRes.rows[0].name as string) || custName;
+      balance = Number(custRes.rows[0].balance || 0);
+    }
+  }
+
+  const sendRes = await sendWhatsAppMessage(c.env, phone, message);
+  const logId = sendRes.messageId || `wa_chat_${Date.now()}`;
+
+  await logWhatsAppMessage(db, {
+    id: logId,
+    customerId: customerId || 'custom',
+    customerName: custName,
+    phone: sendRes.to || normalizeBahrainPhone(phone),
+    messageType: 'CUSTOM_CHAT',
+    status: sendRes.success ? 'SENT' : 'FAILED',
+    errorMessage: sendRes.error || null,
+    balanceSnapshot: balance,
+    body: message,
+    direction: 'OUTBOUND'
+  });
+
+  return c.json({
+    success: sendRes.success,
+    messageId: sendRes.messageId,
+    logId,
+    error: sendRes.error || null
+  });
 });

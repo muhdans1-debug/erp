@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   MessageSquare,
   CheckCheck,
@@ -19,7 +19,12 @@ import {
   Sparkles,
   RotateCcw,
   X,
-  FileText
+  FileText,
+  DollarSign,
+  ChevronRight,
+  ShieldCheck,
+  Zap,
+  ArrowUpRight
 } from 'lucide-react';
 
 interface WhatsAppAnalyticsProps {
@@ -57,6 +62,40 @@ interface MessageLog {
   pwaLink: string | null;
   balanceSnapshot: number;
   createdAt: string;
+  body?: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
+}
+
+interface ChatThread {
+  customerId: string;
+  customerName: string;
+  phone: string;
+  balance: number;
+  lastMessageAt: string;
+  messageCount: number;
+  unreadCount: number;
+  lastMessageBody: string | null;
+  lastMessageType: string;
+  lastMessageStatus: string;
+  lastMessageDirection: string;
+}
+
+interface ChatMessage {
+  id: string;
+  customerId: string;
+  customerName: string;
+  phone: string;
+  messageType: string;
+  status: string;
+  sentAt: string;
+  deliveredAt: string | null;
+  readAt: string | null;
+  failedAt: string | null;
+  pwaLink: string | null;
+  balanceSnapshot: number;
+  body: string;
+  direction: 'OUTBOUND' | 'INBOUND';
+  createdAt: string;
 }
 
 interface BatchPreview {
@@ -71,13 +110,24 @@ interface BatchPreview {
 export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
   const getPin = () => localStorage.getItem('askar_manager_pin') || '1234';
 
+  const [viewMode, setViewMode] = useState<'chat' | 'table'>('chat');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [metrics, setMetrics] = useState<AnalyticsMetrics | null>(null);
   const [logs, setLogs] = useState<MessageLog[]>([]);
   const [serviceStatus, setServiceStatus] = useState<any>(null);
 
-  // Filters & Search
+  // Chat Messenger state
+  const [chats, setChats] = useState<ChatThread[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatSearch, setChatSearch] = useState('');
+  const [customMessage, setCustomMessage] = useState('');
+  const [sendingCustom, setSendingCustom] = useState(false);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Filters & Search for Table View
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'READ' | 'DELIVERED' | 'SENT' | 'FAILED'>('ALL');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'ONBOARDING' | 'PRE_PAYDAY_STATEMENT'>('ALL');
@@ -99,18 +149,21 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // 1. Fetch Analytics & Status
+  // 1. Fetch Analytics, Chats & Status
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
 
     try {
       const pin = getPin();
-      const [analyticsRes, statusRes] = await Promise.all([
+      const [analyticsRes, statusRes, chatsRes] = await Promise.all([
         fetch(`${apiBase}/api/whatsapp/analytics`, {
           headers: { 'x-manager-pin': pin }
         }).then(r => r.json()).catch(() => null),
-        fetch(`${apiBase}/api/whatsapp/status`).then(r => r.json()).catch(() => null)
+        fetch(`${apiBase}/api/whatsapp/status`).then(r => r.json()).catch(() => null),
+        fetch(`${apiBase}/api/whatsapp/chats`, {
+          headers: { 'x-manager-pin': pin }
+        }).then(r => r.json()).catch(() => null)
       ]);
 
       if (analyticsRes?.success) {
@@ -120,32 +173,124 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
       if (statusRes?.success) {
         setServiceStatus(statusRes);
       }
+      if (chatsRes?.success && Array.isArray(chatsRes.chats)) {
+        setChats(chatsRes.chats);
+        if (!selectedCustomerId && chatsRes.chats.length > 0) {
+          setSelectedCustomerId(chatsRes.chats[0].customerId);
+        }
+      }
     } catch (err) {
       console.error('Failed to load WhatsApp telemetry:', err);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [apiBase]);
+  }, [apiBase, selectedCustomerId]);
 
   useEffect(() => {
     fetchData();
-    // Poll telemetry every 30 seconds for live read receipt ticks
-    const interval = setInterval(() => fetchData(true), 30000);
-    return () => clearInterval(interval);
   }, [fetchData]);
 
-  // 2. Open Batch Onboarding Preview
+  // 2. Fetch Chat Thread when selected customer changes
+  const loadChatThread = useCallback(async (custId: string) => {
+    if (!custId) return;
+    setChatLoading(true);
+    try {
+      const pin = getPin();
+      const res = await fetch(`${apiBase}/api/whatsapp/chat/${encodeURIComponent(custId)}`, {
+        headers: { 'x-manager-pin': pin }
+      }).then(r => r.json()).catch(() => null);
+
+      if (res?.success && Array.isArray(res.messages)) {
+        setChatMessages(res.messages);
+      }
+    } catch (err) {
+      console.error('Failed to load customer chat thread:', err);
+    } finally {
+      setChatLoading(false);
+    }
+  }, [apiBase]);
+
+  useEffect(() => {
+    if (selectedCustomerId) {
+      loadChatThread(selectedCustomerId);
+    }
+  }, [selectedCustomerId, loadChatThread]);
+
+  // Auto-scroll chat to bottom
+  useEffect(() => {
+    if (viewMode === 'chat' && chatMessages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [chatMessages, viewMode]);
+
+  const activeChat = useMemo(() => {
+    return chats.find(c => c.customerId === selectedCustomerId) || null;
+  }, [chats, selectedCustomerId]);
+
+  // 3. Send Custom Chat Message
+  const handleSendCustomMessage = async (textToSend?: string) => {
+    const text = (textToSend || customMessage).trim();
+    if (!text || !activeChat) return;
+
+    setSendingCustom(true);
+    try {
+      const pin = getPin();
+      const res = await fetch(`${apiBase}/api/whatsapp/send-chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({
+          customerId: activeChat.customerId,
+          phone: activeChat.phone,
+          message: text
+        })
+      }).then(r => r.json());
+
+      if (res?.success) {
+        setCustomMessage('');
+        showToast('✅ WhatsApp message delivered to customer!');
+        await loadChatThread(activeChat.customerId);
+        fetchData(true);
+      } else {
+        alert(`Failed to send message: ${res?.error || 'Unknown error'}`);
+      }
+    } catch (err: any) {
+      alert(`Network error: ${err.message}`);
+    } finally {
+      setSendingCustom(false);
+    }
+  };
+
+  // Quick Action Template Dispatches
+  const handleSendTemplate = (type: 'ONBOARDING' | 'REMINDER' | 'RECEIPT') => {
+    if (!activeChat) return;
+    const name = activeChat.customerName;
+    const bal = Number(activeChat.balance || 0).toFixed(3);
+    const pwaUrl = `https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(activeChat.customerId)}`;
+    const statementUrl = `https://askar-khata-pwa.vercel.app/statement/${encodeURIComponent(activeChat.customerId)}`;
+
+    let msg = '';
+    if (type === 'ONBOARDING') {
+      msg = `🛒 *Layali Askar Coldstore*\n\nHello *${name}*,\nYour Khata grocery account is now ready!\n\n📱 *Open your digital card here:*\n${pwaUrl}\n\n• Check your daily purchases\n• Check your balance anytime\n• Pay easily with BenefitPay\n\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+    } else if (type === 'REMINDER') {
+      msg = `📋 *Layali Askar Coldstore*\n\nHello *${name}*,\nReminder: Tomorrow is salary / payday.\n\n💰 *Total Bill Due:* *BD ${bal}*\n\n📄 *View Bill & Download PDF:*\n${statementUrl}\n\n📱 *Open Digital Card:*\n${pwaUrl}\n\nYou can pay at the counter or via BenefitPay.\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+    } else if (type === 'RECEIPT') {
+      msg = `✅ *Layali Askar Coldstore*\n\nHello *${name}*,\nWe have received your payment! Thank you for clearing your Khata account.\n\n📱 *View Updated Card:*\n${pwaUrl}\n\n*Layali Askar Coldstore, Bahrain*`;
+    }
+
+    handleSendCustomMessage(msg);
+  };
+
+  // 4. Batch Onboarding Preview
   const handleOpenBatchModal = async () => {
     setBatchModalOpen(true);
     setBatchLoading(true);
-    setBatchProgress(null);
     try {
       const pin = getPin();
       const res = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
-        body: JSON.stringify({ dryRun: true })
+        body: JSON.stringify({ dryRun: true, limit: 300 })
       }).then(r => r.json());
 
       if (res?.success) {
@@ -158,9 +303,9 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
     }
   };
 
-  // 3. Execute Batch Onboarding
+  // 5. Execute Batch Onboarding
   const handleRunBatchOnboarding = async () => {
-    if (!window.confirm(`Are you sure you want to send WhatsApp onboarding messages to ${batchPreview?.eligibleToSend || 0} existing customers? Each message contains their personalized Khata digital card link.`)) {
+    if (!window.confirm(`Send WhatsApp onboarding messages to ${batchPreview?.eligibleToSend || 0} existing customers?`)) {
       return;
     }
 
@@ -192,7 +337,7 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
     }
   };
 
-  // 4. Retry / Resend Message
+  // 6. Retry / Resend Message
   const handleRetryMessage = async (logId: string) => {
     setActionLoadingId(logId);
     try {
@@ -215,9 +360,9 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
     }
   };
 
-  // 5. Trigger Pre-Payday Statements Batch
+  // 7. Trigger Pre-Payday Statements Batch
   const handleRunPrePaydayBatch = async () => {
-    if (!window.confirm('Run the Pre-Payday Statements check now? This scans all accounts whose payday is tomorrow with an outstanding balance and sends their bill + PDF statement.')) {
+    if (!window.confirm('Run the Pre-Payday Statements check now?')) {
       return;
     }
 
@@ -242,602 +387,784 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
     }
   };
 
-  // 6. Copy PWA Link
+  // 8. Copy Link Helper
   const handleCopyLink = (link: string | null) => {
     if (!link) return;
     navigator.clipboard.writeText(link);
     showToast('📋 Link copied to clipboard!');
   };
 
-  // Filtered Logs
+  // Filtered Chats for Left Sidebar
+  const filteredChats = useMemo(() => {
+    return chats.filter(c => {
+      const q = chatSearch.toLowerCase();
+      const matchName = (c.customerName || '').toLowerCase().includes(q);
+      const matchPhone = (c.phone || '').includes(q);
+      return matchName || matchPhone;
+    });
+  }, [chats, chatSearch]);
+
+  // Filtered Logs for Table View
   const filteredLogs = useMemo(() => {
     return logs.filter(log => {
-      // Status filter
-      if (statusFilter !== 'ALL' && log.status !== statusFilter) return false;
-      // Type filter
-      if (typeFilter !== 'ALL' && log.messageType !== typeFilter) return false;
-      // Search
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchesName = log.customerName.toLowerCase().includes(q);
-        const matchesPhone = log.phone.includes(q);
-        const matchesId = log.customerId.toLowerCase().includes(q) || log.id.toLowerCase().includes(q);
-        if (!matchesName && !matchesPhone && !matchesId) return false;
-      }
-      return true;
+      const matchesSearch =
+        log.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        log.phone.includes(searchTerm) ||
+        log.id.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesStatus = statusFilter === 'ALL' || log.status === statusFilter;
+      const matchesType = typeFilter === 'ALL' || log.messageType === typeFilter;
+
+      return matchesSearch && matchesStatus && matchesType;
     });
-  }, [logs, statusFilter, typeFilter, searchTerm]);
+  }, [logs, searchTerm, statusFilter, typeFilter]);
 
   return (
     <div className="space-y-6">
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 bg-emerald-600 text-white px-5 py-3 rounded-xl shadow-2xl font-medium animate-bounce border border-emerald-400">
+        <div className="fixed top-5 right-5 z-50 flex items-center gap-2.5 px-4 py-3 rounded-2xl bg-emerald-600 text-white font-medium shadow-2xl animate-in slide-in-from-top-3 duration-200 border border-emerald-400/40">
           <CheckCircle2 size={18} />
           <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* 1. Header Banner */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+      {/* 1. Header Banner & View Switcher */}
+      <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl flex flex-col lg:flex-row lg:items-center justify-between gap-5">
         <div>
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-950/80 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-              <MessageSquare size={22} />
+            <div className="w-12 h-12 rounded-2xl bg-emerald-950/80 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
+              <MessageSquare size={24} />
             </div>
             <div>
-              <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                WhatsApp Delivery Analytics & Customer Telemetry
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  Meta API v21.0
+              <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+                WhatsApp Live Customer Center
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  Meta Cloud API • CONNECTED
                 </span>
               </h2>
-              <p className="text-sm text-slate-400">
-                Official Business Sender: <span className="text-slate-200 font-mono">+973 3341 9252</span> • Tracking real-time delivered & read receipts (blue ticks)
+              <p className="text-sm text-slate-400 mt-0.5">
+                Official Business Number: <span className="text-emerald-400 font-mono font-bold">+973 3341 9252</span> (Layali Cold Store)
               </p>
             </div>
           </div>
         </div>
 
-        {/* Header Action Buttons */}
+        {/* View Switcher & Action Buttons */}
         <div className="flex flex-wrap items-center gap-3">
+          {/* Main View Toggle */}
+          <div className="flex items-center p-1 bg-slate-950 border border-slate-800 rounded-2xl shadow-inner">
+            <button
+              onClick={() => setViewMode('chat')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                viewMode === 'chat'
+                  ? 'bg-emerald-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <MessageSquare size={14} />
+              <span>WhatsApp Chat View</span>
+              <span className="ml-1 px-1.5 py-0.2 rounded-full bg-emerald-950 text-emerald-300 text-[10px] font-mono">
+                {chats.length}
+              </span>
+            </button>
+
+            <button
+              onClick={() => setViewMode('table')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
+                viewMode === 'table'
+                  ? 'bg-emerald-600 text-white shadow-md'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <FileText size={14} />
+              <span>Analytics & Table</span>
+            </button>
+          </div>
+
           <button
             onClick={() => fetchData(true)}
             disabled={refreshing}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold transition border border-slate-700 disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition border border-slate-700 disabled:opacity-50"
           >
-            <RefreshCw size={15} className={refreshing ? 'animate-spin text-emerald-400' : ''} />
+            <RefreshCw size={14} className={refreshing ? 'animate-spin text-emerald-400' : ''} />
             <span>Refresh</span>
           </button>
 
           <button
             onClick={handleRunPrePaydayBatch}
             disabled={prePaydayRunning}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold transition shadow-md disabled:opacity-50"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition shadow-md disabled:opacity-50"
           >
-            <FileText size={16} />
-            <span>{prePaydayRunning ? 'Processing...' : 'Run Pre-Payday Statements'}</span>
+            <FileText size={14} />
+            <span>{prePaydayRunning ? 'Processing...' : 'Run Payday Statements'}</span>
           </button>
 
           <button
             onClick={handleOpenBatchModal}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition shadow-md shadow-emerald-900/30"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shadow-md shadow-emerald-900/30"
           >
-            <Sparkles size={16} />
-            <span>Onboard Existing Customers</span>
+            <Sparkles size={14} />
+            <span>Onboard Customers</span>
           </button>
         </div>
       </div>
 
-      {/* 2. Top Metric KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1: Delivery Success Rate */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Delivery Rate</span>
-            <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-              <CheckCheck size={18} />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white">
-              {metrics ? `${metrics.deliveryRatePct}%` : '---'}
-            </span>
-            <span className="text-xs text-emerald-400 font-medium">Meta Verified</span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            {metrics ? `${metrics.totalDelivered} delivered out of ${metrics.totalSent} sent` : 'Calculating...'}
-          </p>
-          <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-emerald-500 rounded-full transition-all duration-500"
-              style={{ width: `${Math.min(metrics?.deliveryRatePct || 0, 100)}%` }}
-            ></div>
-          </div>
-        </div>
-
-        {/* Card 2: Read / Open Rate */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Read / Seen Rate</span>
-            <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
-              <Eye size={18} />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-sky-400">
-              {metrics ? `${metrics.readRatePct}%` : '---'}
-            </span>
-            <span className="text-xs text-sky-400/80 font-medium">Blue Checkmarks</span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            {metrics ? `${metrics.totalRead} customers opened & viewed message` : 'Calculating...'}
-          </p>
-          <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-sky-500 rounded-full transition-all duration-500"
-              style={{ width: `${Math.min(metrics?.readRatePct || 0, 100)}%` }}
-            ></div>
-          </div>
-        </div>
-
-        {/* Card 3: Phone Number Coverage */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Phone Coverage</span>
-            <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-              <Smartphone size={18} />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-white">
-              {metrics ? `${metrics.phoneCoveragePct}%` : '---'}
-            </span>
-            <span className="text-xs text-amber-400 font-medium">
-              {metrics ? `${metrics.customersWithPhone}/${metrics.totalCustomers}` : ''}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Accounts with active WhatsApp registered
-          </p>
-          <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-amber-500 rounded-full transition-all duration-500"
-              style={{ width: `${Math.min(metrics?.phoneCoveragePct || 0, 100)}%` }}
-            ></div>
-          </div>
-        </div>
-
-        {/* Card 4: Action Needed (Missing Phone / Failed) */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Missing Phones</span>
-            <div className="p-2 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
-              <AlertCircle size={18} />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-black text-rose-400">
-              {metrics ? metrics.customersWithoutPhone : '---'}
-            </span>
-            <span className="text-xs text-rose-400/80 font-medium">Accounts</span>
-          </div>
-          <p className="mt-1 text-xs text-slate-400">
-            Collect phone at checkout counter for 100% coverage
-          </p>
-          <div className="mt-3 flex items-center gap-2 text-[11px] text-slate-500">
-            <span>Failed sends: <strong className="text-slate-300">{metrics?.totalFailed || 0}</strong></span>
-            <span>•</span>
-            <span>Onboarded: <strong className="text-slate-300">{metrics?.onboardedCustomers || 0}</strong></span>
-          </div>
-        </div>
-      </div>
-
-      {/* 3. Existing Customer Onboarding Command Banner */}
-      <div className="bg-gradient-to-r from-emerald-950/60 via-slate-900 to-indigo-950/60 border border-emerald-500/30 rounded-2xl p-5 flex flex-col md:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
-            <Users size={24} />
-          </div>
-          <div>
-            <h3 className="text-base font-bold text-white">
-              1-Click Onboard Existing Customers
-            </h3>
-            <p className="text-xs text-slate-300 max-w-2xl mt-0.5">
-              Automatically identify accounts created prior to WhatsApp setup. Delivers a clean welcome message in plain English with their personalized digital pass link (<code className="text-emerald-300">askar-khata-pwa.vercel.app</code>) safely rate-limited at 200ms intervals.
-            </p>
-          </div>
-        </div>
-
-        <button
-          onClick={handleOpenBatchModal}
-          className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-bold transition shadow-lg shrink-0 flex items-center gap-2"
-        >
-          <Send size={15} />
-          <span>Launch Onboarding Wizard</span>
-        </button>
-      </div>
-
-      {/* 4. Real-Time Delivery Ledger & Activity Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
-        {/* Ledger Header & Search/Filter Controls */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-800">
-          <div>
-            <h3 className="text-base font-bold text-white flex items-center gap-2">
-              Delivery Telemetry Ledger
-              <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
-                {filteredLogs.length} Records
-              </span>
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Real-time audit log of all outbound messages with double checkmark verification
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Search */}
-            <div className="relative">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Search name, phone, or ID..."
-                className="pl-9 pr-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500 w-56 transition"
-              />
+      {/* ========================================================
+          VIEW 1: AUTHENTIC WHATSAPP WEB CHAT VIEW
+         ======================================================== */}
+      {viewMode === 'chat' && (
+        <div className="bg-[#0b141a] border border-slate-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col md:flex-row h-[740px]">
+          {/* LEFT SIDEBAR: Customer Chat List */}
+          <div className="w-full md:w-80 lg:w-96 bg-[#111b21] border-r border-[#222e35] flex flex-col h-full">
+            {/* Sidebar Header */}
+            <div className="p-4 bg-[#202c33] border-b border-[#222e35] flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-emerald-600 text-white font-bold flex items-center justify-center text-sm shadow">
+                  L
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">Layali Chats</h3>
+                  <div className="flex items-center gap-1 text-[11px] text-emerald-400">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                    <span>{chats.length} Contacts Active</span>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            {/* Status Filter */}
-            <select
-              value={statusFilter}
-              onChange={(e: any) => setStatusFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-medium"
-            >
-              <option value="ALL">All Statuses</option>
-              <option value="READ">🔵 Read (Seen)</option>
-              <option value="DELIVERED">⚪ Delivered</option>
-              <option value="SENT">🟡 Sent</option>
-              <option value="FAILED">🔴 Failed</option>
-            </select>
+            {/* Search Input */}
+            <div className="p-3 bg-[#111b21] border-b border-[#222e35]">
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search customer name or phone..."
+                  value={chatSearch}
+                  onChange={e => setChatSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#202c33] border border-transparent focus:border-emerald-500 text-xs text-slate-200 placeholder-slate-500 focus:outline-none"
+                />
+              </div>
+            </div>
 
-            {/* Type Filter */}
-            <select
-              value={typeFilter}
-              onChange={(e: any) => setTypeFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-medium"
-            >
-              <option value="ALL">All Message Types</option>
-              <option value="ONBOARDING">Onboarding (Pass)</option>
-              <option value="PRE_PAYDAY_STATEMENT">Pre-Payday Statement</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Ledger Table */}
-        <div className="overflow-x-auto mt-4">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400 bg-slate-950/40">
-                <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4">Phone Number</th>
-                <th className="py-3 px-4">Message Type</th>
-                <th className="py-3 px-4">Status & Telemetry</th>
-                <th className="py-3 px-4">Balance Snapshot</th>
-                <th className="py-3 px-4">Sent At</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {loading && logs.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-500">
-                    <RefreshCw size={24} className="animate-spin mx-auto text-emerald-400 mb-2" />
-                    <span>Loading WhatsApp delivery logs...</span>
-                  </td>
-                </tr>
-              ) : filteredLogs.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-500">
-                    No message records match your search criteria.
-                  </td>
-                </tr>
+            {/* Conversation Threads List */}
+            <div className="flex-1 overflow-y-auto divide-y divide-[#222e35]/60">
+              {filteredChats.length === 0 ? (
+                <div className="p-8 text-center text-slate-500 text-xs">
+                  No conversations match your search.
+                </div>
               ) : (
-                filteredLogs.map((log) => {
-                  const isRead = log.status === 'READ';
-                  const isDelivered = log.status === 'DELIVERED';
-                  const isSent = log.status === 'SENT';
-                  const isFailed = log.status === 'FAILED';
+                filteredChats.map(c => {
+                  const isSelected = c.customerId === selectedCustomerId;
+                  const initials = (c.customerName || 'C')
+                    .split(' ')
+                    .map(p => p[0])
+                    .slice(0, 2)
+                    .join('')
+                    .toUpperCase();
+                  const bal = Number(c.balance || 0);
 
                   return (
-                    <tr key={log.id} className="hover:bg-slate-800/40 transition">
-                      {/* Customer */}
-                      <td className="py-3.5 px-4 font-medium text-white">
-                        <div className="font-semibold text-slate-100">{log.customerName}</div>
-                        <div className="text-[10px] text-slate-500 font-mono truncate max-w-[140px]">{log.customerId}</div>
-                      </td>
-
-                      {/* Phone Number */}
-                      <td className="py-3.5 px-4">
-                        <a
-                          href={`https://wa.me/${log.phone.replace(/\D/g, '')}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-mono text-emerald-400 hover:text-emerald-300 hover:underline flex items-center gap-1"
-                        >
-                          +{log.phone}
-                          <ExternalLink size={10} className="opacity-60" />
-                        </a>
-                      </td>
-
-                      {/* Message Type */}
-                      <td className="py-3.5 px-4">
-                        {log.messageType === 'ONBOARDING' ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
-                            <Sparkles size={11} />
-                            Onboarding Pass
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                            <FileText size={11} />
-                            Pre-Payday Bill
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Status & Telemetry */}
-                      <td className="py-3.5 px-4">
-                        {isRead && (
-                          <div className="flex flex-col">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30 w-fit">
-                              <CheckCheck size={13} className="text-sky-400" />
-                              Read (Seen)
-                            </span>
-                            {log.readAt && (
-                              <span className="text-[10px] text-slate-400 mt-0.5">
-                                Read at {new Date(log.readAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {isDelivered && (
-                          <div className="flex flex-col">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700/60 text-slate-300 border border-slate-600 w-fit">
-                              <CheckCheck size={13} className="text-slate-400" />
-                              Delivered
-                            </span>
-                            {log.deliveredAt && (
-                              <span className="text-[10px] text-slate-400 mt-0.5">
-                                Arrived {new Date(log.deliveredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {isSent && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                            <Check size={12} className="text-amber-300" />
-                            Sent (Pending)
-                          </span>
-                        )}
-
-                        {isFailed && (
-                          <div className="flex flex-col">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30 w-fit">
-                              <AlertCircle size={12} className="text-rose-400" />
-                              Failed
-                            </span>
-                            {log.errorMessage && (
-                              <span className="text-[10px] text-rose-400/90 mt-0.5 max-w-[160px] truncate" title={log.errorMessage}>
-                                {log.errorMessage}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Balance Snapshot */}
-                      <td className="py-3.5 px-4 font-mono font-medium text-slate-200">
-                        BD {Number(log.balanceSnapshot || 0).toFixed(3)}
-                      </td>
-
-                      {/* Sent At */}
-                      <td className="py-3.5 px-4 text-slate-400 text-[11px]">
-                        <div>{new Date(log.sentAt).toLocaleDateString()}</div>
-                        <div className="text-[10px] text-slate-500">{new Date(log.sentAt).toLocaleTimeString()}</div>
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => setSelectedMessage(log)}
-                            title="Inspect Sent Message Text"
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-white transition border border-slate-700"
-                          >
-                            <Eye size={13} />
-                          </button>
-
-                          {log.pwaLink && (
-                            <button
-                              onClick={() => handleCopyLink(log.pwaLink)}
-                              title="Copy Customer PWA Link"
-                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition border border-slate-700"
-                            >
-                              <Copy size={13} />
-                            </button>
-                          )}
-
-                          <button
-                            onClick={() => handleRetryMessage(log.id)}
-                            disabled={actionLoadingId === log.id}
-                            title="Resend WhatsApp Message"
-                            className="p-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 text-emerald-400 hover:text-emerald-300 transition border border-emerald-500/30 disabled:opacity-50"
-                          >
-                            <RotateCcw size={13} className={actionLoadingId === log.id ? 'animate-spin' : ''} />
-                          </button>
+                    <div
+                      key={c.customerId}
+                      onClick={() => setSelectedCustomerId(c.customerId)}
+                      className={`p-3.5 flex items-start gap-3 cursor-pointer transition ${
+                        isSelected
+                          ? 'bg-[#2a3942]'
+                          : 'hover:bg-[#202c33]/70'
+                      }`}
+                    >
+                      {/* Avatar */}
+                      <div className="relative flex-shrink-0">
+                        <div className="w-11 h-11 rounded-full bg-gradient-to-br from-slate-700 to-slate-800 text-slate-200 font-bold flex items-center justify-center text-xs border border-slate-600">
+                          {initials}
                         </div>
-                      </td>
-                    </tr>
+                        {bal > 0 && (
+                          <span className="absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full bg-amber-500 border-2 border-[#111b21]" title="Has Balance Due"></span>
+                        )}
+                      </div>
+
+                      {/* Info */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold text-slate-100 truncate">
+                            {c.customerName}
+                          </h4>
+                          <span className="text-[10px] text-slate-400 font-mono ml-1">
+                            {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between mt-1">
+                          <p className="text-[11px] text-slate-400 truncate flex items-center gap-1">
+                            <CheckCheck size={12} className="text-sky-400 flex-shrink-0" />
+                            <span>+{c.phone}</span>
+                          </p>
+                          {bal > 0 && (
+                            <span className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">
+                              BD {bal.toFixed(3)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </div>
+          </div>
 
-      {/* 5. Batch Onboarding Modal */}
+          {/* RIGHT CHAT AREA: Message Thread */}
+          <div className="flex-1 flex flex-col bg-[#0b141a] h-full relative">
+            {!activeChat ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[#111b21]">
+                <div className="w-16 h-16 rounded-3xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center mb-4 border border-emerald-500/20 shadow-xl">
+                  <MessageSquare size={32} />
+                </div>
+                <h3 className="text-base font-bold text-white">Layali WhatsApp Messenger</h3>
+                <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                  Select a customer from the left list to inspect their messages and reply in real time.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Active Chat Header */}
+                <div className="p-3.5 bg-[#202c33] border-b border-[#222e35] flex items-center justify-between shadow-md">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full bg-emerald-700 text-white font-bold flex items-center justify-center text-sm shadow">
+                      {activeChat.customerName[0]}
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                        <span>{activeChat.customerName}</span>
+                        <span className="text-xs font-mono text-emerald-400">+{activeChat.phone}</span>
+                      </h3>
+                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                        <span>Khata Balance:</span>
+                        <span className="font-mono font-bold text-amber-300">BD {Number(activeChat.balance || 0).toFixed(3)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Header Actions */}
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`https://wa.me/${activeChat.phone.replace(/\D/g, '')}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Open WhatsApp App</span>
+                    </a>
+
+                    <a
+                      href={`https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(activeChat.customerId)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#111b21] hover:bg-slate-800 text-slate-200 text-xs font-medium transition border border-[#222e35]"
+                    >
+                      <span>Digital Card</span>
+                      <ArrowUpRight size={12} />
+                    </a>
+                  </div>
+                </div>
+
+                {/* Messages Bubble History */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-[#0b141a]">
+                  {/* WhatsApp Date Divider */}
+                  <div className="flex justify-center my-2">
+                    <span className="px-3 py-1 rounded-lg bg-[#182229] text-[11px] text-slate-400 font-semibold uppercase tracking-wider shadow">
+                      Official Meta WhatsApp Thread
+                    </span>
+                  </div>
+
+                  {chatLoading ? (
+                    <div className="p-8 text-center text-slate-500 text-xs flex items-center justify-center gap-2">
+                      <RefreshCw size={14} className="animate-spin text-emerald-400" />
+                      <span>Loading message history...</span>
+                    </div>
+                  ) : chatMessages.length === 0 ? (
+                    <div className="p-8 text-center text-slate-500 text-xs">
+                      No message history found for this customer.
+                    </div>
+                  ) : (
+                    chatMessages.map(m => {
+                      const isOutbound = m.direction === 'OUTBOUND';
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
+                        >
+                          <div
+                            className={`rounded-2xl px-4 py-2.5 max-w-[85%] md:max-w-[70%] shadow-md text-xs leading-relaxed space-y-1.5 ${
+                              isOutbound
+                                ? 'bg-[#005c4b] text-white rounded-tr-none'
+                                : 'bg-[#202c33] text-slate-100 rounded-tl-none'
+                            }`}
+                          >
+                            {/* Message Header tag */}
+                            <div className="flex items-center justify-between text-[10px] opacity-75 font-semibold">
+                              <span>
+                                {isOutbound ? 'Layali Cold Store (Store Bot)' : m.customerName}
+                              </span>
+                              <span className="font-mono text-[9px] uppercase px-1.5 py-0.2 rounded bg-black/20">
+                                {m.messageType || 'CHAT'}
+                              </span>
+                            </div>
+
+                            {/* Message Body with preserved line breaks */}
+                            <div className="whitespace-pre-wrap font-sans text-[13px] leading-relaxed break-words">
+                              {m.body}
+                            </div>
+
+                            {/* Bottom row: timestamp & ticks */}
+                            <div className="flex items-center justify-end gap-1 text-[10px] opacity-70 font-mono pt-1">
+                              <span>
+                                {m.sentAt ? new Date(m.sentAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                              </span>
+                              {isOutbound && (
+                                m.status === 'READ' ? (
+                                  <CheckCheck size={13} className="text-sky-300" title="Read (Blue Ticks)" />
+                                ) : m.status === 'DELIVERED' ? (
+                                  <CheckCheck size={13} className="text-slate-300" title="Delivered" />
+                                ) : (
+                                  <Check size={13} className="text-slate-300" title="Sent" />
+                                )
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {/* Quick Templates Bar */}
+                <div className="px-4 py-2 bg-[#202c33] border-t border-[#222e35] flex items-center gap-2 overflow-x-auto">
+                  <span className="text-[11px] font-bold text-slate-400 flex-shrink-0">Quick Actions:</span>
+                  <button
+                    onClick={() => handleSendTemplate('ONBOARDING')}
+                    disabled={sendingCustom}
+                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-emerald-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
+                  >
+                    ⚡ Send Digital Card Link
+                  </button>
+                  <button
+                    onClick={() => handleSendTemplate('REMINDER')}
+                    disabled={sendingCustom}
+                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-amber-300 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
+                  >
+                    💰 Send Payday Bill Reminder
+                  </button>
+                  <button
+                    onClick={() => handleSendTemplate('RECEIPT')}
+                    disabled={sendingCustom}
+                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-sky-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
+                  >
+                    ✅ Payment Received Thanks
+                  </button>
+                </div>
+
+                {/* Message Input Bar */}
+                <div className="p-3 bg-[#202c33] border-t border-[#222e35] flex items-end gap-2">
+                  <textarea
+                    rows={1}
+                    value={customMessage}
+                    onChange={e => setCustomMessage(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendCustomMessage();
+                      }
+                    }}
+                    placeholder={`Type a message to ${activeChat.customerName}... (Press Enter to Send)`}
+                    className="flex-1 bg-[#2a3942] text-slate-100 placeholder-slate-400 text-xs rounded-2xl px-4 py-2.5 resize-none focus:outline-none focus:ring-1 focus:ring-emerald-500 max-h-24"
+                  />
+                  <button
+                    onClick={() => handleSendCustomMessage()}
+                    disabled={sendingCustom || !customMessage.trim()}
+                    className="w-10 h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white flex items-center justify-center flex-shrink-0 transition shadow"
+                  >
+                    {sendingCustom ? (
+                      <RefreshCw size={16} className="animate-spin" />
+                    ) : (
+                      <Send size={16} />
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          VIEW 2: ANALYTICS & RAW LOGS TABLE VIEW
+         ======================================================== */}
+      {viewMode === 'table' && (
+        <>
+          {/* Top Metric KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Card 1: Delivery Success Rate */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Delivery Rate</span>
+                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  <CheckCheck size={18} />
+                </div>
+              </div>
+              <div className="mt-3 flex items-baseline gap-2">
+                <span className="text-3xl font-black text-white">
+                  {metrics ? `${metrics.deliveryRatePct}%` : '---'}
+                </span>
+                <span className="text-xs text-emerald-400 font-medium">Meta Verified</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {metrics ? `${metrics.totalDelivered} delivered out of ${metrics.totalSent} sent` : 'Calculating...'}
+              </p>
+              <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(metrics?.deliveryRatePct || 0, 100)}%` }}
+                ></div>
+              </div>
+            </div>
+
+            {/* Card 2: Read / Open Rate */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Read / Seen Rate</span>
+                <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
+                  <Eye size={18} />
+                </div>
+              </div>
+              <div className="mt-3 flex items-baseline gap-2">
+                <span className="text-3xl font-black text-sky-400">
+                  {metrics ? `${metrics.readRatePct}%` : '---'}
+                </span>
+                <span className="text-xs text-sky-400/80 font-medium">Blue Checkmarks</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {metrics ? `${metrics.totalRead} customers opened & viewed message` : 'Calculating...'}
+              </p>
+              <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-sky-500 rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(metrics?.readRatePct || 0, 100)}%` }}
+                ></div>
+              </div>
+            </div>
+
+            {/* Card 3: Phone Coverage */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Phone Coverage</span>
+                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                  <Smartphone size={18} />
+                </div>
+              </div>
+              <div className="mt-3 flex items-baseline gap-2">
+                <span className="text-3xl font-black text-amber-400">
+                  {metrics ? `${metrics.phoneCoveragePct}%` : '---'}
+                </span>
+                <span className="text-xs text-slate-400 font-medium">Reachability</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                {metrics ? `${metrics.customersWithPhone} of ${metrics.totalCustomers} have phone registered` : 'Calculating...'}
+              </p>
+              <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-amber-500 rounded-full transition-all duration-500"
+                  style={{ width: `${Math.min(metrics?.phoneCoveragePct || 0, 100)}%` }}
+                ></div>
+              </div>
+            </div>
+
+            {/* Card 4: Total Onboarded */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Digital Cards Issued</span>
+                <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
+                  <Users size={18} />
+                </div>
+              </div>
+              <div className="mt-3 flex items-baseline gap-2">
+                <span className="text-3xl font-black text-indigo-400">
+                  {metrics?.onboardedCustomers ?? '---'}
+                </span>
+                <span className="text-xs text-slate-400 font-medium">Customers</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-400">
+                Personalized PWA card links dispatched
+              </p>
+              <div className="mt-3 h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-indigo-500 rounded-full transition-all duration-500"
+                  style={{
+                    width: `${Math.min(
+                      metrics?.totalCustomers ? (metrics.onboardedCustomers / metrics.totalCustomers) * 100 : 0,
+                      100
+                    )}%`
+                  }}
+                ></div>
+              </div>
+            </div>
+          </div>
+
+          {/* Table Container */}
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-xl space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <span>Live WhatsApp Message Telemetry</span>
+                  <span className="text-xs font-normal text-slate-400">
+                    ({filteredLogs.length} messages)
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Real-time status updates received directly via Cloudflare Edge Worker Webhook
+                </p>
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Search customer, phone, ID..."
+                    value={searchTerm}
+                    onChange={e => setSearchTerm(e.target.value)}
+                    className="pl-8 pr-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <select
+                  value={statusFilter}
+                  onChange={(e: any) => setStatusFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-medium"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="READ">🔵 Read (Seen)</option>
+                  <option value="DELIVERED">⚪ Delivered</option>
+                  <option value="SENT">🟡 Sent</option>
+                  <option value="FAILED">🔴 Failed</option>
+                </select>
+
+                <select
+                  value={typeFilter}
+                  onChange={(e: any) => setTypeFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-emerald-500 font-medium"
+                >
+                  <option value="ALL">All Message Types</option>
+                  <option value="ONBOARDING">Onboarding (Pass)</option>
+                  <option value="PRE_PAYDAY_STATEMENT">Pre-Payday Statement</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Table */}
+            <div className="overflow-x-auto mt-4">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-400 bg-slate-950/40">
+                    <th className="py-3 px-4">Customer</th>
+                    <th className="py-3 px-4">Phone Number</th>
+                    <th className="py-3 px-4">Message Type</th>
+                    <th className="py-3 px-4">Status & Telemetry</th>
+                    <th className="py-3 px-4">Balance Snapshot</th>
+                    <th className="py-3 px-4">Sent At</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {loading && logs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="text-center py-12 text-slate-500">
+                        <RefreshCw size={24} className="animate-spin mx-auto text-emerald-400 mb-2" />
+                        <span>Loading WhatsApp delivery logs...</span>
+                      </td>
+                    </tr>
+                  ) : filteredLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="text-center py-12 text-slate-500">
+                        No WhatsApp message logs found.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredLogs.map(log => {
+                      const isRead = log.status === 'READ';
+                      const isDelivered = log.status === 'DELIVERED';
+                      const isSent = log.status === 'SENT';
+                      const isFailed = log.status === 'FAILED';
+
+                      return (
+                        <tr key={log.id} className="hover:bg-slate-800/40 transition">
+                          <td className="py-3.5 px-4 font-semibold text-white">
+                            {log.customerName}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-slate-300">
+                            {log.phone ? `+${log.phone}` : '---'}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="inline-block px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                              {log.messageType}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            {isRead && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                                <CheckCheck size={13} className="text-sky-400" />
+                                Read (Seen)
+                              </span>
+                            )}
+                            {isDelivered && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700/60 text-slate-200 border border-slate-600">
+                                <CheckCheck size={13} className="text-slate-300" />
+                                Delivered
+                              </span>
+                            )}
+                            {isSent && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                <Check size={12} className="text-amber-300" />
+                                Sent (Pending)
+                              </span>
+                            )}
+                            {isFailed && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                <AlertCircle size={12} className="text-rose-400" />
+                                Failed
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-medium text-slate-200">
+                            BD {Number(log.balanceSnapshot || 0).toFixed(3)}
+                          </td>
+                          <td className="py-3.5 px-4 text-slate-400 text-[11px]">
+                            <div>{new Date(log.sentAt).toLocaleDateString()}</div>
+                            <div className="text-[10px] text-slate-500">{new Date(log.sentAt).toLocaleTimeString()}</div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => setSelectedMessage(log)}
+                                title="Inspect Sent Message Text"
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-white transition border border-slate-700"
+                              >
+                                <Eye size={13} />
+                              </button>
+                              {log.pwaLink && (
+                                <button
+                                  onClick={() => handleCopyLink(log.pwaLink)}
+                                  title="Copy Customer PWA Link"
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition border border-slate-700"
+                                >
+                                  <Copy size={13} />
+                                </button>
+                              )}
+                              <button
+                                onClick={() => handleRetryMessage(log.id)}
+                                disabled={actionLoadingId === log.id}
+                                title="Resend WhatsApp Message"
+                                className="p-1.5 rounded-lg bg-emerald-950/60 hover:bg-emerald-900 text-emerald-400 hover:text-emerald-300 transition border border-emerald-500/30 disabled:opacity-50"
+                              >
+                                <RotateCcw size={13} className={actionLoadingId === log.id ? 'animate-spin' : ''} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ========================================================
+          BATCH ONBOARDING MODAL
+         ======================================================== */}
       {batchModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[90vh] shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-            {/* Modal Header */}
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-                  <Sparkles size={18} />
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center border border-emerald-500/20">
+                  <Sparkles size={20} />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-white">
-                    Onboard Existing Khata Accounts
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Send personalized digital pass links to all customers created prior to WhatsApp setup
-                  </p>
+                  <h3 className="text-lg font-bold text-white">Batch Onboard Existing Customers</h3>
+                  <p className="text-xs text-slate-400">Send personalized digital Khata cards to registered phone numbers</p>
                 </div>
               </div>
               <button
                 onClick={() => setBatchModalOpen(false)}
-                className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {/* Modal Body */}
-            <div className="p-6 overflow-y-auto space-y-5 flex-1">
-              {batchLoading ? (
-                <div className="py-12 text-center text-slate-400 space-y-3">
-                  <RefreshCw size={28} className="animate-spin mx-auto text-emerald-400" />
-                  <p className="text-sm">Scanning database for un-onboarded customers...</p>
-                </div>
-              ) : batchProgress ? (
-                <div className="py-8 text-center space-y-4">
-                  {batchProgress.running ? (
-                    <>
-                      <RefreshCw size={36} className="animate-spin mx-auto text-emerald-400" />
-                      <h4 className="text-lg font-bold text-white">Dispatching WhatsApp Messages...</h4>
-                      <p className="text-xs text-slate-400 max-w-md mx-auto">
-                        Pacing requests at 200ms intervals to comply with Meta Cloud API rate limits. Please keep this window open.
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mx-auto text-emerald-400">
-                        <CheckCheck size={32} />
-                      </div>
-                      <h4 className="text-lg font-bold text-white">Batch Onboarding Complete!</h4>
-                      <div className="flex justify-center gap-6 text-sm">
-                        <span className="text-emerald-400 font-semibold">
-                          ✅ Dispatched: {batchProgress.sent}
-                        </span>
-                        {batchProgress.failed > 0 && (
-                          <span className="text-rose-400 font-semibold">
-                            ⚠️ Failed: {batchProgress.failed}
-                          </span>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {/* Summary Metric Chips */}
-                  <div className="grid grid-cols-3 gap-3">
-                    <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase">Total Accounts</span>
-                      <div className="text-xl font-bold text-white mt-1">{batchPreview?.totalCustomers || 0}</div>
-                    </div>
-                    <div className="bg-emerald-950/30 border border-emerald-500/30 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-bold text-emerald-400 uppercase">Ready to Onboard</span>
-                      <div className="text-xl font-bold text-emerald-300 mt-1">{batchPreview?.eligibleToSend || 0}</div>
-                    </div>
-                    <div className="bg-rose-950/30 border border-rose-500/30 rounded-xl p-3 text-center">
-                      <span className="text-[10px] font-bold text-rose-400 uppercase">Missing Phone</span>
-                      <div className="text-xl font-bold text-rose-300 mt-1">{batchPreview?.missingPhoneCount || 0}</div>
-                    </div>
+            {batchLoading ? (
+              <div className="p-12 text-center text-slate-400 flex flex-col items-center justify-center gap-3">
+                <RefreshCw size={28} className="animate-spin text-emerald-400" />
+                <span className="text-sm font-medium">Scanning database for eligible accounts...</span>
+              </div>
+            ) : batchPreview ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Eligible To Send</span>
+                    <div className="text-2xl font-black text-emerald-400 mt-1">{batchPreview.eligibleToSend}</div>
                   </div>
-
-                  {/* Eligible Customers Preview List */}
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                      <span>Eligible Customers Preview ({batchPreview?.eligibleCustomers?.length || 0} shown)</span>
-                      <span className="text-[11px] text-emerald-400 font-normal">Valid WhatsApp Registered</span>
-                    </h4>
-                    <div className="border border-slate-800 rounded-xl max-h-56 overflow-y-auto divide-y divide-slate-800/80 bg-slate-950/30">
-                      {batchPreview?.eligibleCustomers?.map((c) => (
-                        <div key={c.id} className="p-2.5 px-3 flex items-center justify-between text-xs">
-                          <div>
-                            <div className="font-semibold text-white">{c.name}</div>
-                            <div className="text-[11px] font-mono text-emerald-400">{c.phone}</div>
-                          </div>
-                          <div className="text-right">
-                            <span className="text-xs font-mono font-medium text-slate-300">
-                              BD {Number(c.balance || 0).toFixed(3)}
-                            </span>
-                            <div className="text-[10px] text-slate-500">Current Debt</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Already Onboarded</span>
+                    <div className="text-2xl font-black text-slate-400 mt-1">{batchPreview.alreadyOnboardedCount}</div>
                   </div>
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Missing Phone</span>
+                    <div className="text-2xl font-black text-rose-400 mt-1">{batchPreview.missingPhoneCount}</div>
+                  </div>
+                </div>
 
-                  {/* Notice for Missing Phone Customers */}
-                  {(batchPreview?.missingPhoneCount || 0) > 0 && (
-                    <div className="bg-amber-950/20 border border-amber-500/30 rounded-xl p-3 text-xs text-amber-300 flex items-start gap-2.5">
-                      <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
-                      <div>
-                        <strong>{batchPreview?.missingPhoneCount} customer(s) do not have a phone number.</strong>
-                        <p className="text-[11px] text-amber-300/80 mt-0.5">
-                          They will be automatically skipped in this batch. Cashiers will be prompted to record their phone number during their next in-store transaction.
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                <div className="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/20 text-xs text-emerald-200">
+                  Each customer will receive their personalized link to view balance, check purchases, and pay via BenefitPay.
+                </div>
 
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-slate-800 bg-slate-950/40 flex items-center justify-between">
-              <button
-                onClick={() => setBatchModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-medium transition"
-              >
-                {batchProgress?.done ? 'Close' : 'Cancel'}
-              </button>
-
-              {!batchProgress?.done && (
-                <button
-                  onClick={handleRunBatchOnboarding}
-                  disabled={batchLoading || (batchPreview?.eligibleToSend || 0) === 0 || batchProgress?.running}
-                  className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-lg disabled:opacity-50"
-                >
-                  <Send size={14} />
-                  <span>Send Onboarding to {batchPreview?.eligibleToSend || 0} Accounts</span>
-                </button>
-              )}
-            </div>
+                <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
+                  <button
+                    onClick={() => setBatchModalOpen(false)}
+                    className="px-4 py-2.5 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-semibold transition"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleRunBatchOnboarding}
+                    disabled={batchPreview.eligibleToSend === 0 || batchProgress?.running}
+                    className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition shadow-lg shadow-emerald-900/40"
+                  >
+                    <Send size={14} />
+                    <span>{batchProgress?.running ? 'Dispatching...' : `Dispatch to ${batchPreview.eligibleToSend} Customers`}</span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       )}
 
-      {/* 6. Message Body Inspector Modal */}
+      {/* ========================================================
+          SINGLE MESSAGE INSPECTOR MODAL
+         ======================================================== */}
       {selectedMessage && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
-            {/* Header */}
             <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
@@ -861,54 +1188,20 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
               </button>
             </div>
 
-            {/* Simulated WhatsApp Chat Bubble */}
             <div className="p-6 bg-slate-950 space-y-4">
-              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-center">
-                Official Meta WhatsApp Message Body
-              </div>
-
-              <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-2xl p-4 text-emerald-100 text-xs leading-relaxed space-y-3 font-sans shadow-md">
-                <div className="font-bold text-emerald-400 text-sm flex items-center gap-1.5">
+              <div className="bg-[#005c4b] text-white rounded-2xl rounded-tr-none p-4 text-xs leading-relaxed space-y-3 font-sans shadow-md">
+                <div className="font-bold text-emerald-200 text-sm flex items-center gap-1.5">
                   <span>🛒</span> Layali Askar Coldstore
                 </div>
-
-                <p>
-                  Hello <strong>{selectedMessage.customerName}</strong>,<br />
-                  {selectedMessage.messageType === 'ONBOARDING'
-                    ? 'Your Khata grocery account is now ready!'
-                    : `Reminder: Tomorrow is salary / payday.\nTotal Bill Due: BD ${Number(selectedMessage.balanceSnapshot || 0).toFixed(3)}`}
-                </p>
-
-                <div className="bg-black/30 p-2.5 rounded-xl border border-emerald-500/20 text-[11px] space-y-1">
-                  <div className="font-semibold text-white">📱 Open your digital card here:</div>
-                  <a
-                    href={selectedMessage.pwaLink || '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-sky-400 hover:underline break-all font-mono text-[10px] block"
-                  >
-                    {selectedMessage.pwaLink}
-                  </a>
-                </div>
-
-                {selectedMessage.messageType === 'ONBOARDING' && (
-                  <ul className="text-[11px] text-emerald-200/90 list-disc list-inside space-y-0.5">
-                    <li>Check your daily purchases</li>
-                    <li>Check your balance anytime</li>
-                    <li>Pay easily with BenefitPay</li>
-                  </ul>
-                )}
-
-                <div className="pt-2 border-t border-emerald-500/20 text-[10px] text-emerald-400/80 flex items-center justify-between">
-                  <span>Layali Askar Coldstore, Bahrain</span>
-                  <span className="flex items-center gap-1 font-mono text-[9px] text-slate-400">
-                    ID: {selectedMessage.id.slice(0, 14)}...
-                  </span>
+                <div className="whitespace-pre-wrap text-[13px] leading-relaxed">
+                  {selectedMessage.body ||
+                    (selectedMessage.messageType === 'ONBOARDING'
+                      ? `Hello *${selectedMessage.customerName}*,\nYour Khata grocery account is now ready!\n\nOpen your card: ${selectedMessage.pwaLink}`
+                      : `Hello *${selectedMessage.customerName}*,\nReminder: Tomorrow is payday.\nTotal Due: BD ${Number(selectedMessage.balanceSnapshot || 0).toFixed(3)}`)}
                 </div>
               </div>
             </div>
 
-            {/* Footer */}
             <div className="p-4 border-t border-slate-800 bg-slate-900/80 flex items-center justify-between gap-3">
               <a
                 href={`https://wa.me/${selectedMessage.phone.replace(/\D/g, '')}`}
@@ -919,19 +1212,6 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
                 <ExternalLink size={13} />
                 <span>Open Chat in WhatsApp</span>
               </a>
-
-              {selectedMessage.pwaLink && (
-                <a
-                  href={selectedMessage.pwaLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition border border-slate-700"
-                >
-                  <span>Open Customer Card</span>
-                  <ExternalLink size={12} />
-                </a>
-              )}
-
               <button
                 onClick={() => setSelectedMessage(null)}
                 className="px-4 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-medium transition"

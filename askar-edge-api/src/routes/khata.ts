@@ -1487,9 +1487,12 @@ const fetchMessGroupDetails = async (db: any, messId: string) => {
     let messRunningBalance = 0;
     const parsedEntries = groupEntries.map((entry: any) => {
       const numAmount = Number(entry.amount || 0);
-      messRunningBalance += numAmount;
+      const isVoided = entry.type === 'VOIDED' || (entry.reference && entry.reference.startsWith('VOIDED-'));
+      if (!isVoided) {
+        messRunningBalance += numAmount;
+      }
       const isPayment = numAmount < 0;
-      const txType = entry.type === 'WRITE_OFF' ? 'WRITE_OFF' : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE');
+      const txType = isVoided ? 'VOIDED' : (entry.type === 'WRITE_OFF' ? 'WRITE_OFF' : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE'));
       const d = new Date(entry.created_at || entry.timestamp || entry.createdAt || Date.now());
       const ref = entry.reference || (txType === 'CHARGE' ? 'Mess Grocery Purchase' : 'Mess Payment');
 
@@ -1497,7 +1500,7 @@ const fetchMessGroupDetails = async (db: any, messId: string) => {
       const shopperMatch = ref.match(/\(Shopper:\s*([^)]+)\)/i);
       if (shopperMatch && shopperMatch[1]) shopper = shopperMatch[1].trim();
 
-      let inv = ref;
+      let inv: string | null = null;
       const invMatch = ref.match(/(INV-[A-Za-z0-9_-]+)/i);
       if (invMatch && invMatch[1]) inv = invMatch[1].trim();
 
@@ -1511,6 +1514,9 @@ const fetchMessGroupDetails = async (db: any, messId: string) => {
         amount: Math.abs(numAmount),
         raw_amount: numAmount,
         type: txType,
+        status: isVoided ? 'VOIDED' : (entry.status || 'COMPLETED'),
+        is_voided: isVoided,
+        isVoided: isVoided,
         running_balance: Number(messRunningBalance.toFixed(3)),
         runningBalance: Number(messRunningBalance.toFixed(3)),
         mess_id: group.id,
@@ -1783,16 +1789,21 @@ const handleCustomerStatement = async (c: any) => {
     let runningBalance = 0;
     const enriched = history.map((entry: any) => {
       const numAmount = Number(entry.amount || 0);
-      runningBalance += numAmount;
+      const isVoided = entry.type === 'VOIDED' || (entry.reference && entry.reference.startsWith('VOIDED-'));
+      if (!isVoided) {
+        runningBalance += numAmount;
+      }
       const isPayment = numAmount < 0;
-      const txType = entry.type === 'WRITE_OFF'
-        ? 'WRITE_OFF'
-        : entry.type === 'OPENING_BALANCE'
-          ? 'OPENING_BALANCE'
-          : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE');
+      const txType = isVoided
+        ? 'VOIDED'
+        : entry.type === 'WRITE_OFF'
+          ? 'WRITE_OFF'
+          : entry.type === 'OPENING_BALANCE'
+            ? 'OPENING_BALANCE'
+            : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE');
       const d = new Date(entry.created_at || entry.timestamp || Date.now());
       const displayAmount = Math.abs(numAmount);
-      const ref = entry.reference || (txType === 'OPENING_BALANCE' ? 'Opening Balance (Previous Physical Book)' : txType === 'CHARGE' ? (entry.id ? `INV-${String(entry.id).slice(0, 6)}` : 'Store Purchase') : (txType === 'WRITE_OFF' ? 'Bad Debt Write-Off' : 'Cash Payment'));
+      const ref = entry.reference || (txType === 'OPENING_BALANCE' ? 'Opening Balance (Previous Physical Book)' : txType === 'CHARGE' ? (entry.id ? `INV-${String(entry.id).slice(0, 6)}` : 'Store Purchase') : (txType === 'WRITE_OFF' ? 'Bad Debt Write-Off' : isVoided ? 'Voided Transaction' : 'Cash Payment'));
 
       const matchedMess = detailedMesses.find((dm: any) => dm.id === entry.mess_id);
       const messName = matchedMess ? matchedMess.group_name : (entry.mess_id ? 'Room Mess' : null);
@@ -1814,14 +1825,22 @@ const handleCustomerStatement = async (c: any) => {
       const billTotal = entry.group_total ? Number(entry.group_total) : displayAmount;
       const splitShare = isMessSplit && entry.group_total ? displayAmount : null;
 
+      let invNo: string | null = null;
+      const invMatch = ref.match(/(INV-[A-Za-z0-9_-]+)/i);
+      if (invMatch && invMatch[1]) invNo = invMatch[1].trim();
+      else if (entry.sale_id || (entry.id && String(entry.id).startsWith('sale_'))) invNo = entry.sale_id || entry.id;
+
       return {
         ...entry,
         id: entry.id,
         customer_id: realId,
         customerId: realId,
-        invoiceNo: ref,
+        invoiceNo: invNo,
         total: billTotal,
         paymentType: txType,
+        status: isVoided ? 'VOIDED' : (entry.status || 'COMPLETED'),
+        is_voided: isVoided,
+        isVoided: isVoided,
         createdAt: d.toISOString(),
         created_at: d.toISOString(),
         timestamp: d.toISOString(),

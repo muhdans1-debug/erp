@@ -1737,7 +1737,11 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
 
     try {
       let res: Response;
-      if (voidConfirmation.invoiceNo || voidConfirmation.saleId) {
+      const isActualInvoice = Boolean(
+        voidConfirmation.saleId ||
+        (voidConfirmation.invoiceNo && /^(INV-|POS-|REC-|SALE-)/i.test(String(voidConfirmation.invoiceNo).trim()))
+      );
+      if (isActualInvoice) {
         const idToVoid = voidConfirmation.saleId || voidConfirmation.invoiceNo;
         res = await fetch(`${targetBase}/api/sales/invoice/${encodeURIComponent(idToVoid!)}/void`, {
           method: 'POST',
@@ -4029,7 +4033,7 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
                         const amtVal = Number(tx.amount ?? tx.total ?? 0);
                         const balVal = Number(tx.running_balance ?? tx.runningBalance ?? 0);
                         const shopperText = tx.shopperName || tx.memberName;
-                        const isVoided = tx.status === 'VOIDED' || tx.is_voided || tx.isVoided;
+                        const isVoided = tx.status === 'VOIDED' || tx.type === 'VOIDED' || tx.is_voided || tx.isVoided || (tx.reference && String(tx.reference).startsWith('VOIDED-'));
 
                         return (
                           <tr key={tx.id} className={`hover:bg-slate-50 transition-colors ${isVoided ? 'bg-rose-50/50 line-through opacity-70' : ''}`}>

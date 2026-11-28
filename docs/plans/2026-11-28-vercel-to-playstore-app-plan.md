@@ -1,25 +1,56 @@
 # Vercel to Google Play Store Master Implementation Plan (Revised)
 
-> **Execution Directive:** Strictly follow Google Play Store Policies (2024–2026). Exclude all placeholder / "Coming Soon" elements to comply with Google's *Minimum Functionality* policy. Maintain a hidden, future-proof architectural base for Grocery & Delivery.
+> **Execution Directive:** Strictly follow Google Play Store Policies (2024–2026). Exclude all placeholder / "Coming Soon" elements to comply with Google's *Minimum Functionality* policy. Maintain a hidden, future-proof architectural base for Grocery & Delivery. Implement Sustainable Zero-Logout Architecture.
 
 ---
 
 ## 1. Executive Summary & Core Objectives
 
 - **Primary Goal:** Convert the live Vercel-hosted Layali PWA (`https://askar-khata-pwa.vercel.app`) into an official, signed Android App Bundle (`.aab`) and publish it on the Google Play Store via Google's official **Trusted Web Activity (TWA)** standard.
+- **Simultaneous Operation:** Both the Vercel PWA and the Google Play Store App operate simultaneously on a unified live backend. Customers opening WhatsApp links open the web version or app automatically; store regulars use the installed app.
 - **Customer Value Proposition (Active Features Only):**
   1. **💳 My Khata Portal:** Live grocery credit ledger, itemized slips, real-time balance, BenefitPay instant QR settlements, and official monthly PDF statements.
   2. **🎁 Digital Loyalty & Discount Card:** Instant digital barcode & QR for cashier scanning at the checkout register, loyalty tier rewards, and zero-touch Counter Pass.
-- **Strict Policy Requirement — NO Placeholders:**
-  - Any "Coming Soon" banners, placeholder grocery delivery catalogs, or inactive order buttons are **COMPLETELY HIDDEN / EXCLUDED**.
-  - Google Play policy strictly rejects apps under construction or with non-functional placeholders ("Minimum Functionality Policy").
-- **Future Delivery Foundation (Code-Level Base):**
-  - App package naming (`bh.layali.app`), store categorization (`Shopping`), and data schemas are future-proofed.
-  - Delivery features remain behind a closed feature flag (`SHOW_DELIVERY = false`) so they can be activated instantly via Over-The-Air (OTA) Vercel deployment whenever desired without requiring a new Play Store review.
+- **Zero-Logout Sustainability Guarantee:** Permanent storage lock and triple-layer persistence eliminate the session drop / auto-logout issue experienced on web browsers.
 
 ---
 
-## 2. Google Play Store Policy & Compliance Audit
+## 2. Root Cause Analysis: Why Web PWAs Log Out & How Play Store Solves It
+
+| Problem in Web Browser PWA | Technical Root Cause | How Google Play Store App Solves It Permanently |
+| :--- | :--- | :--- |
+| **Random Logouts After 7 Days** | Safari / iOS ITP (Intelligent Tracking Prevention) and Android Chrome delete `localStorage` and `cookies` if a web tab is inactive for 7 days. | **Dedicated Native App Storage**: Android grants installed Play Store apps protected, permanent app storage that is **never** cleared automatically. |
+| **WhatsApp In-App Browser Sandbox** | When a customer taps a statement link in WhatsApp, WhatsApp opens an ephemeral, temporary in-app webview with sandboxed storage that drops session tokens on close. | **Deep-Link Intent Handlers**: With Digital Asset Links, WhatsApp links open **directly inside the native Layali app** instead of an ephemeral webview, preserving identity forever. |
+| **Browser "Clear Cache" Wipes Login** | When a user clears Chrome/Safari browsing history, all website `localStorage` is wiped. | **Isolated App Profile**: The Play Store app's data directory is completely isolated from Chrome browsing history. Clearing Chrome history does NOT touch the Layali App! |
+| **OS Memory Pressure Eviction** | Mobile operating systems evict "best-effort" browser storage when phone storage is low. | **`navigator.storage.persist()`**: Locks app storage with OS-level high priority, preventing memory eviction. |
+
+---
+
+## 3. Triple-Lock Session Architecture (`persistentVault.js`)
+
+To guarantee that neither the Vercel PWA nor the Play Store app ever logs the user out:
+
+```mermaid
+flowchart TD
+    A["Customer Opens App / Link"] --> B{"Check Layer 1:<br/>LocalStorage"}
+    B -->|"Found"| Z["Instant Direct Render<br/>(/tab/customerId)"]
+    B -->|"Cleared by Browser"| C{"Check Layer 2:<br/>10-Year Cookie"}
+    C -->|"Found"| Y["Auto-Heal LocalStorage<br/>& Direct Render"]
+    C -->|"Cleared by Browser"| D{"Check Layer 3:<br/>IndexedDB Vault"}
+    D -->|"Found"| X["Auto-Heal All Layers<br/>& Direct Render"]
+    D -->|"New Phone / First Visit"| E["Lookup by Mobile / CPR"]
+    E --> F["persistCustomerSession()<br/>Writes to All 3 Layers"]
+    F --> G["navigator.storage.persist()<br/>OS Storage Lock"]
+```
+
+1. **Layer 1 (LocalStorage)**: Fast synchronous access (0ms boot) for instant render without loading screens.
+2. **Layer 2 (10-Year HTTP Cookie)**: Shared across subdomains and webviews with `max-age=315360000; SameSite=Lax`.
+3. **Layer 3 (Durable IndexedDB Vault)**: Binary key-value database immune to cookie length caps and standard browser cache purges.
+4. **Auto-Healing Engine**: If any layer is wiped by the operating system, reading from an intact layer immediately writes back and repairs the missing layers.
+
+---
+
+## 4. Google Play Store Policy & Compliance Audit
 
 | Policy Area | Google Play Rule | Layali App Compliance Strategy |
 | :--- | :--- | :--- |
@@ -32,79 +63,31 @@
 
 ---
 
-## 3. High-Level Technical Architecture
+## 5. Phase-by-Phase Implementation Roadmap
 
-```mermaid
-flowchart TD
-    subgraph Vercel_PWA["Vercel Hosted PWA (askar-khata-pwa.vercel.app)"]
-        A["Active Tab 1: Khata Ledger & BenefitPay"]
-        B["Active Tab 2: Digital Loyalty & Discount Barcode"]
-        C["Service Worker (sw.js) Offline Cache"]
-        D["Web App Manifest (manifest.json)"]
-        E["Asset Links (/.well-known/assetlinks.json)"]
-        F["Hidden Flag: SHOW_DELIVERY = false"]
-    end
+### Phase 1: PWA & Manifest Play Store Optimization (Completed)
+- **Task 1.1: Web App Manifest (`manifest.json`)**: Configured with `id: "/?source=twa"`, `categories: ["shopping", "business"]`.
+- **Task 1.2: Offline Service Worker (`sw.js`)**: Implemented network-first caching with offline fallback.
+- **Task 1.3: Persistent Vault Integration**: Built `persistentVault.js` with Triple-Lock persistence and auto-healing in `App.jsx`, `CustomerTab.jsx`, and `HomeLookup.jsx`.
 
-    subgraph Native_Android["Google Play Store TWA Shell (bh.layali.app)"]
-        G["Android App Bundle (.aab)"]
-        H["Signed with Release Keystore (RSA 2048)"]
-        I["Trusted Web Activity Engine"]
-    end
+### Phase 2: Cryptographic Keystore & Digital Asset Links (Completed)
+- **Task 2.1: Release Keystore Generated**: `keys/layali-release-key.jks` (RSA 2048-bit, 10,000 days validity, alias: `layali-playstore`).
+- **Task 2.2: Certificate Fingerprint Extracted**:
+  `SHA-256: 52:18:30:ED:83:5F:A0:E3:BE:9B:C3:94:BB:AD:BA:FA:82:DE:69:3B:9A:59:91:56:E8:B7:3C:AB:3E:8F:0B:75`
+- **Task 2.3: Asset Links Configured**: `askar-khata-pwa/public/.well-known/assetlinks.json` created and Vercel routing verified.
 
-    subgraph Store_Patrons["Customer Android Devices"]
-        J["Native App Experience (No Browser Bar)"]
-        K["Instant Over-The-Air (OTA) Updates on Vercel Push"]
-    end
-
-    D --> G
-    C --> G
-    E <-->|SHA-256 Verification| H
-    H --> G
-    G --> I
-    I --> J
-    Vercel_PWA -.->|Live OTA Updates| J
-```
-
----
-
-## 4. Phase-by-Phase Implementation Roadmap
-
-### Phase 1: PWA & Manifest Play Store Optimization (Immediate)
-- **Task 1.1: Web App Manifest (`manifest.json`)**
-  - Set `id: "/?source=twa"`.
-  - Set `name: "Layali — Supermarket & Khata"`.
-  - Set `short_name: "Layali"`.
-  - Set `categories: ["shopping", "business"]`.
-  - Ensure 192x192 and 512x512 icons (standard and maskable) are linked.
-- **Task 1.2: Google Play-Compliant Offline Service Worker (`sw.js`)**
-  - Replace current unregister kill-switch with lightweight offline cache for app shell and assets.
-  - Guarantees zero "No Internet" raw browser error when offline.
-- **Task 1.3: Verification Build**
-  - Run `npm run build` in `askar-khata-pwa` to verify bundle integrity.
-
-### Phase 2: Cryptographic Keystore & Digital Asset Links
-- **Task 2.1: Generate Production Release Keystore**
-  - Command: Java `keytool` generates `keys/layali-release-key.jks` with alias `layali-playstore`.
-  - Key properties: RSA 2048-bit, 10,000 days validity.
-  - Secure storage: Added to `.gitignore` to prevent secret leaks.
-- **Task 2.2: Extract Certificate SHA-256 Fingerprint**
-  - Run `keytool -list -v` to obtain the SHA-256 fingerprint.
-- **Task 2.3: Deploy Digital Asset Links (`.well-known/assetlinks.json`)**
-  - Create `askar-khata-pwa/public/.well-known/assetlinks.json` mapping `bh.layali.app` to the SHA-256 fingerprint.
-  - Deploy to Vercel and verify HTTP 200 with `application/json`.
-
-### Phase 3: Package Android App Bundle (`.aab`)
-- **Task 3.1: Package via Trusted Web Activity (TWA)**
+### Phase 3: Android App Bundle (`.aab`) Packaging (Ready for Execution)
+- **Task 3.1: Package via Trusted Web Activity (TWA)**:
   - Application ID: `bh.layali.app`
   - Target Android SDK: 34+ (Android 14 / 15)
   - Splash screen color: `#022c22`
   - Theme color: `#059669`
   - Output: `layali-release.aab`
-- **Task 3.2: Verify Local APK / AAB Installation**
-  - Verify that the app launches in full standalone mode with no Chrome URL bar.
+- **Task 3.2: Verify Local APK / AAB Installation**:
+  - Test on Android device: launches in full standalone mode with no Chrome URL bar and permanent login state.
 
-### Phase 4: Google Play Console Setup & Compliance Submission
-- **Task 4.1: Store Listing Information**
+### Phase 4: Google Play Console Submission & Launch
+- **Task 4.1: Store Listing Information**:
   - **App Title:** `Layali — Supermarket & Khata`
   - **Category:** `Shopping` (Tags: Grocery, Retail, Loyalty Card)
   - **Short Description:** `Digital grocery Khata ledger, loyalty discount card, and BenefitPay portal.`
@@ -120,35 +103,21 @@ flowchart TD
     • Automated WhatsApp notification synchronization
     • Zero clutter, lightning-fast, and secure access
     ```
-- **Task 4.2: Policy Declarations**
+- **Task 4.2: Policy Declarations**:
   - Privacy Policy: `https://askar-edge-api.layali-askar-pos.workers.dev/privacy`
   - Data Deletion: `https://askar-edge-api.layali-askar-pos.workers.dev/data-deletion`
   - Content Rating: Everyone (3+)
   - Ads: No ads
   - App Access: Provide demo customer link (`demo_customer`)
   - Target Audience: 18+
-- **Task 4.3: Testing Track & Production Promotion**
+- **Task 4.3: Testing Track & Production Promotion**:
   - Deploy `.aab` to Internal Testing track.
   - Complete 14-day testing period if required by Play Console.
   - Promote to Production rollout.
 
 ---
 
-## 5. Future Delivery Expansion (Behind-the-Scenes Architecture)
-
-When you decide to launch online grocery delivery in the future:
-1. **Zero App Store Re-submission:** Because the TWA app runs from Vercel, simply toggle `SHOW_DELIVERY = true` in the codebase.
-2. **Catalog & Cart UI:** Unhide the grocery ordering catalog and delivery address selector.
-3. **Instant Rollout:** Every customer who already downloaded the app from Google Play Store will instantly see the new Delivery section without needing to download any app update from the Play Store!
-
----
-
-## 6. Verification & Action Checklist
-
-- [ ] Manifest updated with `id: "/?source=twa"` and `categories: ["shopping", "business"]`
-- [ ] Service worker upgraded to support offline caching fallback
-- [ ] Delivery placeholders completely absent from UI
-- [ ] Keystore `keys/layali-release-key.jks` generated
-- [ ] SHA-256 fingerprint extracted and added to `assetlinks.json`
-- [ ] Vercel deployment of `assetlinks.json` verified
-- [ ] Signed `.aab` package compiled for Play Console upload
+## 6. Key Takeaways
+1. **Zero Auto-Logout**: Triple-Lock persistence (LocalStorage + 10-Yr Cookie + IndexedDB + `storage.persist`) prevents session loss on mobile browsers and Android.
+2. **Permanent Play Store Profile**: Google Play app runs in an isolated native profile that never expires or gets cleared by browser cache wipes.
+3. **Seamless Coexistence**: Both the Vercel website and the Play Store app operate simultaneously with live real-time sync.

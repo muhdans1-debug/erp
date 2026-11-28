@@ -612,9 +612,12 @@ const fetchMessGroupDetails = async (messId) => {
     let messRunningBalance = 0;
     const parsedEntries = groupEntries.map(entry => {
       const numAmount = Number(entry.amount || 0);
-      messRunningBalance += numAmount;
+      const isVoided = entry.type === 'VOIDED' || (entry.reference && entry.reference.startsWith('VOIDED-'));
+      if (!isVoided) {
+        messRunningBalance += numAmount;
+      }
       const isPayment = numAmount < 0;
-      const txType = entry.type === 'WRITE_OFF' ? 'WRITE_OFF' : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE');
+      const txType = isVoided ? 'VOIDED' : (entry.type === 'WRITE_OFF' ? 'WRITE_OFF' : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE'));
       const d = new Date(entry.created_at || entry.timestamp || entry.createdAt || Date.now());
       const ref = entry.reference || (txType === 'CHARGE' ? 'Mess Grocery Purchase' : 'Mess Payment');
 
@@ -626,7 +629,7 @@ const fetchMessGroupDetails = async (messId) => {
       }
 
       // Extract Invoice Number from reference if available e.g. "INV-..."
-      let inv = ref;
+      let inv = null;
       const invMatch = ref.match(/(INV-[A-Za-z0-9_-]+)/i);
       if (invMatch && invMatch[1]) {
         inv = invMatch[1].trim();
@@ -640,6 +643,11 @@ const fetchMessGroupDetails = async (messId) => {
         invoiceNo: inv,
         reference: ref,
         amount: Math.abs(numAmount),
+        raw_amount: numAmount,
+        type: txType,
+        status: isVoided ? 'VOIDED' : (entry.status || 'COMPLETED'),
+        is_voided: isVoided,
+        isVoided: isVoided,
         raw_amount: numAmount,
         type: txType,
         running_balance: Number(messRunningBalance.toFixed(3)),
@@ -1260,6 +1268,7 @@ export default async function khataRoutes(fastify, options) {
       // Calculate the running balance line-by-line
       let runningBalance = 0;
       const enriched = history.map((entry) => {
+        const isVoided = entry.type === 'VOIDED' || (entry.reference && entry.reference.startsWith('VOIDED-'));
         const isDepositEntry = entry.subledger_type === 'DEPOSIT' || 
                                entry.subledger_type === 'DEPOSIT_DEFERRED' || 
                                entry.type === 'CARD_DEPOSIT' || 
@@ -1268,8 +1277,8 @@ export default async function khataRoutes(fastify, options) {
                                entry.type === 'DEPOSIT_DEFERRED' ||
                                (entry.reference && entry.reference.toLowerCase().includes('card security deposit'));
         const numAmount = Number(entry.amount || 0);
-        // Deposit transactions DO NOT inflate the customer's grocery debt running balance
-        if (!isDepositEntry) {
+        // Deposit transactions and voided entries DO NOT inflate the customer's grocery debt running balance
+        if (!isDepositEntry && !isVoided) {
           runningBalance += numAmount;
         }
         const isPayment = numAmount < 0;
@@ -1279,16 +1288,18 @@ export default async function khataRoutes(fastify, options) {
           customer.card_deposit_status === 'IN_CREDIT' ||
           customer.card_deposit_status === 'DEFERRED_PAYDAY'
         );
-        const txType = isDepositEntry
-          ? (isDepositInCredit ? 'DEPOSIT_DEFERRED' : 'CARD_DEPOSIT')
-          : (entry.type === 'WRITE_OFF'
-            ? 'WRITE_OFF'
-            : entry.type === 'OPENING_BALANCE'
-              ? 'OPENING_BALANCE'
-              : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE'));
+        const txType = isVoided
+          ? 'VOIDED'
+          : isDepositEntry
+            ? (isDepositInCredit ? 'DEPOSIT_DEFERRED' : 'CARD_DEPOSIT')
+            : (entry.type === 'WRITE_OFF'
+              ? 'WRITE_OFF'
+              : entry.type === 'OPENING_BALANCE'
+                ? 'OPENING_BALANCE'
+                : (isPayment || entry.type === 'PAYMENT' ? 'PAYMENT' : 'CHARGE'));
         const d = new Date(entry.created_at || entry.timestamp || entry.createdAt || Date.now());
         const displayAmount = isDepositEntry ? Number(customer.card_deposit_amount || 3.0) : Math.abs(numAmount);
-        const ref = entry.reference || (isDepositEntry ? (isDepositInCredit ? 'Physical Card Security Deposit (Due on Payday)' : 'Card Security Deposit (Held in Trust)') : (txType === 'OPENING_BALANCE' ? 'Opening Balance (Previous Physical Book)' : txType === 'CHARGE' ? (entry.id ? `INV-${entry.id.slice(0, 6)}` : 'Store Purchase') : (txType === 'WRITE_OFF' ? 'Bad Debt Write-Off' : 'Cash Payment')));
+        const ref = entry.reference || (isDepositEntry ? (isDepositInCredit ? 'Physical Card Security Deposit (Due on Payday)' : 'Card Security Deposit (Held in Trust)') : (txType === 'OPENING_BALANCE' ? 'Opening Balance (Previous Physical Book)' : txType === 'CHARGE' ? (entry.id ? `INV-${entry.id.slice(0, 6)}` : 'Store Purchase') : (txType === 'WRITE_OFF' ? 'Bad Debt Write-Off' : isVoided ? 'Voided Transaction' : 'Cash Payment')));
 
         const matchedMess = detailedMesses.find(dm => dm.id === entry.mess_id);
         const messName = matchedMess ? matchedMess.group_name : (entry.mess_id ? 'Room Mess' : null);
@@ -1310,14 +1321,22 @@ export default async function khataRoutes(fastify, options) {
         const billTotal = entry.group_total ? Number(entry.group_total) : displayAmount;
         const splitShare = isMessSplit && entry.group_total ? displayAmount : null;
 
+        let invNo = null;
+        const invMatch = ref.match(/(INV-[A-Za-z0-9_-]+)/i);
+        if (invMatch && invMatch[1]) invNo = invMatch[1].trim();
+        else if (entry.sale_id || (entry.id && String(entry.id).startsWith('sale_'))) invNo = entry.sale_id || entry.id;
+
         return {
           ...entry,
           id: entry.id,
           customer_id: id,
           customerId: id,
-          invoiceNo: ref,
+          invoiceNo: invNo,
           total: billTotal,
           paymentType: txType,
+          status: isVoided ? 'VOIDED' : (entry.status || 'COMPLETED'),
+          is_voided: isVoided,
+          isVoided: isVoided,
           createdAt: d.toISOString(),
           type: txType,
           amount: displayAmount,

@@ -1573,11 +1573,25 @@ const handleVoidSale = async (req, reply) => {
           }
 
           if (!sale) {
+            if (ledgerEntry.type === 'VOIDED' || ledgerEntry.type === 'VOID_REVERSAL') {
+              return {
+                success: true,
+                alreadyVoided: true,
+                message: `Ledger entry #${ledgerEntry.id} is already voided.`,
+                ledgerId: ledgerEntry.id
+              };
+            }
+
             const entryAmt = Number(ledgerEntry.amount) || 0;
             const revAmt = -entryAmt;
             const nowIso = new Date().toISOString();
             const revId = `void_rev_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
             const subType = ledgerEntry.subledger_type || (ledgerEntry.mess_id ? 'MESS_SHARE' : 'PERSONAL');
+
+            await tx.execute({
+              sql: `UPDATE KhataLedger SET type = 'VOIDED', reference = 'VOIDED-' || reference, syncStatus = 'SYNCED' WHERE id = ?`,
+              args: [ledgerEntry.id]
+            });
 
             await tx.execute({
               sql: `INSERT INTO KhataLedger (

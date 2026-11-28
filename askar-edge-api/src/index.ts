@@ -279,6 +279,124 @@ app.get('/api/sync/status', (c) => c.json({
   masterTime: getMasterServerTimeInfo()
 }));
 
+// Meta Developer App Compliance & Privacy Policy Endpoints
+app.get('/privacy', (c) => {
+  return c.html(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy - Layali Cold Store</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 24px; color: #1e293b; background: #f8fafc; }
+    .card { background: white; padding: 36px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; }
+    h1 { color: #0f172a; border-bottom: 2px solid #3b82f6; padding-bottom: 12px; }
+    h2 { color: #1e3a8a; margin-top: 24px; }
+    p, li { color: #475569; }
+    .badge { display: inline-block; background: #dbeafe; color: #1d4ed8; font-weight: 600; padding: 4px 12px; border-radius: 9999px; font-size: 0.85rem; margin-bottom: 16px; }
+    .footer { margin-top: 36px; font-size: 0.875rem; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Official Policy</span>
+    <h1>Privacy Policy</h1>
+    <p><strong>Effective Date:</strong> January 1, 2026<br><strong>Last Updated:</strong> November 28, 2026</p>
+    
+    <p>Layali Cold Store ("we", "our", or "us"), located in Askar, Kingdom of Bahrain, operates the Askar ERP Khata System and WhatsApp Notification Service. This Privacy Policy informs customers of our policies regarding the collection, use, and disclosure of personal data when using our customer services and WhatsApp automated billing system.</p>
+
+    <h2>1. Information We Collect</h2>
+    <ul>
+      <li><strong>Customer Identifiers:</strong> Name, phone number (+973 Bahrain numbers), and optional employee/CPR identification.</li>
+      <li><strong>Transaction Data:</strong> Store purchases, credit ledger balance (Khata), payments, settlements, and itemized receipts.</li>
+      <li><strong>Communication Logs:</strong> Delivery timestamps and status of automated balance updates and transactional notices.</li>
+    </ul>
+
+    <h2>2. How We Use Your Information</h2>
+    <ul>
+      <li>To generate and deliver accurate monthly statements, credit limits, and purchase receipts.</li>
+      <li>To send automated WhatsApp transactional updates regarding your store account balance.</li>
+      <li>To provide secure access to your customer statement PWA portal.</li>
+    </ul>
+
+    <h2>3. Data Protection & Sharing</h2>
+    <p>We do not sell, rent, or lease customer data. Information is strictly processed through secure cloud infrastructure (Cloudflare Workers, Turso Cloud Database) and Meta WhatsApp Cloud API for message transmission.</p>
+
+    <h2>4. Data Retention & Deletion</h2>
+    <p>Customer ledger records are kept for accounting and store audit compliance. You may request deletion or correction of your contact details at any time by contacting store management at <strong>+973 3341 9252</strong> or visiting Layali Cold Store in Askar.</p>
+
+    <h2>5. Contact Us</h2>
+    <p>Layali Cold Store<br>Askar, Kingdom of Bahrain<br>Phone / WhatsApp: +973 3341 9252<br>Email: layali.askar.pos@gmail.com</p>
+
+    <div class="footer">
+      &copy; 2026 Layali Cold Store. All rights reserved.
+    </div>
+  </div>
+</body>
+</html>`);
+});
+
+app.get('/terms', (c) => {
+  return c.html(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Terms of Service - Layali Cold Store</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 24px; color: #1e293b; background: #f8fafc; }
+    .card { background: white; padding: 36px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; }
+    h1 { color: #0f172a; border-bottom: 2px solid #10b981; padding-bottom: 12px; }
+    h2 { color: #065f46; margin-top: 24px; }
+    p, li { color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Terms of Service</h1>
+    <p><strong>Effective Date:</strong> January 1, 2026</p>
+    <p>By registering your phone number for store credit (Khata) with Layali Cold Store, you agree to receive automated transactional updates and balance notifications via WhatsApp.</p>
+    <h2>1. Service Scope</h2>
+    <p>The automated WhatsApp service provides digital statements, payment links, and account updates. You may opt out at any time by notifying the store cashier.</p>
+    <h2>2. Governing Law</h2>
+    <p>These terms are governed by the laws and commercial regulations of the Kingdom of Bahrain.</p>
+    <h2>3. Contact</h2>
+    <p>Layali Cold Store, Askar, Bahrain. WhatsApp: +973 3341 9252</p>
+  </div>
+</body>
+</html>`);
+});
+
+app.get('/data-deletion', (c) => {
+  return c.html(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>User Data Deletion - Layali Cold Store</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 24px; color: #1e293b; background: #f8fafc; }
+    .card { background: white; padding: 36px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); border: 1px solid #e2e8f0; }
+    h1 { color: #0f172a; border-bottom: 2px solid #ef4444; padding-bottom: 12px; }
+    h2 { color: #991b1b; margin-top: 24px; }
+    p, li { color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>User Data Deletion Instructions</h1>
+    <p>In accordance with Meta Platform Rules and global privacy standards, users can request the deletion of their personal data from our systems.</p>
+    <h2>How to Request Data Deletion</h2>
+    <ol>
+      <li>Send a WhatsApp message with the word <strong>STOP</strong> or <strong>DELETE</strong> to <strong>+973 3341 9252</strong>.</li>
+      <li>Alternatively, inform the store manager in person or email <strong>layali.askar.pos@gmail.com</strong> with your registered phone number.</li>
+    </ol>
+    <p>Upon verification, your phone number and notification profile will be permanently removed within 48 hours.</p>
+  </div>
+</body>
+</html>`);
+});
+
 // Employee & Manager PIN Authentication with Rate Limiting & Bcrypt Defense (No Hardcoded Backdoors)
 const verifyPinHandler = async (c: any) => {
   const clientIp = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'unknown';

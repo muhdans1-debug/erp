@@ -136,6 +136,98 @@ export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody
 }
 
 /**
+ * Sends an approved template message via Meta WhatsApp Cloud API (Bypasses 24h window)
+ */
+export async function sendWhatsAppTemplateMessage(
+  env: Env,
+  toPhone: string,
+  templateName: string,
+  parameters: string[],
+  languageCode = 'en'
+) {
+  const config = getWhatsAppConfig(env);
+  const normalizedTo = normalizeBahrainPhone(toPhone);
+
+  if (!normalizedTo) {
+    return { success: false, error: 'Invalid or missing recipient phone number', to: '' };
+  }
+
+  if (!config.isConfigured) {
+    return {
+      success: true,
+      simulated: true,
+      messageId: `wamid.sim_tmpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      to: normalizedTo
+    };
+  }
+
+  const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: {
+        code: languageCode
+      },
+      components: [
+        {
+          type: 'body',
+          parameters: parameters.map(p => ({
+            type: 'text',
+            text: String(p || '')
+          }))
+        }
+      ]
+    }
+  };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data: any = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      const metaError = data?.error || null;
+      const errorMsg = metaError?.message || `HTTP ${res.status} ${res.statusText}`;
+      console.warn(`⚠️ [WhatsApp Template Error] Could not dispatch template to +${normalizedTo}: ${errorMsg}`, metaError || '');
+      return {
+        success: false,
+        simulated: false,
+        error: errorMsg,
+        metaError,
+        to: normalizedTo
+      };
+    }
+
+    const msgId = data?.messages?.[0]?.id || `wamid.${Date.now()}`;
+    console.log(`✅ [WhatsApp LIVE TEMPLATE SENT] Dispatched to +${normalizedTo} (ID: ${msgId})`);
+    return {
+      success: true,
+      simulated: false,
+      messageId: msgId,
+      to: normalizedTo
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      simulated: false,
+      error: err?.message || 'Network error',
+      to: normalizedTo
+    };
+  }
+}
+
+/**
  * Logs every WhatsApp dispatch into WhatsAppMessageLog database table
  */
 export async function logWhatsAppMessage(db: DbClient, {
@@ -289,7 +381,19 @@ ${pwaTabLink}
 Thank you!
 *Layali Askar Coldstore, Bahrain*`;
 
-  const sendRes = await sendWhatsAppMessage(env, phone, messageText);
+  const templateText = `Dear customer ${custName}, your Layali Cold Store account is ready. You can view your digital card here: ${pwaTabLink} . Thank you for shopping with us!`;
+
+  // 1. Attempt sending approved official Utility template "layali_onboarding" (reaches users outside 24h window)
+  let sendRes = await sendWhatsAppTemplateMessage(env, phone, 'layali_onboarding', [custName, pwaTabLink], 'en');
+  let finalBody = templateText;
+
+  // 2. Fallback to free-form text message if template is not yet active or customer is in active 24h session
+  if (!sendRes.success) {
+    console.log(`ℹ️ [WhatsApp Fallback] Template not ready, attempting plain text dispatch to +${phone}...`);
+    sendRes = await sendWhatsAppMessage(env, phone, messageText);
+    finalBody = messageText;
+  }
+
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
 
   await logWhatsAppMessage(db, {
@@ -302,7 +406,7 @@ Thank you!
     errorMessage: sendRes.error || null,
     pwaLink: pwaTabLink,
     balanceSnapshot: balance,
-    body: messageText,
+    body: finalBody,
     direction: 'OUTBOUND'
   });
 

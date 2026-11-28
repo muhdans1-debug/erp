@@ -1,15 +1,16 @@
 {
-  "id": "/",
-  "name": "Layali — Customer Khata",
+  "id": "/?source=twa",
+  "name": "Layali — Supermarket & Khata",
   "short_name": "Layali",
-  "description": "Official digital grocery credit ledger and BenefitPay settlement portal for Layali patrons.",
-  "start_url": "/",
+  "description": "Official digital grocery credit ledger, loyalty card, and BenefitPay portal for Layali patrons in Askar, Bahrain.",
+  "start_url": "/?source=twa",
   "scope": "/",
   "display": "standalone",
   "background_color": "#022c22",
   "theme_color": "#059669",
   "orientation": "portrait-primary",
-  "categories": ["finance", "shopping", "business"],
+  "categories": ["shopping", "business"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/pwa-192x192.png",

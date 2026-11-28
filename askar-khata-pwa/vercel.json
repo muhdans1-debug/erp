@@ -71,6 +71,23 @@
       ]
     },
     {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/json"
+        },
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/assets/(.*)",
       "headers": [
         {
@@ -86,7 +103,7 @@
       "destination": "/api/server.js"
     },
     {
-      "source": "/((?!assets/|sw\\.js|manifest\\.json|favicon\\.svg|pwa-.*\\.png|robots\\.txt).*)",
+      "source": "/((?!assets/|\\.well-known/|sw\\.js|manifest\\.json|favicon\\.svg|pwa-.*\\.png|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ]

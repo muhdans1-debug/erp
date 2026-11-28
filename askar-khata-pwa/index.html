@@ -34,22 +34,27 @@
     <meta name="twitter:description" content="Official digital grocery ledger and BenefitPay settlement portal." />
     <meta name="twitter:image" content="https://askar-khata-pwa.vercel.app/pwa-512x512.png" />
 
-    <!-- Immediate Service Worker Kill-Switch & Cache Eviction -->
+    <!-- Production Service Worker Registration for Dual PWA & Play Store TWA Support -->
     <script>
-      (function() {
-        try {
-          if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.getRegistrations().then(function(regs) {
-              for (var i = 0; i < regs.length; i++) regs[i].unregister();
-            });
-          }
-          if ('caches' in window) {
-            caches.keys().then(function(keys) {
-              for (var i = 0; i < keys.length; i++) caches.delete(keys[i]);
-            });
-          }
-        } catch (e) {}
-      })();
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function() {
+          navigator.serviceWorker.register('/sw.js').then(function(reg) {
+            // Check for updates periodically
+            reg.onupdatefound = function() {
+              var installingWorker = reg.installing;
+              if (installingWorker) {
+                installingWorker.onstatechange = function() {
+                  if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                    // New content available, will activate on next visit
+                  }
+                };
+              }
+            };
+          }).catch(function(err) {
+            console.warn('Layali SW registration notice:', err);
+          });
+        });
+      }
     </script>
   </head>
   <body class="bg-slate-950 antialiased selection:bg-emerald-500 selection:text-white">

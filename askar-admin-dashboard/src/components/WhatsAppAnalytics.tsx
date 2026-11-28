@@ -92,6 +92,7 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [prePaydayRunning, setPrePaydayRunning] = useState(false);
+  const [selectedMessage, setSelectedMessage] = useState<MessageLog | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -650,6 +651,14 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            onClick={() => setSelectedMessage(log)}
+                            title="Inspect Sent Message Text"
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-400 hover:text-white transition border border-slate-700"
+                          >
+                            <Eye size={13} />
+                          </button>
+
                           {log.pwaLink && (
                             <button
                               onClick={() => handleCopyLink(log.pwaLink)}
@@ -819,6 +828,116 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
                   <span>Send Onboarding to {batchPreview?.eligibleToSend || 0} Accounts</span>
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6. Message Body Inspector Modal */}
+      {selectedMessage && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            {/* Header */}
+            <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
+                  <MessageSquare size={20} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <span>{selectedMessage.customerName}</span>
+                    <span className="text-xs font-mono text-emerald-400">+{selectedMessage.phone}</span>
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Dispatched on {new Date(selectedMessage.sentAt).toLocaleString()}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSelectedMessage(null)}
+                className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Simulated WhatsApp Chat Bubble */}
+            <div className="p-6 bg-slate-950 space-y-4">
+              <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider text-center">
+                Official Meta WhatsApp Message Body
+              </div>
+
+              <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-2xl p-4 text-emerald-100 text-xs leading-relaxed space-y-3 font-sans shadow-md">
+                <div className="font-bold text-emerald-400 text-sm flex items-center gap-1.5">
+                  <span>🛒</span> Layali Askar Coldstore
+                </div>
+
+                <p>
+                  Hello <strong>{selectedMessage.customerName}</strong>,<br />
+                  {selectedMessage.messageType === 'ONBOARDING'
+                    ? 'Your Khata grocery account is now ready!'
+                    : `Reminder: Tomorrow is salary / payday.\nTotal Bill Due: BD ${Number(selectedMessage.balanceSnapshot || 0).toFixed(3)}`}
+                </p>
+
+                <div className="bg-black/30 p-2.5 rounded-xl border border-emerald-500/20 text-[11px] space-y-1">
+                  <div className="font-semibold text-white">📱 Open your digital card here:</div>
+                  <a
+                    href={selectedMessage.pwaLink || '#'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-sky-400 hover:underline break-all font-mono text-[10px] block"
+                  >
+                    {selectedMessage.pwaLink}
+                  </a>
+                </div>
+
+                {selectedMessage.messageType === 'ONBOARDING' && (
+                  <ul className="text-[11px] text-emerald-200/90 list-disc list-inside space-y-0.5">
+                    <li>Check your daily purchases</li>
+                    <li>Check your balance anytime</li>
+                    <li>Pay easily with BenefitPay</li>
+                  </ul>
+                )}
+
+                <div className="pt-2 border-t border-emerald-500/20 text-[10px] text-emerald-400/80 flex items-center justify-between">
+                  <span>Layali Askar Coldstore, Bahrain</span>
+                  <span className="flex items-center gap-1 font-mono text-[9px] text-slate-400">
+                    ID: {selectedMessage.id.slice(0, 14)}...
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="p-4 border-t border-slate-800 bg-slate-900/80 flex items-center justify-between gap-3">
+              <a
+                href={`https://wa.me/${selectedMessage.phone.replace(/\D/g, '')}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow"
+              >
+                <ExternalLink size={13} />
+                <span>Open Chat in WhatsApp</span>
+              </a>
+
+              {selectedMessage.pwaLink && (
+                <a
+                  href={selectedMessage.pwaLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition border border-slate-700"
+                >
+                  <span>Open Customer Card</span>
+                  <ExternalLink size={12} />
+                </a>
+              )}
+
+              <button
+                onClick={() => setSelectedMessage(null)}
+                className="px-4 py-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-medium transition"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>

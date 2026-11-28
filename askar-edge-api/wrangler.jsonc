@@ -11,7 +11,7 @@
     "ENVIRONMENT": "production",
     "DEFAULT_TENANT_ID": "tenant_askar_01",
     "DEFAULT_STORE_ID": "store_askar_01",
-    "WHATSAPP_PHONE_NUMBER_ID": "1239515255906489",
+    "WHATSAPP_PHONE_NUMBER_ID": "1464441316757777",
     "WHATSAPP_WABA_ID": "1027845759827415",
     "WHATSAPP_SENDER_PHONE": "+97333419252",
     "WHATSAPP_PWA_BASE_URL": "https://askar-khata-pwa.vercel.app",

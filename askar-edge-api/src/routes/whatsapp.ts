@@ -556,11 +556,13 @@ export async function runPrePaydayBatch(env: Env, db: DbClient) {
 export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
   dryRun = false,
   limit = 200,
+  offset = 0,
   delayMs = 200,
   force = false
 }: {
   dryRun?: boolean;
   limit?: number;
+  offset?: number;
   delayMs?: number;
   force?: boolean;
 } = {}) {
@@ -591,7 +593,7 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
         alreadyOnboardedCount: allCustomers.length - needingOnboard.length,
         eligibleToSend: withPhone.length,
         missingPhoneCount: missingPhone.length,
-        eligibleCustomers: withPhone.slice(0, 50).map(c => ({
+        eligibleCustomers: withPhone.map(c => ({
           id: c.id,
           name: c.name,
           phone: c.phone,
@@ -605,7 +607,7 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
       };
     }
 
-    const targetBatch = withPhone.slice(0, limit);
+    const targetBatch = withPhone.slice(offset, offset + limit);
     const results: any[] = [];
     let sentCount = 0;
     let failCount = 0;
@@ -640,6 +642,9 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
       sentCount,
       failCount,
       missingPhoneCount: missingPhone.length,
+      offset,
+      remainingCount: Math.max(0, withPhone.length - (offset + targetBatch.length)),
+      hasMore: (offset + targetBatch.length) < withPhone.length,
       results
     };
   } catch (err: any) {
@@ -891,11 +896,12 @@ whatsappRouter.get('/analytics', requireManagerAuth, async (c) => {
 whatsappRouter.post('/batch-onboard-existing', requireManagerAuth, async (c) => {
   const db = getDb(c.env);
   const body: any = await c.req.json().catch(() => ({}));
-  const { dryRun = false, limit = 200, delayMs = 200, force = false } = body;
+  const { dryRun = false, limit = 200, offset = 0, delayMs = 200, force = false } = body;
 
   const result = await batchOnboardExistingCustomers(c.env, db, {
     dryRun: Boolean(dryRun),
     limit: Number(limit) || 200,
+    offset: Number(offset) || 0,
     delayMs: Number(delayMs) || 200,
     force: Boolean(force)
   });

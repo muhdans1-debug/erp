@@ -138,7 +138,15 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchPreview, setBatchPreview] = useState<BatchPreview | null>(null);
   const [includeAlreadyOnboarded, setIncludeAlreadyOnboarded] = useState(false);
-  const [batchProgress, setBatchProgress] = useState<{ running: boolean; done: boolean; sent: number; failed: number } | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    running: boolean;
+    done: boolean;
+    sent: number;
+    failed: number;
+    total: number;
+    percent: number;
+    statusText?: string;
+  } | null>(null);
 
   // Quick Action states
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
@@ -313,37 +321,93 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
     }
   }, [autoOpenBatchModal]);
 
-  // 5. Execute Batch Onboarding
+  // 5. Execute Batch Onboarding (Resilient Chunked Dispatch)
   const handleRunBatchOnboarding = async () => {
-    if (!window.confirm(`Send WhatsApp onboarding messages to ${batchPreview?.eligibleToSend || 0} existing customers?`)) {
+    const totalEligible = batchPreview?.eligibleToSend || 0;
+    if (totalEligible === 0) return;
+    if (!window.confirm(`Send WhatsApp onboarding messages to ${totalEligible} existing customers?`)) {
       return;
     }
 
-    setBatchProgress({ running: true, done: false, sent: 0, failed: 0 });
+    const CHUNK_SIZE = 15;
+    let currentOffset = 0;
+    let totalSent = 0;
+    let totalFailed = 0;
+
+    setBatchProgress({
+      running: true,
+      done: false,
+      sent: 0,
+      failed: 0,
+      total: totalEligible,
+      percent: 0,
+      statusText: `Starting batch dispatch to ${totalEligible} accounts...`
+    });
+
     try {
       const pin = getPin();
-      const res = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
-        body: JSON.stringify({ dryRun: false, delayMs: 250, force: includeAlreadyOnboarded })
-      }).then(r => r.json());
 
-      if (res?.success) {
+      while (currentOffset < totalEligible) {
+        const nextBatchCount = Math.min(CHUNK_SIZE, totalEligible - currentOffset);
         setBatchProgress({
-          running: false,
-          done: true,
-          sent: res.sentCount || 0,
-          failed: res.failCount || 0
+          running: true,
+          done: false,
+          sent: totalSent,
+          failed: totalFailed,
+          total: totalEligible,
+          percent: Math.round((currentOffset / totalEligible) * 100),
+          statusText: `Dispatching accounts ${currentOffset + 1} to ${currentOffset + nextBatchCount} of ${totalEligible}...`
         });
-        showToast(`✅ Successfully dispatched ${res.sentCount} onboarding messages!`);
-        fetchData(true);
-      } else {
-        alert(`Batch error: ${res.error || 'Failed to dispatch'}`);
-        setBatchProgress(null);
+
+        const res = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+          body: JSON.stringify({
+            dryRun: false,
+            limit: CHUNK_SIZE,
+            offset: currentOffset,
+            delayMs: 200,
+            force: includeAlreadyOnboarded
+          })
+        }).then(r => r.json());
+
+        if (!res?.success) {
+          throw new Error(res?.error || 'Batch chunk dispatch failed');
+        }
+
+        totalSent += (res.sentCount || 0);
+        totalFailed += (res.failCount || 0);
+        const attempted = res.attemptedCount || nextBatchCount;
+        currentOffset += attempted;
+
+        setBatchProgress({
+          running: true,
+          done: false,
+          sent: totalSent,
+          failed: totalFailed,
+          total: totalEligible,
+          percent: Math.min(100, Math.round((currentOffset / totalEligible) * 100)),
+          statusText: `Sent ${totalSent} of ${totalEligible} messages...`
+        });
+
+        if (attempted === 0) break; // Avoid infinite loop if no more accounts
       }
+
+      setBatchProgress({
+        running: false,
+        done: true,
+        sent: totalSent,
+        failed: totalFailed,
+        total: totalEligible,
+        percent: 100,
+        statusText: `Completed! Sent: ${totalSent}, Failed: ${totalFailed}`
+      });
+
+      showToast(`✅ Successfully dispatched ${totalSent} onboarding messages!`);
+      fetchData(true);
     } catch (err: any) {
-      alert(`Network error: ${err.message}`);
-      setBatchProgress(null);
+      alert(`Batch error: ${err.message}`);
+      setBatchProgress(prev => prev ? { ...prev, running: false, statusText: `Error: ${err.message}` } : null);
     }
   };
 
@@ -1168,6 +1232,31 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
                 <div className="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/20 text-xs text-emerald-200">
                   Each customer will receive their personalized link to view balance, check purchases, and pay via BenefitPay.
                 </div>
+
+                {batchProgress && (
+                  <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-300 flex items-center gap-2">
+                        {batchProgress.running && <RefreshCw size={13} className="animate-spin text-emerald-400" />}
+                        {batchProgress.done && <span>✅</span>}
+                        {batchProgress.statusText}
+                      </span>
+                      <span className="font-mono text-emerald-400 font-bold">{batchProgress.percent}%</span>
+                    </div>
+                    <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
+                      <div
+                        className="bg-emerald-500 h-2.5 rounded-full transition-all duration-300"
+                        style={{ width: `${batchProgress.percent}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span className="text-emerald-400 font-medium">Successfully Sent: {batchProgress.sent}</span>
+                      {batchProgress.failed > 0 && (
+                        <span className="text-rose-400 font-medium">Failed: {batchProgress.failed}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
                   <button

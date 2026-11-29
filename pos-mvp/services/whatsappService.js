@@ -594,6 +594,7 @@ export async function runPrePaydayBatch(dbClient) {
 export async function batchOnboardExistingCustomers({
   dryRun = false,
   limit = 200,
+  offset = 0,
   delayMs = 200,
   force = false
 } = {}) {
@@ -624,7 +625,7 @@ export async function batchOnboardExistingCustomers({
         alreadyOnboardedCount: allCustomers.length - needingOnboard.length,
         eligibleToSend: withPhone.length,
         missingPhoneCount: missingPhone.length,
-        eligibleCustomers: withPhone.slice(0, 50).map(c => ({
+        eligibleCustomers: withPhone.map(c => ({
           id: c.id,
           name: c.name,
           phone: c.phone,
@@ -638,7 +639,7 @@ export async function batchOnboardExistingCustomers({
       };
     }
 
-    const targetBatch = withPhone.slice(0, limit);
+    const targetBatch = withPhone.slice(offset, offset + limit);
     const results = [];
     let sentCount = 0;
     let failCount = 0;
@@ -673,6 +674,9 @@ export async function batchOnboardExistingCustomers({
       sentCount,
       failCount,
       missingPhoneCount: missingPhone.length,
+      offset,
+      remainingCount: Math.max(0, withPhone.length - (offset + targetBatch.length)),
+      hasMore: (offset + targetBatch.length) < withPhone.length,
       results
     };
   } catch (err) {

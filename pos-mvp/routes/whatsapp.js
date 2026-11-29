@@ -111,10 +111,11 @@ export default async function whatsappRoutes(fastify, options) {
 
   // 5. Batch Onboarding for Existing Customers (Preview & Run)
   fastify.post('/api/whatsapp/batch-onboard-existing', { preHandler: managerAuth }, async (request, reply) => {
-    const { dryRun = false, limit = 200, delayMs = 200, force = false } = request.body || {};
+    const { dryRun = false, limit = 200, offset = 0, delayMs = 200, force = false } = request.body || {};
     const result = await batchOnboardExistingCustomers({
       dryRun: Boolean(dryRun),
       limit: Number(limit) || 200,
+      offset: Number(offset) || 0,
       delayMs: Number(delayMs) || 200,
       force: Boolean(force)
     });

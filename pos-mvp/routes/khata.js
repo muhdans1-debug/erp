@@ -290,6 +290,7 @@ const getCustomerWithBalanceById = async (id) => {
 
   // Sanitize sensitive credentials to prevent hash leakage via NFC / customer queries
   const { pin: _p, khataPin: _kp, khata_pin: _k_p, access_token: _at, ...safeCustomer } = customer;
+  const actualCustomerId = customer.id;
   if (safeCustomer.cpr && typeof safeCustomer.cpr === 'string') {
     const rawCpr = safeCustomer.cpr.trim();
     if (rawCpr.length >= 7) {
@@ -314,7 +315,7 @@ const getCustomerWithBalanceById = async (id) => {
             FROM KhataLedger l
             JOIN MessGroup g ON l.mess_id = g.id
             WHERE l.customerId = ? AND l.mess_id IS NOT NULL AND l.mess_id != ''`,
-      args: [id, id, id]
+      args: [actualCustomerId, actualCustomerId, actualCustomerId]
     });
     customerMesses = (mmRes.rows || []).map(r => ({ id: r.id, group_name: r.group_name }));
   } catch { }
@@ -333,7 +334,7 @@ const getCustomerWithBalanceById = async (id) => {
 
   let customerLedger = [];
   try {
-    customerLedger = await db.orm.KhataLedger.where({ customerId: id }).all();
+    customerLedger = await db.orm.KhataLedger.where({ customerId: actualCustomerId }).all();
   } catch {
     customerLedger = [];
   }
@@ -474,7 +475,7 @@ const getCustomerWithBalanceById = async (id) => {
   let maxDebtAgeDays = 0;
   let fifoAgingRisk = currentBalance <= 0 ? 'CLEARED' : (daysSinceLastPayment > 45 ? 'CRITICAL' : (daysSinceLastPayment > 30 ? 'WARNING' : 'HEALTHY'));
   try {
-    const fifo = await FifoEngine.computeCustomerFifo(id, { onlyOpen: true });
+    const fifo = await FifoEngine.computeCustomerFifo(actualCustomerId, { onlyOpen: true });
     if (fifo) {
       fifoAging = fifo.aging;
       oldestUnpaidDate = fifo.oldestUnpaidDate;
@@ -2958,6 +2959,8 @@ export default async function khataRoutes(fastify, options) {
   };
 
   fastify.post('/api/khata/:id/freeze', handleLocalKhataFreeze);
+  fastify.post('/api/customers/:id/freeze', handleLocalKhataFreeze);
+  fastify.post('/api/dev/customer/:id/freeze', handleLocalKhataFreeze);
 
   // Khata Ledger Reset Route (Secured - Fail-Closed with Manager PIN)
   fastify.post('/api/khata/reset', { preHandler: managerAuth }, async (request, reply) => {
@@ -4314,6 +4317,125 @@ export default async function khataRoutes(fastify, options) {
   });
 
   // --- Khata BenefitPay Settlement Claims (Option 3: Cashier Approval Workflow) ---
+  // Submit Customer Settlement Claim (Invoked by BenefitPayModal.jsx /api/checkout/confirm)
+  const handleCheckoutConfirm = async (request, reply) => {
+    try {
+      const {
+        customerId,
+        amount,
+        reference,
+        paymentTarget,
+        targetMessId,
+        targetName
+      } = request.body || {};
+
+      if (!customerId || !reference) {
+        return reply.status(400).send({ success: false, error: 'Customer ID and BenefitPay reference are required' });
+      }
+
+      const cleanRef = String(reference).trim();
+      if (cleanRef.length < 4) {
+        return reply.status(400).send({ success: false, error: 'BenefitPay reference must be at least 4 digits' });
+      }
+
+      const claimAmount = Number(amount || 0);
+      if (isNaN(claimAmount) || claimAmount <= 0) {
+        return reply.status(400).send({ success: false, error: 'Valid payment amount required' });
+      }
+
+      const custRes = await db.execute({
+        sql: 'SELECT id, name, phone, balance FROM Customer WHERE id = ? LIMIT 1',
+        args: [customerId]
+      });
+      const customer = custRes.rows?.[0];
+      const custName = customer?.name || targetName || 'Customer';
+
+      const claimId = `claim_bp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const notes = JSON.stringify({ paymentTarget, targetMessId, targetName });
+
+      await db.execute({
+        sql: `INSERT INTO KhataSettlementClaim (
+          id, customerId, customerName, amount, reference, channel, status, notes, tenantId, createdAt
+        ) VALUES (?, ?, ?, ?, ?, 'BENEFIT_PAY', 'PENDING', ?, 'tenant_askar_01', CURRENT_TIMESTAMP)`,
+        args: [claimId, customerId, custName, claimAmount, cleanRef, notes]
+      });
+
+      return reply.send({
+        success: true,
+        id: claimId,
+        reference: cleanRef,
+        claimedAmount: claimAmount,
+        status: 'PENDING',
+        message: 'BenefitPay settlement claim submitted successfully for cashier review.'
+      });
+    } catch (err) {
+      fastify.log.error('Submit settlement claim error:', err);
+      return reply.status(500).send({ success: false, error: 'Failed to submit settlement claim' });
+    }
+  };
+
+  fastify.post('/api/checkout/confirm', handleCheckoutConfirm);
+  fastify.post('/api/khata/claims/submit', handleCheckoutConfirm);
+
+  // Customer Sovereign PIN Change / Reset Endpoint (Invoked by KhataStatement.jsx)
+  fastify.post('/api/auth/change-pin', async (request, reply) => {
+    try {
+      const { uuid, id, oldPin, newPin } = request.body || {};
+      const customerId = uuid || id;
+
+      if (!customerId) {
+        return reply.status(400).send({ success: false, error: 'Customer identifier (uuid) is required' });
+      }
+
+      const cleanNewPin = String(newPin || '').trim();
+      if (!cleanNewPin || cleanNewPin.length !== 4) {
+        return reply.status(400).send({ success: false, error: 'New PIN must be exactly 4 digits' });
+      }
+
+      const custRes = await db.execute({
+        sql: 'SELECT id, name, pin, khata_pin, khataPin FROM Customer WHERE id = ? LIMIT 1',
+        args: [customerId]
+      });
+      const customer = custRes.rows?.[0];
+      if (!customer) {
+        return reply.status(404).send({ success: false, error: 'Customer account not found' });
+      }
+
+      const storedPin = String(customer.khata_pin || customer.khataPin || customer.pin || '').trim();
+      if (storedPin) {
+        const cleanOldPin = String(oldPin || '').trim();
+        if (!cleanOldPin) {
+          return reply.status(400).send({ success: false, error: 'Current PIN required' });
+        }
+
+        let isValid = false;
+        if (storedPin.startsWith('$2a$') || storedPin.startsWith('$2b$')) {
+          isValid = await bcrypt.compare(cleanOldPin, storedPin).catch(() => false);
+        } else {
+          isValid = (cleanOldPin === storedPin);
+        }
+
+        if (!isValid) {
+          return reply.status(401).send({ success: false, error: 'Incorrect current PIN' });
+        }
+      }
+
+      const hashedPin = await bcrypt.hash(cleanNewPin, 10);
+      await db.execute({
+        sql: 'UPDATE Customer SET khata_pin = ?, khataPin = ?, pin = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+        args: [hashedPin, hashedPin, hashedPin, customerId]
+      });
+
+      return reply.send({
+        success: true,
+        message: 'Khata PIN updated successfully'
+      });
+    } catch (err) {
+      fastify.log.error('Change PIN error:', err);
+      return reply.status(500).send({ success: false, error: 'Failed to update PIN' });
+    }
+  });
+
   fastify.get('/api/khata/claims/pending', async (request, reply) => {
     const auth = await isStaffAuthorized(request);
     if (!auth.authorized) {
@@ -5341,4 +5463,9 @@ export default async function khataRoutes(fastify, options) {
 
   fastify.post('/api/customers/:id/adjust-balance', { preHandler: managerAuth }, handleAdjustCustomerBalance);
   fastify.post('/api/khata/ledger/:id/void', { preHandler: managerAuth }, handleVoidLedgerEntry);
+
+  // Customer Statement & Khata Ledger Routes (aliases for PWA & Customer Portal)
+  fastify.get('/api/khata/statement/:id', handleGetCustomerStatement);
+  fastify.get('/api/khata/:id/statement', handleGetCustomerStatement);
+  fastify.get('/api/khata/:id', handleGetCustomerStatement);
 }

@@ -177,7 +177,7 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
     const currentBalance = computedBalance;
     const isStale = currentBalance > 0 && daysSinceLastPayment > 45;
     const isOverLimit = currentBalance > creditLimit;
-    const agingRisk = currentBalance <= 0 ? 'CLEARED' : (daysSinceLastPayment > 45 ? 'CRITICAL' : (daysSinceLastPayment > 30 ? 'WARNING' : 'HEALTHY'));
+    const agingRisk = currentBalance <= 0 ? 'CLEARED' : (daysSinceLastPayment > 60 ? 'CRITICAL' : (daysSinceLastPayment > 30 ? 'WARNING' : 'HEALTHY'));
 
     // Mask CPR national identification to protect customer privacy across local Wi-Fi / network
     const rawCpr = String(c.cpr || '').trim();
@@ -225,6 +225,7 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
       isOverLimit,
       isStale,
       daysSinceLastPayment,
+      maxDebtAgeDays: daysSinceLastPayment,
       lastPaymentDate,
       lastPaymentAmount,
       lastActivityDate,
@@ -468,6 +469,20 @@ const getCustomerWithBalanceById = async (id) => {
     return entry;
   });
 
+  let fifoAging = { current: 0, warning: 0, delinquent: 0, total: 0 };
+  let oldestUnpaidDate = null;
+  let maxDebtAgeDays = 0;
+  let fifoAgingRisk = currentBalance <= 0 ? 'CLEARED' : (daysSinceLastPayment > 45 ? 'CRITICAL' : (daysSinceLastPayment > 30 ? 'WARNING' : 'HEALTHY'));
+  try {
+    const fifo = await FifoEngine.computeCustomerFifo(id, { onlyOpen: true });
+    if (fifo) {
+      fifoAging = fifo.aging;
+      oldestUnpaidDate = fifo.oldestUnpaidDate;
+      maxDebtAgeDays = fifo.maxDebtAgeDays;
+      fifoAgingRisk = fifo.agingRisk;
+    }
+  } catch (_) {}
+
   return {
     ...safeCustomer,
     messes: enrichedCustomerMesses,
@@ -509,7 +524,10 @@ const getCustomerWithBalanceById = async (id) => {
     daysSinceLastPayment,
     lastPaymentDate,
     lastPaymentAmount,
-    agingRisk: currentBalance <= 0 ? 'CLEARED' : (daysSinceLastPayment > 45 ? 'CRITICAL' : (daysSinceLastPayment > 30 ? 'WARNING' : 'HEALTHY')),
+    agingRisk: fifoAgingRisk,
+    aging: fifoAging,
+    maxDebtAgeDays,
+    oldestUnpaidDate,
     ledger: enrichedCustomerLedger,
   };
 };

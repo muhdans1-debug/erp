@@ -1451,6 +1451,8 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
   const { sendStatementPrintRequest } = useLaptopBridge();
   const [khataViewMode, setKhataViewMode] = useState<'JOURNAL' | 'PARTIES'>('JOURNAL');
   const [customers, setCustomers] = useState<any[]>([]);
+  const [agingReport, setAgingReport] = useState<any | null>(null);
+  const [agingFilter, setAgingFilter] = useState<'ALL' | 'CURRENT' | 'WARNING' | 'DELINQUENT'>('ALL');
   const [loadingCustomers, setLoadingCustomers] = useState(true);
   const [search, setSearch] = useState('');
   const [sortParam, setSortParam] = useState<'highest' | 'lowest' | 'alpha' | 'stale' | 'overlimit'>('highest');
@@ -2003,6 +2005,23 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
         } catch (err) { }
       }
     }
+
+    // Fetch whole-store debt aging radar report (Engine 6)
+    for (const url of candidates) {
+      try {
+        const res = await fetch(`${url}/api/khata/aging-report`, { headers, signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.report) {
+            setAgingReport(data.report);
+            break;
+          } else if (data && data.bucketCurrent !== undefined) {
+            setAgingReport(data);
+            break;
+          }
+        }
+      } catch (err) { }
+    }
     setLoadingCustomers(false);
   };
 
@@ -2074,15 +2093,36 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
   const filtered = customers.filter((c) => {
     if (onlyMess && !(c.isMessGroup || c.isMess || c.messName || c.mess_name || c.mess_id)) return false;
     const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (c.name && c.name.toLowerCase().includes(q)) ||
-      (c.phone && c.phone.toLowerCase().includes(q)) ||
-      (c.cpr && c.cpr.toLowerCase().includes(q)) ||
-      (c.batchNo && c.batchNo.toLowerCase().includes(q)) ||
-      (c.cardUid && c.cardUid.toLowerCase().includes(q)) ||
-      ((c.messName || c.mess_name) && (c.messName || c.mess_name).toLowerCase().includes(q))
-    );
+    if (q) {
+      const match = (
+        (c.name && c.name.toLowerCase().includes(q)) ||
+        (c.phone && c.phone.toLowerCase().includes(q)) ||
+        (c.cpr && c.cpr.toLowerCase().includes(q)) ||
+        (c.batchNo && c.batchNo.toLowerCase().includes(q)) ||
+        (c.cardUid && c.cardUid.toLowerCase().includes(q)) ||
+        ((c.messName || c.mess_name) && (c.messName || c.mess_name).toLowerCase().includes(q))
+      );
+      if (!match) return false;
+    }
+
+    if (agingFilter === 'ALL') return true;
+
+    const days = Number(c.maxDebtAgeDays ?? c.daysSinceLastPayment ?? 0);
+    const risk = String(c.agingRisk || '').toUpperCase();
+    const bal = Number(c.currentBalance || c.balance || 0);
+
+    if (bal <= 0) return false;
+
+    if (agingFilter === 'DELINQUENT') {
+      return risk === 'DELINQUENT' || risk === 'CRITICAL' || days > 60;
+    }
+    if (agingFilter === 'WARNING') {
+      return (risk === 'WARNING' || (days > 30 && days <= 60)) && risk !== 'CRITICAL' && risk !== 'DELINQUENT';
+    }
+    if (agingFilter === 'CURRENT') {
+      return (risk === 'CURRENT' || risk === 'HEALTHY' || days <= 30) && risk !== 'WARNING' && risk !== 'CRITICAL' && risk !== 'DELINQUENT';
+    }
+    return true;
   });
 
   const exportToExcel = () => {
@@ -2510,72 +2550,95 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
         />
       ) : (
         <>
-          {/* Top 4 KPI Metrics Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Total Outstanding */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-red-500">
-          <div className="space-y-1">
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Market Credit</p>
-            <p className="text-2xl font-black text-red-600 font-mono tabular-nums">
-              BD {totalOutstanding.toFixed(3)}
-            </p>
-            <p className="text-[11px] text-slate-400 font-medium">Trapped operational liquidity</p>
-          </div>
-          <div className="w-12 h-12 bg-red-50 text-red-600 rounded-xl flex items-center justify-center shrink-0">
-            <AlertCircle size={24} />
-          </div>
-        </div>
-
-        {/* Active Debtors */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-blue-500">
-          <div className="space-y-1">
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Active Debtors</p>
-            <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">
-              {totalDebtors} <span className="text-sm font-bold text-slate-500">Parties</span>
-            </p>
-            <p className="text-[11px] text-slate-400 font-medium">Out of {customers.length} total accounts</p>
-          </div>
-          <div className="w-12 h-12 bg-blue-50 text-blue-600 rounded-xl flex items-center justify-center shrink-0">
-            <Users size={24} />
-          </div>
-        </div>
-
-        {/* Stale Debt / Red Zone (>45 Days) */}
-        <div className={`p-6 rounded-2xl border shadow-xs flex items-center justify-between border-l-4 ${staleCustomers.length > 0 ? 'bg-rose-50/30 border-rose-200 border-l-rose-600' : 'bg-white border-slate-200/90 border-l-slate-400'
-          }`}>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-black uppercase tracking-wider text-rose-700">Stale Debt (Red Zone)</span>
-              {staleCustomers.length > 0 && (
-                <span className="text-[10px] font-black bg-rose-600 text-white px-1.5 py-0.2 rounded animate-pulse">
-                  &gt;45d
-                </span>
-              )}
+          {/* Whole-Store Debt Aging Radar Cards (Engine 6) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Card 1: Total Market Receivables */}
+            <div 
+              onClick={() => setAgingFilter('ALL')}
+              className={`bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-slate-800 cursor-pointer transition-all hover:shadow-md ${
+                agingFilter === 'ALL' ? 'ring-2 ring-slate-800/40' : ''
+              }`}
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Market Receivables</p>
+                <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">
+                  BD {totalOutstanding.toFixed(3)}
+                </p>
+                <p className="text-[11px] text-slate-400 font-medium">{totalDebtors} Active Debtors / {customers.length} Accounts</p>
+              </div>
+              <div className="w-12 h-12 bg-slate-100 text-slate-800 rounded-xl flex items-center justify-center shrink-0">
+                <Users size={24} />
+              </div>
             </div>
-            <p className="text-2xl font-black text-rose-600 font-mono tabular-nums">
-              BD {staleDebtTotal.toFixed(3)}
-            </p>
-            <p className="text-[11px] text-rose-700 font-bold">{staleCustomers.length} Parties Abandoned Tab</p>
-          </div>
-          <div className="w-12 h-12 bg-rose-100 text-rose-600 rounded-xl flex items-center justify-center shrink-0">
-            <ShieldAlert size={24} />
-          </div>
-        </div>
 
-        {/* Over Limit Accounts */}
-        <div className="bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-amber-500">
-          <div className="space-y-1">
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Over Credit Limit</p>
-            <p className="text-2xl font-black text-amber-600 font-mono tabular-nums">
-              {overLimitCustomers.length} <span className="text-sm font-bold text-slate-500">Parties</span>
-            </p>
-            <p className="text-[11px] text-slate-400 font-medium">Default Limit: BD 30.000</p>
+            {/* Card 2: 🟢 Current (0-30 Days) */}
+            <div 
+              onClick={() => setAgingFilter('CURRENT')}
+              className={`bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-emerald-500 cursor-pointer transition-all hover:shadow-md ${
+                agingFilter === 'CURRENT' ? 'ring-2 ring-emerald-500/40' : ''
+              }`}
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-emerald-700 uppercase tracking-wider">🟢 Current (0–30 Days)</p>
+                <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">
+                  BD {Number(agingReport?.bucketCurrent ?? 0).toFixed(3)}
+                </p>
+                <p className="text-[11px] text-emerald-600 font-medium">
+                  {agingReport?.healthyCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 30).length} Accounts (Healthy)
+                </p>
+              </div>
+              <div className="w-12 h-12 bg-emerald-50 text-emerald-600 rounded-xl flex items-center justify-center shrink-0">
+                <CheckCircle size={24} />
+              </div>
+            </div>
+
+            {/* Card 3: 🟡 Warning (31-60 Days) */}
+            <div 
+              onClick={() => setAgingFilter('WARNING')}
+              className={`bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-amber-500 cursor-pointer transition-all hover:shadow-md ${
+                agingFilter === 'WARNING' ? 'ring-2 ring-amber-500/40' : ''
+              }`}
+            >
+              <div className="space-y-1">
+                <p className="text-xs font-bold text-amber-700 uppercase tracking-wider">🟡 Warning (31–60 Days)</p>
+                <p className="text-2xl font-black text-slate-900 font-mono tabular-nums">
+                  BD {Number(agingReport?.bucketWarning ?? 0).toFixed(3)}
+                </p>
+                <p className="text-[11px] text-amber-600 font-medium">
+                  {agingReport?.warningCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 30 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 60).length} Accounts (Approaching Due)
+                </p>
+              </div>
+              <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
+                <Clock size={24} />
+              </div>
+            </div>
+
+            {/* Card 4: 🔴 Delinquent (61+ Days) */}
+            <div 
+              onClick={() => setAgingFilter('DELINQUENT')}
+              className={`bg-white p-6 rounded-2xl border border-slate-200/90 shadow-xs flex items-center justify-between border-l-4 border-l-red-600 cursor-pointer transition-all hover:shadow-md ${
+                agingFilter === 'DELINQUENT' ? 'ring-2 ring-red-500/40' : ''
+              }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-black uppercase tracking-wider text-red-700">🔴 Delinquent (61+ Days)</span>
+                  <span className="text-[10px] font-black bg-red-600 text-white px-1.5 py-0.2 rounded animate-pulse">
+                    &gt;60d
+                  </span>
+                </div>
+                <p className="text-2xl font-black text-red-600 font-mono tabular-nums">
+                  BD {Number(agingReport?.bucketDelinquent ?? 0).toFixed(3)}
+                </p>
+                <p className="text-[11px] text-red-600 font-bold">
+                  {agingReport?.delinquentCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 60).length} Accounts (High Risk)
+                </p>
+              </div>
+              <div className="w-12 h-12 bg-red-50 text-red-600 rounded-xl flex items-center justify-center shrink-0">
+                <ShieldAlert size={24} />
+              </div>
+            </div>
           </div>
-          <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-xl flex items-center justify-center shrink-0">
-            <TrendingUp size={24} />
-          </div>
-        </div>
-      </div>
 
       {/* Data Table with Sorting & Filter Bar */}
       {loadingCustomers ? (
@@ -2615,6 +2678,57 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
                   <option value="lowest">Lowest Balance First</option>
                   <option value="alpha">Alphabetical (A-Z)</option>
                 </select>
+              </div>
+
+              {/* Interactive Debt Aging Quick Filter Pills */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setAgingFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                    agingFilter === 'ALL'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+                  }`}
+                >
+                  All ({customers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgingFilter('CURRENT')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    agingFilter === 'CURRENT'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-200'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                  Current ({agingReport?.healthyCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 30).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgingFilter('WARNING')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    agingFilter === 'WARNING'
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'bg-white text-amber-800 hover:bg-amber-50 border border-amber-300'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+                  Warning ({agingReport?.warningCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 30 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 60).length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgingFilter('DELINQUENT')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    agingFilter === 'DELINQUENT'
+                      ? 'bg-red-600 text-white shadow-xs'
+                      : 'bg-white text-red-700 hover:bg-red-50 border border-red-300'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-red-400 animate-pulse"></span>
+                  Delinquent ({agingReport?.delinquentCount ?? customers.filter(c => Number(c.currentBalance || c.balance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 60).length})
+                </button>
               </div>
 
               {/* Only Debtors Toggle */}
@@ -2774,39 +2888,47 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
                         </div>
                       </td>
 
-                      {/* Idea 6: Automated Credit Score & Trust Tiering */}
+                      {/* Engine 6: 3-Tier Debt Aging & Risk */}
                       <td className="px-5 py-3.5 text-center whitespace-nowrap">
                         {balance <= 0 ? (
-                          <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
+                          <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-700 border border-slate-200">
                             🟢 Cleared (Zero Debt)
                           </span>
-                        ) : isStale ? (
-                          <div className="inline-flex flex-col items-center">
-                            <span className="px-2.5 py-1 rounded-full text-xs font-black bg-rose-100 text-rose-800 border border-rose-300 flex items-center gap-1 shadow-2xs">
-                              🚨 RED ZONE ({customer.daysSinceLastPayment ?? 46}d)
-                            </span>
-                            <span className="text-[10px] text-rose-600 font-bold mt-0.5">Stale Tab (&gt;45d)</span>
-                          </div>
-                        ) : isOver ? (
-                          <div className="inline-flex flex-col items-center">
-                            <span className="px-2.5 py-1 rounded-full text-xs font-black bg-purple-100 text-purple-800 border border-purple-300 flex items-center gap-1">
-                              ⛔ OVER LIMIT
-                            </span>
-                            <span className="text-[10px] text-purple-600 font-bold mt-0.5">POS Blocked</span>
-                          </div>
-                        ) : (customer.daysSinceLastPayment ?? 0) <= 14 && balance <= limit * 0.5 ? (
-                          <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            ⭐ VIP / Low Risk ({customer.daysSinceLastPayment ?? 0}d)
-                          </span>
-                        ) : balance <= limit * 0.8 && (customer.daysSinceLastPayment ?? 0) <= 30 ? (
-                          <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
-                            ✓ Good Standing ({customer.daysSinceLastPayment ?? 0}d)
-                          </span>
-                        ) : (
-                          <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                            ⚠️ Caution / Aging ({customer.daysSinceLastPayment ?? 0}d)
-                          </span>
-                        )}
+                        ) : (() => {
+                          const days = Number(customer.maxDebtAgeDays ?? customer.daysSinceLastPayment ?? 0);
+                          const risk = String(customer.agingRisk || '').toUpperCase();
+                          if (risk === 'DELINQUENT' || risk === 'CRITICAL' || days > 60) {
+                            return (
+                              <div className="inline-flex flex-col items-center">
+                                <span className="px-2.5 py-1 rounded-full text-xs font-black bg-red-100 text-red-800 border border-red-300 flex items-center gap-1 shadow-2xs">
+                                  <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse" />
+                                  🔴 Delinquent ({days}d)
+                                </span>
+                                <span className="text-[10px] text-red-600 font-bold mt-0.5">High Risk (&gt;60d)</span>
+                              </div>
+                            );
+                          }
+                          if (risk === 'WARNING' || days > 30) {
+                            return (
+                              <div className="inline-flex flex-col items-center">
+                                <span className="px-2.5 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1 shadow-2xs">
+                                  <span className="w-2 h-2 rounded-full bg-amber-500" />
+                                  🟡 Warning ({days}d)
+                                </span>
+                                <span className="text-[10px] text-amber-700 font-bold mt-0.5">Approaching Due</span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="inline-flex flex-col items-center">
+                              <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1 shadow-2xs">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                🟢 Current ({days}d)
+                              </span>
+                              <span className="text-[10px] text-emerald-600 font-bold mt-0.5">Healthy Tab</span>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Action Hub: 1-Click WhatsApp + Statement + Bad Debt Write-Off */}

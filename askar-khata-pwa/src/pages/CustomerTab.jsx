@@ -2491,6 +2491,59 @@ export default function CustomerTab() {
             </div>
           )}
 
+          {/* 3-Tier FIFO Debt Aging Schedule (Engine 6) */}
+          {(ledger?.cycleBreakdown?.aging || ledger?.aging) && (Number(activeCard.balance || 0) > 0) && (
+            <div className="rounded-3xl bg-[#141414] border border-white/10 p-4 space-y-2.5 shadow-xl">
+              <div className="flex items-center justify-between text-xs font-bold text-neutral-300">
+                <span className="flex items-center gap-1.5">
+                  <span>⏱️</span>
+                  <span>{lang === 'ar' ? 'فترات استحقاق الدين (FIFO)' : 'Debt Aging Schedule (FIFO)'}</span>
+                </span>
+                <span className="text-[10px] text-neutral-400 font-mono">
+                  {(ledger.cycleBreakdown?.maxDebtAgeDays || ledger.maxDebtAgeDays) ? `${ledger.cycleBreakdown?.maxDebtAgeDays || ledger.maxDebtAgeDays}d oldest` : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-0.5 text-center font-mono">
+                <div className="bg-black/50 p-2.5 rounded-2xl border border-emerald-500/20">
+                  <div className="text-[10px] text-emerald-400 font-sans font-medium flex items-center justify-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                    <span>0–30 Days</span>
+                  </div>
+                  <div className="text-xs font-black text-emerald-400 mt-1">
+                    BD {Number((ledger.cycleBreakdown?.aging || ledger.aging).current || 0).toFixed(3)}
+                  </div>
+                  <div className="text-[9px] text-neutral-500 font-sans mt-0.5">
+                    {lang === 'ar' ? 'حالي' : 'Current'}
+                  </div>
+                </div>
+                <div className="bg-black/50 p-2.5 rounded-2xl border border-amber-500/20">
+                  <div className="text-[10px] text-amber-400 font-sans font-medium flex items-center justify-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+                    <span>31–60 Days</span>
+                  </div>
+                  <div className="text-xs font-black text-amber-400 mt-1">
+                    BD {Number((ledger.cycleBreakdown?.aging || ledger.aging).warning || 0).toFixed(3)}
+                  </div>
+                  <div className="text-[9px] text-neutral-500 font-sans mt-0.5">
+                    {lang === 'ar' ? 'تحذير' : 'Warning'}
+                  </div>
+                </div>
+                <div className="bg-black/50 p-2.5 rounded-2xl border border-red-500/20">
+                  <div className="text-[10px] text-red-400 font-sans font-medium flex items-center justify-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse"></span>
+                    <span>61+ Days</span>
+                  </div>
+                  <div className="text-xs font-black text-red-400 mt-1">
+                    BD {Number((ledger.cycleBreakdown?.aging || ledger.aging).delinquent || 0).toFixed(3)}
+                  </div>
+                  <div className="text-[9px] text-neutral-500 font-sans mt-0.5">
+                    {lang === 'ar' ? 'متأخر' : 'Delinquent'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ─────────────────────────────────────────────────────────────
               4. GOOGLE PAY RECENT ACTIVITY (10 ITEMS DIRECTLY BELOW)
               ───────────────────────────────────────────────────────────── */}

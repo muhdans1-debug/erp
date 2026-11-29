@@ -3,12 +3,13 @@ import {
   Search, 
   RefreshCw, 
   FileText, 
-  AlertCircle, 
   Users, 
   CheckCircle, 
   Receipt, 
   Printer,
-  X 
+  X,
+  Clock,
+  ShieldAlert
 } from 'lucide-react';
 import { printKhataStatement } from '../utils/printer';
 
@@ -18,6 +19,8 @@ interface KhataLedgerProps {
 
 export default function KhataLedger({ apiBase = 'http://localhost:3000' }: KhataLedgerProps) {
   const [customers, setCustomers] = useState<any[]>([]);
+  const [agingReport, setAgingReport] = useState<any | null>(null);
+  const [agingFilter, setAgingFilter] = useState<'ALL' | 'CURRENT' | 'WARNING' | 'DELINQUENT'>('ALL');
   const [search, setSearch] = useState('');
   const [statementCustomer, setStatementCustomer] = useState<any | null>(null);
   const [statementSales, setStatementSales] = useState<any[]>([]);
@@ -54,6 +57,24 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
         }
       })
       .catch(console.error);
+
+    // Fetch whole-store debt aging radar report (Engine 6)
+    fetch(`${apiBase}/api/khata/aging-report`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (data && data.report) {
+          setAgingReport(data.report);
+        } else if (data && data.bucketCurrent !== undefined) {
+          setAgingReport(data);
+        }
+      })
+      .catch(() => {
+        // Fallback endpoint
+        fetch(`${apiBase}/khata/aging-report`)
+          .then((r) => r.json())
+          .then((d) => setAgingReport(d.report || d))
+          .catch(() => {});
+      });
   };
 
   useEffect(() => {
@@ -67,17 +88,38 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
   );
   const totalDebtors = customers.filter((c) => Number(c.currentBalance || 0) > 0).length;
 
-  const filtered = customers.filter((c) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      (c.name && c.name.toLowerCase().includes(q)) ||
-      (c.phone && c.phone.toLowerCase().includes(q)) ||
-      (c.cpr && c.cpr.toLowerCase().includes(q)) ||
-      (c.batchNo && c.batchNo.toLowerCase().includes(q)) ||
-      (c.cardUid && c.cardUid.toLowerCase().includes(q))
-    );
-  });
+  const filtered = useMemo(() => {
+    return customers.filter((c) => {
+      const q = search.trim().toLowerCase();
+      const matchesSearch = !q || (
+        (c.name && c.name.toLowerCase().includes(q)) ||
+        (c.phone && c.phone.toLowerCase().includes(q)) ||
+        (c.cpr && c.cpr.toLowerCase().includes(q)) ||
+        (c.batchNo && c.batchNo.toLowerCase().includes(q)) ||
+        (c.cardUid && c.cardUid.toLowerCase().includes(q))
+      );
+      if (!matchesSearch) return false;
+
+      if (agingFilter === 'ALL') return true;
+
+      const days = Number(c.maxDebtAgeDays ?? c.daysSinceLastPayment ?? 0);
+      const risk = String(c.agingRisk || '').toUpperCase();
+      const bal = Number(c.currentBalance || 0);
+
+      if (bal <= 0) return false;
+
+      if (agingFilter === 'DELINQUENT') {
+        return risk === 'DELINQUENT' || risk === 'CRITICAL' || days > 60;
+      }
+      if (agingFilter === 'WARNING') {
+        return (risk === 'WARNING' || (days > 30 && days <= 60)) && risk !== 'CRITICAL' && risk !== 'DELINQUENT';
+      }
+      if (agingFilter === 'CURRENT') {
+        return (risk === 'CURRENT' || risk === 'HEALTHY' || days <= 30) && risk !== 'WARNING' && risk !== 'CRITICAL' && risk !== 'DELINQUENT';
+      }
+      return true;
+    });
+  }, [customers, search, agingFilter]);
 
   const exportToExcel = () => {
     if (customers.length === 0) {
@@ -112,6 +154,14 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
       const res = await fetch(`${apiBase}/khata/${customer.id}/statement`);
       const data = await res.json();
       setStatementSales(data.statement || data.sales || []);
+      if (data.customer) {
+        setStatementCustomer((prev: any) => ({
+          ...prev,
+          ...data.customer,
+          aging: data.customer.aging || data.cycleBreakdown?.aging,
+          maxDebtAgeDays: data.customer.maxDebtAgeDays || data.cycleBreakdown?.maxDebtAgeDays
+        }));
+      }
     } catch (e) {
       console.error(e);
       setStatementSales([]);
@@ -145,51 +195,143 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
         </div>
       </div>
 
-      {/* Top Metrics Cards */}
-      <div className="grid grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-red-500">
-          <div className="p-3 bg-red-50 text-red-500 rounded-lg">
-            <AlertCircle size={28} />
+      {/* Whole-Store Debt Aging Radar Cards (Engine 6) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Card 1: Total Market Credit */}
+        <div 
+          onClick={() => setAgingFilter('ALL')}
+          className={`bg-white p-5 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-slate-800 cursor-pointer transition-all hover:shadow-md ${agingFilter === 'ALL' ? 'ring-2 ring-slate-800/40' : ''}`}
+        >
+          <div className="p-3 bg-slate-100 text-slate-800 rounded-lg">
+            <Users size={26} />
           </div>
           <div>
-            <p className="text-sm font-bold text-slate-500 uppercase tracking-wide">Total Market Credit</p>
-            <p className="text-3xl font-black text-slate-900">BD {totalOutstanding.toFixed(3)}</p>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Total Market Receivables</p>
+            <p className="text-2xl font-black text-slate-900">BD {totalOutstanding.toFixed(3)}</p>
+            <p className="text-[11px] text-slate-500 font-medium">{totalDebtors} Active Accounts</p>
           </div>
         </div>
-        <div className="bg-white p-6 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-blue-500">
-          <div className="p-3 bg-blue-50 text-blue-500 rounded-lg">
-            <Users size={28} />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-slate-500 uppercase tracking-wide">Active Debtors</p>
-            <p className="text-3xl font-black text-slate-900">{totalDebtors} Customers</p>
-          </div>
-        </div>
-        <div className="bg-white p-6 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-emerald-500">
+
+        {/* Card 2: 🟢 Current (0-30 Days) */}
+        <div 
+          onClick={() => setAgingFilter('CURRENT')}
+          className={`bg-white p-5 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-emerald-500 cursor-pointer transition-all hover:shadow-md ${agingFilter === 'CURRENT' ? 'ring-2 ring-emerald-500/40' : ''}`}
+        >
           <div className="p-3 bg-emerald-50 text-emerald-600 rounded-lg">
-            <CheckCircle size={28} />
+            <CheckCircle size={26} />
           </div>
           <div>
-            <p className="text-sm font-bold text-slate-500 uppercase tracking-wide">Total Registered Parties</p>
-            <p className="text-3xl font-black text-slate-900">{customers.length} Accounts</p>
+            <p className="text-xs font-bold text-emerald-700 uppercase tracking-wide">🟢 Current (0–30 Days)</p>
+            <p className="text-2xl font-black text-slate-900">
+              BD {Number(agingReport?.bucketCurrent ?? 0).toFixed(3)}
+            </p>
+            <p className="text-[11px] text-emerald-600 font-medium">{agingReport?.healthyCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 30).length} Accounts (Healthy)</p>
+          </div>
+        </div>
+
+        {/* Card 3: 🟡 Warning (31-60 Days) */}
+        <div 
+          onClick={() => setAgingFilter('WARNING')}
+          className={`bg-white p-5 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-amber-500 cursor-pointer transition-all hover:shadow-md ${agingFilter === 'WARNING' ? 'ring-2 ring-amber-500/40' : ''}`}
+        >
+          <div className="p-3 bg-amber-50 text-amber-600 rounded-lg">
+            <Clock size={26} />
+          </div>
+          <div>
+            <p className="text-xs font-bold text-amber-700 uppercase tracking-wide">🟡 Warning (31–60 Days)</p>
+            <p className="text-2xl font-black text-slate-900">
+              BD {Number(agingReport?.bucketWarning ?? 0).toFixed(3)}
+            </p>
+            <p className="text-[11px] text-amber-600 font-medium">{agingReport?.warningCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 30 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 60).length} Accounts (Approaching Due)</p>
+          </div>
+        </div>
+
+        {/* Card 4: 🔴 Delinquent (61+ Days) */}
+        <div 
+          onClick={() => setAgingFilter('DELINQUENT')}
+          className={`bg-white p-5 rounded-xl border shadow-sm flex items-center gap-4 border-l-4 border-l-red-600 cursor-pointer transition-all hover:shadow-md ${agingFilter === 'DELINQUENT' ? 'ring-2 ring-red-500/40' : ''}`}
+        >
+          <div className="p-3 bg-red-50 text-red-600 rounded-lg">
+            <ShieldAlert size={26} />
+          </div>
+          <div>
+            <p className="text-xs font-bold text-red-700 uppercase tracking-wide">🔴 Delinquent (61+ Days)</p>
+            <p className="text-2xl font-black text-slate-900">
+              BD {Number(agingReport?.bucketDelinquent ?? 0).toFixed(3)}
+            </p>
+            <p className="text-[11px] text-red-600 font-medium">{agingReport?.delinquentCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 60).length} Accounts (High Risk)</p>
           </div>
         </div>
       </div>
 
       {/* Data Table */}
       <div className="bg-white rounded-xl shadow-sm border overflow-hidden">
-        <div className="p-4 border-b bg-slate-50 flex items-center justify-between">
-          <div className="relative max-w-md w-full">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-            <input
-              type="text"
-              placeholder="Filter by name, phone, CPR, batch, or card..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 border rounded-lg focus:border-emerald-500 outline-none bg-white"
-            />
+        <div className="p-4 border-b bg-slate-50 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 flex-1 min-w-[280px] max-w-md">
+            <div className="relative w-full">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+              <input
+                type="text"
+                placeholder="Filter by name, phone, CPR, batch, or card..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 border rounded-lg focus:border-emerald-500 outline-none bg-white text-sm"
+              />
+            </div>
           </div>
-          <span className="text-xs text-slate-500 font-bold">
+
+          {/* Interactive Aging Filter Tabs */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setAgingFilter('ALL')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                agingFilter === 'ALL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'bg-white text-slate-700 hover:bg-slate-100 border border-slate-200'
+              }`}
+            >
+              All ({customers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgingFilter('CURRENT')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                agingFilter === 'CURRENT'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-200'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+              Current ({agingReport?.healthyCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 30).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgingFilter('WARNING')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                agingFilter === 'WARNING'
+                  ? 'bg-amber-500 text-slate-950 shadow-xs'
+                  : 'bg-white text-amber-800 hover:bg-amber-50 border border-amber-300'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+              Warning ({agingReport?.warningCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 30 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) <= 60).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgingFilter('DELINQUENT')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                agingFilter === 'DELINQUENT'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'bg-white text-red-700 hover:bg-red-50 border border-red-300'
+              }`}
+            >
+              <span className="w-2 h-2 rounded-full bg-red-400 animate-pulse"></span>
+              Delinquent ({agingReport?.delinquentCount ?? customers.filter(c => Number(c.currentBalance || 0) > 0 && Number(c.maxDebtAgeDays || c.daysSinceLastPayment || 0) > 60).length})
+            </button>
+          </div>
+
+          <span className="text-xs text-slate-500 font-bold shrink-0">
             Showing {filtered.length} of {customers.length} Parties
           </span>
         </div>
@@ -200,6 +342,7 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
               <th className="px-4 py-2.5 font-bold text-slate-600">Customer Name</th>
               <th className="px-4 py-2.5 font-bold text-slate-600">Contact & CPR</th>
               <th className="px-4 py-2.5 font-bold text-slate-600">NFC Card ID</th>
+              <th className="px-4 py-2.5 font-bold text-slate-600 text-center">Debt Aging Tier</th>
               <th className="px-4 py-2.5 font-bold text-slate-600 text-right">Outstanding Balance</th>
               <th className="px-4 py-2.5 font-bold text-slate-600 text-center">Action</th>
             </tr>
@@ -241,6 +384,40 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
                     <span className="text-slate-400 italic">Unlinked</span>
                   )}
                 </td>
+                <td className="px-4 py-2 text-center">
+                  {Number(customer.currentBalance || 0) <= 0 ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600">
+                      Cleared
+                    </span>
+                  ) : (
+                    (() => {
+                      const days = Number(customer.maxDebtAgeDays ?? customer.daysSinceLastPayment ?? 0);
+                      const risk = String(customer.agingRisk || '').toUpperCase();
+                      if (risk === 'DELINQUENT' || risk === 'CRITICAL' || days > 60) {
+                        return (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-red-100 text-red-800 border border-red-300 shadow-2xs">
+                            <span className="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse" />
+                            🔴 Delinquent ({days}d)
+                          </span>
+                        );
+                      }
+                      if (risk === 'WARNING' || days > 30) {
+                        return (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                            🟡 Warning ({days}d)
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          🟢 Current ({days}d)
+                        </span>
+                      );
+                    })()
+                  )}
+                </td>
                 <td
                   className={`px-4 py-2 font-black text-right font-mono text-base tabular-nums ${
                     Number(customer.currentBalance || 0) > 0 ? 'text-red-500' : 'text-emerald-600'
@@ -260,8 +437,8 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={5} className="text-center py-12 text-slate-400 font-bold">
-                  No credit customers found{search ? ` matching "${search}"` : ''}.
+                <td colSpan={6} className="text-center py-12 text-slate-400 font-bold">
+                  No credit customers found{search ? ` matching "${search}"` : ''}{agingFilter !== 'ALL' ? ` in ${agingFilter.toLowerCase()} tier` : ''}.
                 </td>
               </tr>
             )}
@@ -286,7 +463,7 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
                   <Receipt size={20} className="text-emerald-600" />
                   <span>Khata Statement: {statementCustomer.name}</span>
                 </h3>
-                <p className="text-xs text-slate-500 mt-1 flex gap-3">
+                <p className="text-xs text-slate-500 mt-1 flex items-center gap-3 flex-wrap">
                   <span>Card UID: <strong>{statementCustomer.cardUid || 'None'}</strong></span>
                   <span>•</span>
                   <span>
@@ -296,6 +473,21 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
                     </strong>
                   </span>
                 </p>
+                {/* 3-Tier Debt Aging Breakdown */}
+                {statementCustomer.aging && (
+                  <div className="flex items-center gap-2 mt-2">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase">Aging Breakdown:</span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      🟢 0–30d: BD {Number(statementCustomer.aging.current || 0).toFixed(3)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">
+                      🟡 31–60d: BD {Number(statementCustomer.aging.warning || 0).toFixed(3)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-black bg-red-100 text-red-900 border border-red-300">
+                      🔴 61d+: BD {Number(statementCustomer.aging.delinquent || 0).toFixed(3)}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button

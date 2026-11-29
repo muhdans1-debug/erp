@@ -4656,6 +4656,32 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                     <span>Statement</span>
                   </button>
 
+                  {/* 3-Tier Debt Aging Badge */}
+                  {Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0) > 0 ? (
+                    ((customer as any).agingRisk === 'DELINQUENT' || (customer as any).agingRisk === 'CRITICAL' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 60)) ? (
+                      <span 
+                        className="px-2 py-0.5 bg-red-600 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs animate-pulse whitespace-nowrap"
+                        title={`🔴 Delinquent Debt (61+ Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '>60'} days old. Cashier alert: advise full settlement.`}
+                      >
+                        <span>🔴 Delinquent ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '61d+'})</span>
+                      </span>
+                    ) : ((customer as any).agingRisk === 'WARNING' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 30)) ? (
+                      <span 
+                        className="px-2 py-0.5 bg-amber-400 text-slate-950 border border-amber-500 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs whitespace-nowrap"
+                        title={`🟡 Debt Warning (31–60 Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '31-60'} days old.`}
+                      >
+                        <span>🟡 Warning ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '31-60d'})</span>
+                      </span>
+                    ) : (
+                      <span 
+                        className="px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs whitespace-nowrap"
+                        title="🟢 Current Debt (0–30 Days): Healthy standing"
+                      >
+                        <span>🟢 Current</span>
+                      </span>
+                    )
+                  ) : null}
+
                   {((customer as any).cycleBreakdown?.hasPriorCarryOver || (customer as any).cycleBreakdown?.priorCycleBalance > 0 || (customer as any).priorCycleBalance > 0) && (
                     <span 
                       className="px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-2xs whitespace-nowrap"
@@ -6198,11 +6224,24 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 </span>
               )}
             </div>
-            <div className="text-xs text-slate-300 font-mono mt-0.5 flex items-center gap-2">
+            <div className="text-xs text-slate-300 font-mono mt-0.5 flex items-center gap-2 flex-wrap">
               <span>Personal: BD {Number(customerAtCounter.personalBalance ?? customerAtCounter.currentBalance ?? customerAtCounter.balance ?? 0).toFixed(3)}</span>
               {Number(customerAtCounter.messShare || 0) > 0 && (
                 <span className="text-emerald-300 font-semibold">• Mess: BD {Number(customerAtCounter.messShare).toFixed(3)}</span>
               )}
+              {((customerAtCounter.agingRisk === 'DELINQUENT' || customerAtCounter.agingRisk === 'CRITICAL' || (customerAtCounter.maxDebtAgeDays && customerAtCounter.maxDebtAgeDays > 60))) ? (
+                <span className="px-2 py-0.5 bg-red-600 text-white rounded-md text-[10px] font-black uppercase tracking-wider animate-pulse border border-red-400">
+                  🔴 Delinquent ({customerAtCounter.maxDebtAgeDays ? `${customerAtCounter.maxDebtAgeDays}d` : '61d+'})
+                </span>
+              ) : (customerAtCounter.agingRisk === 'WARNING' || (customerAtCounter.maxDebtAgeDays && customerAtCounter.maxDebtAgeDays > 30)) ? (
+                <span className="px-2 py-0.5 bg-amber-400 text-slate-950 rounded-md text-[10px] font-black uppercase tracking-wider border border-amber-500">
+                  🟡 Warning ({customerAtCounter.maxDebtAgeDays ? `${customerAtCounter.maxDebtAgeDays}d` : '31-60d'})
+                </span>
+              ) : Number(customerAtCounter.personalBalance ?? customerAtCounter.currentBalance ?? customerAtCounter.balance ?? 0) > 0 ? (
+                <span className="px-2 py-0.5 bg-emerald-500/20 text-emerald-300 rounded-md text-[10px] font-bold uppercase tracking-wider border border-emerald-500/40">
+                  🟢 Current (0-30d)
+                </span>
+              ) : null}
             </div>
           </div>
           <button

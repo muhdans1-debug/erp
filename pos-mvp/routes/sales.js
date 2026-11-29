@@ -12,6 +12,7 @@ import { broadcastTransactionEvent } from '../services/pushNotificationService.j
 import { TimeTravelService } from '../services/timeTravel.js';
 import { IdempotencyService } from '../services/idempotency.js';
 import { l1ProductCache } from '../services/l1ProductCache.js';
+import { DeadlockResolver } from '../services/deadlockResolver.js';
 
 export default async function salesRoutes(fastify, options) {
 
@@ -171,6 +172,7 @@ export default async function salesRoutes(fastify, options) {
             } catch {}
           }
 
+          memberRows = DeadlockResolver.sortMembersDeterministically(memberRows);
           if (memberRows.length > 0) {
             const splitAmount = parseFloat((total / memberRows.length).toFixed(3));
             const remainder = parseFloat((total - (splitAmount * memberRows.length)).toFixed(3));
@@ -328,8 +330,9 @@ export default async function salesRoutes(fastify, options) {
         processedCount++;
       }
 
-      // Reconcile chronological running balances for all affected Khata customers
-      for (const custId of affectedCustomerIds) {
+      // Reconcile chronological running balances for all affected Khata customers (Sorted to eliminate deadlocks)
+      const sortedCustomerIds = Array.from(affectedCustomerIds).sort();
+      for (const custId of sortedCustomerIds) {
         const ledgerRes = await transaction.execute({
           sql: `SELECT id, amount FROM KhataLedger 
                 WHERE customerId = ? 
@@ -599,18 +602,65 @@ export default async function salesRoutes(fastify, options) {
   fastify.get('/api/invoice/:invoiceNo', handleInvoiceLookup);
 
   // --- Dedicated Mess Group Checkout ---
-// Dedicated Split-Billing Checkout for Mess Groups
+// Dedicated Split-Billing Checkout for Mess Groups (Engine 7 Deadlock & Dual-Tap Collision Protected)
 fastify.post('/api/sales/mess-checkout', async (request, reply) => {
   const { cart, items, subtotal, vat, vatTotal, totalVat, total, totalAmount, messId, cardUid, invoiceNo, cashierName, shopperName, shopperId } = request.body || {};
 
-  try {
-    const rawItems = items || cart || [];
-    const finalTotal = Number((totalAmount !== undefined ? totalAmount : (total !== undefined ? total : 0)).toFixed(3));
+  const rawItems = items || cart || [];
+  const finalTotal = Number((totalAmount !== undefined ? totalAmount : (total !== undefined ? total : 0)).toFixed(3));
 
-    if (!messId) {
-      return reply.status(400).send({ success: false, error: 'messId is required for Mess checkout' });
+  if (!messId) {
+    return reply.status(400).send({ success: false, error: 'messId is required for Mess checkout' });
+  }
+
+  // Engine 7: Compute cart signature and check for dual-card tap collisions
+  const cartSig = DeadlockResolver.computeCartSignature(messId, finalTotal, rawItems);
+  const tapCollision = DeadlockResolver.checkDualTapCollision(cartSig);
+
+  if (tapCollision.collision) {
+    if (tapCollision.status === 'COMPLETED' && tapCollision.result) {
+      request.log.info({ cartSig, messId }, '[Engine 7] Completed dual-card tap collision detected: returning cached sale idempotently.');
+      return reply.send({
+        ...tapCollision.result,
+        duplicateTapPrevented: true,
+        message: 'Dual-card tap detected: bill already settled by roommate. Single charge preserved.'
+      });
     }
+    if (tapCollision.status === 'IN_FLIGHT' && tapCollision.inFlightPromise) {
+      request.log.info({ cartSig, messId }, '[Engine 7] In-flight dual-card tap collision detected: awaiting companion tap.');
+      try {
+        const sharedResult = await tapCollision.inFlightPromise;
+        return reply.send({
+          ...sharedResult,
+          duplicateTapPrevented: true,
+          message: 'Dual-card tap detected: bill already settled by roommate. Single charge preserved.'
+        });
+      } catch (_) {
+        // If first tap failed, allow current request to proceed
+      }
+    }
+  }
 
+  // Engine 7: Acquire exclusive lease for this Mess Group
+  const lockResult = await DeadlockResolver.acquireMessMutex(messId, cashierName || shopperName || 'POS_Register');
+  if (!lockResult.acquired) {
+    return reply.status(409).send({
+      success: false,
+      code: 'MESS_LOCK_CONFLICT',
+      error: lockResult.error || 'Communal checkout is currently in progress at another terminal. Please wait a moment.',
+      heldBy: lockResult.heldBy
+    });
+  }
+
+  // Register in-flight tap promise so concurrent roommate taps can join
+  let resolveTap, rejectTap;
+  const checkoutPromise = new Promise((res, rej) => {
+    resolveTap = res;
+    rejectTap = rej;
+  });
+  DeadlockResolver.registerInFlightTap(cartSig, checkoutPromise);
+
+  try {
     // 1. Fetch group & members
     let group = null;
     let memberRows = [];
@@ -635,8 +685,13 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     } catch { }
 
     if (!group || memberRows.length === 0) {
-      return reply.status(400).send({ success: false, error: 'Mess group not found or has no active members' });
+      const notFoundErr = new Error('Mess group not found or has no active members');
+      notFoundErr.statusCode = 400;
+      throw notFoundErr;
     }
+
+    // Engine 7: Sort members in deterministic linear order (Havender deadlock-freedom)
+    memberRows = DeadlockResolver.sortMembersDeterministically(memberRows);
 
     // 1.5. Strict Invariant A: Frozen Account Defense Check (Lost/Stolen Card Protection)
     const frozenMembers = memberRows.filter(m => m.is_active === 0 || m.is_active === false || String(m.is_active) === '0');
@@ -832,7 +887,7 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       });
     } catch (_) {}
 
-    return {
+    const responsePayload = {
       success: true,
       invoiceNo: verifiedInvoiceNo,
       formattedInvoice: verifiedInvoiceNo,
@@ -845,9 +900,22 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       memberCount: memberRows.length,
       splits: memberSplits
     };
+
+    // Engine 7: Record completed tap in registry and resolve promise
+    DeadlockResolver.recordCompletedTap(cartSig, responsePayload);
+    resolveTap(responsePayload);
+
+    return reply.send(responsePayload);
   } catch (err) {
+    DeadlockResolver.clearTap(cartSig);
+    if (rejectTap) rejectTap(err);
     fastify.log.error(err);
-    reply.status(500).send({ success: false, error: err.message || 'Mess checkout failed' });
+    const status = err.statusCode || 500;
+    return reply.status(status).send({ success: false, error: err.message || 'Mess checkout failed' });
+  } finally {
+    if (lockResult && lockResult.release) {
+      lockResult.release();
+    }
   }
 });
 

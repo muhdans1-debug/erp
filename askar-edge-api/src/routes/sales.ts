@@ -4,6 +4,7 @@ import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
 import { requirePosOrManagerAuth, requireManagerAuth, isManagerAuthorizedEdge } from '../middleware/auth.ts';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalDayRange } from '../utils/time.ts';
 import { calculateVatAndSubtotal, calculateNewBalance } from '../shared/domainRules.ts';
+import { EdgeDeadlockResolver } from '../services/deadlockResolver.ts';
 
 export const salesRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -397,244 +398,306 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
       return c.json({ success: false, error: 'messId is required for Mess checkout' }, 400);
     }
 
-    // 1. Fetch group & active members
-    const gRes = await db.execute({
-      sql: `SELECT id, group_name FROM MessGroup WHERE id = ? LIMIT 1`,
-      args: [messId]
-    });
+    // Engine 7: Compute cart signature and check for dual-card tap collisions
+    const cartSig = await EdgeDeadlockResolver.computeCartSignature(messId, finalTotal, rawItems);
+    const tapCollision = EdgeDeadlockResolver.checkDualTapCollision(cartSig);
 
-    if (!gRes.rows || gRes.rows.length === 0) {
-      return c.json({ success: false, error: 'Mess group not found' }, 404);
-    }
-    const group = gRes.rows[0];
-
-    const mRes = await db.execute({
-      sql: `SELECT DISTINCT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
-            FROM Customer c
-            JOIN MessMember mm ON c.id = mm.customer_id
-            WHERE mm.mess_id = ? AND mm.is_active = 1
-            UNION
-            SELECT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
-            FROM Customer c
-            WHERE c.mess_id = ? AND (c.is_active = 1 OR c.is_active IS NULL)
-              AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ?)`,
-      args: [messId, messId, messId]
-    });
-    let memberRows = mRes.rows || [];
-
-    if (memberRows.length === 0) {
-      return c.json({ success: false, error: `Mess Group "${group.group_name}" has no registered members to split bill` }, 400);
-    }
-
-    // 1.5. Strict Invariant A: Frozen Account Defense Check (Lost/Stolen Card Protection)
-    const frozenMembers = memberRows.filter((m: any) => m.is_active === 0 || m.is_active === false || String(m.is_active) === '0');
-    if (frozenMembers.length > 0) {
-      if (body?.excludeFrozen === true) {
-        memberRows = memberRows.filter((m: any) => m.is_active !== 0 && m.is_active !== false && String(m.is_active) !== '0');
-        if (memberRows.length === 0) {
-          return c.json({
-            success: false,
-            code: 'ALL_MEMBERS_FROZEN',
-            error: 'Cannot complete communal checkout: All members in this mess group have frozen their accounts.'
-          }, 400);
-        }
-      } else {
+    if (tapCollision.collision) {
+      if (tapCollision.status === 'COMPLETED' && tapCollision.result) {
         return c.json({
-          success: false,
-          code: 'FROZEN_ACCOUNT_DETECTED',
-          error: `Communal checkout blocked: Member "${frozenMembers.map((f: any) => f.name).join(', ')}" has frozen their Khata account (Lost/Stolen Card Protection). Pass excludeFrozen=true to split among remaining active members or unfreeze the account first.`,
-          frozenMembers: frozenMembers.map((f: any) => ({ id: f.id, name: f.name }))
-        }, 400);
-      }
-    }
-
-    // 2. Mathematical equal split (Bahraini Dinars 3 decimal places)
-    const splitAmount = parseFloat((finalTotal / memberRows.length).toFixed(3));
-    const remainder = parseFloat((finalTotal - (splitAmount * memberRows.length)).toFixed(3));
-
-    // 2.5. Strict Invariant B: Pre-Split Collective Solvency Check
-    const exceededMembers: any[] = [];
-    for (let i = 0; i < memberRows.length; i++) {
-      const member = memberRows[i];
-      const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
-      const curDebt = Math.max(0, Number(member.balance || 0));
-      const memberLimitNum = Number(member.credit_limit || 0);
-      const limit = memberLimitNum > 0 ? memberLimitNum : 30.0;
-      const projectedDebt = parseFloat((curDebt + memberCharge).toFixed(3));
-
-      if (limit > 0 && projectedDebt > limit) {
-        exceededMembers.push({
-          id: member.id,
-          name: member.name,
-          currentDebt: curDebt,
-          splitShare: memberCharge,
-          projectedDebt,
-          creditLimit: limit,
-          excessAmount: parseFloat((projectedDebt - limit).toFixed(3))
+          ...tapCollision.result,
+          duplicateTapPrevented: true,
+          message: 'Dual-card tap detected: bill already settled by roommate. Single charge preserved.'
         });
       }
+      if (tapCollision.status === 'IN_FLIGHT' && tapCollision.inFlightPromise) {
+        try {
+          const sharedResult = await tapCollision.inFlightPromise;
+          return c.json({
+            ...sharedResult,
+            duplicateTapPrevented: true,
+            message: 'Dual-card tap detected: bill already settled by roommate. Single charge preserved.'
+          });
+        } catch (_) {
+          // If first tap failed, allow current request to proceed
+        }
+      }
     }
 
-    if (exceededMembers.length > 0 && !body?.managerOverride) {
+    // Engine 7: Acquire exclusive lease for this Mess Group
+    const lockResult = await EdgeDeadlockResolver.acquireMessMutex(messId, cashierName || shopperName || 'Edge_POS');
+    if (!lockResult.acquired) {
       return c.json({
         success: false,
-        code: 'CREDIT_LIMIT_EXCEEDED',
-        error: `Communal checkout rejected: ${exceededMembers.map((m: any) => `Member "${m.name}" (Current Debt: BD ${m.currentDebt.toFixed(3)} + Share: BD ${m.splitShare.toFixed(3)} = BD ${m.projectedDebt.toFixed(3)} > Limit: BD ${m.creditLimit.toFixed(3)})`).join(', ')}. Manager PIN override required.`,
-        exceededMembers,
-        requiresManagerPin: true
-      }, 400);
+        code: 'MESS_LOCK_CONFLICT',
+        error: lockResult.error || 'Communal checkout in progress. Please wait a moment.',
+        heldBy: lockResult.heldBy
+      }, 409);
     }
 
-    // 3. Sequential invoice numbering
-    const verifiedInvoiceNo = invoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
-    const saleId = `sale_${verifiedInvoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const nowIso = getRegionalIsoString();
-
-    const roundedSubtotal = Number((subtotal !== undefined ? subtotal : (finalTotal / 1.10)).toFixed(3));
-    const finalVat = Number((vatTotal !== undefined ? vatTotal : (finalTotal - roundedSubtotal)).toFixed(3));
-
-    const batchStatements: { sql: string; args: any[] }[] = [];
-
-    // Master Sale record
-    batchStatements.push({
-      sql: `INSERT INTO Sale (
-              id, tenantId, storeId, terminalId, invoiceNo,
-              total, totalAmount, subtotal, totalVat, vatTotal, paymentType, status, syncStatus,
-              customerId, createdAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MESS_KHATA', 'COMPLETED', 'SYNCED', ?, ?)
-            ON CONFLICT(invoiceNo) DO UPDATE SET
-              total = excluded.total,
-              syncStatus = 'SYNCED'`,
-      args: [
-        saleId, tenantId, storeId, terminalId, verifiedInvoiceNo,
-        finalTotal, finalTotal, roundedSubtotal, finalVat, finalVat,
-        shopperId || memberRows[0].id, nowIso
-      ]
+    let resolveTap: any, rejectTap: any;
+    const checkoutPromise = new Promise((res, rej) => {
+      resolveTap = res;
+      rejectTap = rej;
     });
+    EdgeDeadlockResolver.registerInFlightTap(cartSig, checkoutPromise);
 
-    // Line items
-    for (const item of rawItems) {
-      const prodId = item.productId || item.product_id || item.id || `custom_${Date.now()}`;
-      const itemId = item.id || `si_${saleId}_${prodId}`;
-      const qty = Number(item.qty ?? item.quantity ?? 1);
-      const price = Number(item.priceAtSale ?? item.sellingPrice ?? item.price ?? 0);
-      const totalPrice = Number((item.total_price ?? (qty * price)).toFixed(3));
-      const vatRate = item.vatRateAtSale !== undefined ? Number(item.vatRateAtSale) : 10.0;
-      const vatAmount = Number((item.vatAmount ?? (vatRate === 10 ? (totalPrice - (totalPrice / 1.10)) : 0)).toFixed(3));
-      const costPrice = Number(item.costAtSale ?? item.unitCost ?? 0);
+    try {
+      // 1. Fetch group & active members
+      const gRes = await db.execute({
+        sql: `SELECT id, group_name FROM MessGroup WHERE id = ? LIMIT 1`,
+        args: [messId]
+      });
 
+      if (!gRes.rows || gRes.rows.length === 0) {
+        return c.json({ success: false, error: 'Mess group not found' }, 404);
+      }
+      const group = gRes.rows[0];
+
+      const mRes = await db.execute({
+        sql: `SELECT DISTINCT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
+              FROM Customer c
+              JOIN MessMember mm ON c.id = mm.customer_id
+              WHERE mm.mess_id = ? AND mm.is_active = 1
+              UNION
+              SELECT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
+              FROM Customer c
+              WHERE c.mess_id = ? AND (c.is_active = 1 OR c.is_active IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ?)`,
+        args: [messId, messId, messId]
+      });
+      let memberRows = mRes.rows || [];
+
+      if (memberRows.length === 0) {
+        return c.json({ success: false, error: `Mess Group "${group.group_name}" has no registered members to split bill` }, 400);
+      }
+
+      // Engine 7: Sort members in deterministic linear order (Havender deadlock-freedom)
+      memberRows = EdgeDeadlockResolver.sortMembersDeterministically(memberRows);
+
+      // 1.5. Strict Invariant A: Frozen Account Defense Check (Lost/Stolen Card Protection)
+      const frozenMembers = memberRows.filter((m: any) => m.is_active === 0 || m.is_active === false || String(m.is_active) === '0');
+      if (frozenMembers.length > 0) {
+        if (body?.excludeFrozen === true) {
+          memberRows = memberRows.filter((m: any) => m.is_active !== 0 && m.is_active !== false && String(m.is_active) !== '0');
+          if (memberRows.length === 0) {
+            return c.json({
+              success: false,
+              code: 'ALL_MEMBERS_FROZEN',
+              error: 'Cannot complete communal checkout: All members in this mess group have frozen their accounts.'
+            }, 400);
+          }
+        } else {
+          return c.json({
+            success: false,
+            code: 'FROZEN_ACCOUNT_DETECTED',
+            error: `Communal checkout blocked: Member "${frozenMembers.map((f: any) => f.name).join(', ')}" has frozen their Khata account (Lost/Stolen Card Protection). Pass excludeFrozen=true to split among remaining active members or unfreeze the account first.`,
+            frozenMembers: frozenMembers.map((f: any) => ({ id: f.id, name: f.name }))
+          }, 400);
+        }
+      }
+
+      // 2. Mathematical equal split (Bahraini Dinars 3 decimal places)
+      const splitAmount = parseFloat((finalTotal / memberRows.length).toFixed(3));
+      const remainder = parseFloat((finalTotal - (splitAmount * memberRows.length)).toFixed(3));
+
+      // 2.5. Strict Invariant B: Pre-Split Collective Solvency Check
+      const exceededMembers: any[] = [];
+      for (let i = 0; i < memberRows.length; i++) {
+        const member = memberRows[i];
+        const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+        const curDebt = Math.max(0, Number(member.balance || 0));
+        const memberLimitNum = Number(member.credit_limit || 0);
+        const limit = memberLimitNum > 0 ? memberLimitNum : 30.0;
+        const projectedDebt = parseFloat((curDebt + memberCharge).toFixed(3));
+
+        if (limit > 0 && projectedDebt > limit) {
+          exceededMembers.push({
+            id: member.id,
+            name: member.name,
+            currentDebt: curDebt,
+            splitShare: memberCharge,
+            projectedDebt,
+            creditLimit: limit,
+            excessAmount: parseFloat((projectedDebt - limit).toFixed(3))
+          });
+        }
+      }
+
+      if (exceededMembers.length > 0 && !body?.managerOverride) {
+        return c.json({
+          success: false,
+          code: 'CREDIT_LIMIT_EXCEEDED',
+          error: `Communal checkout rejected: ${exceededMembers.map((m: any) => `Member "${m.name}" (Current Debt: BD ${m.currentDebt.toFixed(3)} + Share: BD ${m.splitShare.toFixed(3)} = BD ${m.projectedDebt.toFixed(3)} > Limit: BD ${m.creditLimit.toFixed(3)})`).join(', ')}. Manager PIN override required.`,
+          exceededMembers,
+          requiresManagerPin: true
+        }, 400);
+      }
+
+      // 3. Sequential invoice numbering
+      const verifiedInvoiceNo = invoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
+      const saleId = `sale_${verifiedInvoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      const nowIso = getRegionalIsoString();
+
+      const roundedSubtotal = Number((subtotal !== undefined ? subtotal : (finalTotal / 1.10)).toFixed(3));
+      const finalVat = Number((vatTotal !== undefined ? vatTotal : (finalTotal - roundedSubtotal)).toFixed(3));
+
+      const batchStatements: { sql: string; args: any[] }[] = [];
+
+      // Master Sale record
       batchStatements.push({
-        sql: `INSERT INTO Product (id, tenantId, name, sellingPrice, unitCost, purchasePrice, category, updatedAt)
-              VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-              ON CONFLICT(id) DO NOTHING`,
+        sql: `INSERT INTO Sale (
+                id, tenantId, storeId, terminalId, invoiceNo,
+                total, totalAmount, subtotal, totalVat, vatTotal, paymentType, status, syncStatus,
+                customerId, createdAt
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MESS_KHATA', 'COMPLETED', 'SYNCED', ?, ?)
+              ON CONFLICT(invoiceNo) DO UPDATE SET
+                total = excluded.total,
+                syncStatus = 'SYNCED'`,
         args: [
-          prodId,
-          tenantId,
-          item.name || item.nameAr || 'Item',
-          price,
-          costPrice,
-          costPrice,
-          item.category || 'GROCERY'
+          saleId, tenantId, storeId, terminalId, verifiedInvoiceNo,
+          finalTotal, finalTotal, roundedSubtotal, finalVat, finalVat,
+          shopperId || memberRows[0].id, nowIso
         ]
       });
 
-      batchStatements.push({
-        sql: `INSERT INTO SaleItem (
-                id, tenantId, saleId, productId, quantity, priceAtSale,
-                costAtSale, vatRateAtSale, vatAmount, total_price
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT(id) DO NOTHING`,
-        args: [itemId, tenantId, saleId, prodId, qty, price, costPrice, vatRate, vatAmount, totalPrice]
-      });
-    }
+      // Line items
+      for (const item of rawItems) {
+        const prodId = item.productId || item.product_id || item.id || `custom_${Date.now()}`;
+        const itemId = item.id || `si_${saleId}_${prodId}`;
+        const qty = Number(item.qty ?? item.quantity ?? 1);
+        const price = Number(item.priceAtSale ?? item.sellingPrice ?? item.price ?? 0);
+        const totalPrice = Number((item.total_price ?? (qty * price)).toFixed(3));
+        const vatRate = item.vatRateAtSale !== undefined ? Number(item.vatRateAtSale) : 10.0;
+        const vatAmount = Number((item.vatAmount ?? (vatRate === 10 ? (totalPrice - (totalPrice / 1.10)) : 0)).toFixed(3));
+        const costPrice = Number(item.costAtSale ?? item.unitCost ?? 0);
 
-    // Split charges across each member
-    const memberSplits: { id: string; name: string; amount: number; balance: number }[] = [];
-    const shopperTag = shopperName ? ` (Shopper: ${shopperName})` : '';
+        batchStatements.push({
+          sql: `INSERT INTO Product (id, tenantId, name, sellingPrice, unitCost, purchasePrice, category, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO NOTHING`,
+          args: [
+            prodId,
+            tenantId,
+            item.name || item.nameAr || 'Item',
+            price,
+            costPrice,
+            costPrice,
+            item.category || 'GROCERY'
+          ]
+        });
 
-    for (let i = 0; i < memberRows.length; i++) {
-      const member = memberRows[i];
-      const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
-      const ledgerEntryId = `khata_${verifiedInvoiceNo}_${member.id}`;
-      const ledgerRef = `Mess Split: ${group.group_name} (${memberRows.length} members)${shopperTag} - ${verifiedInvoiceNo}`;
-
-      batchStatements.push({
-        sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, syncStatus, timestamp, created_at, tenantId, mess_id, sale_id, group_total, member_count, subledger_type)
-              VALUES (?, ?, ?, 'CHARGE', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) + ?, 3) FROM KhataLedger WHERE customerId = ?), 'SYNCED', ?, ?, ?, ?, ?, ?, ?, 'MESS_SHARE')
-              ON CONFLICT(id) DO NOTHING`,
-        args: [ledgerEntryId, member.id, memberCharge, ledgerRef, memberCharge, member.id, nowIso, nowIso, tenantId, messId, saleId, finalTotal, memberRows.length]
-      });
-
-      batchStatements.push({
-        sql: `UPDATE Customer 
-              SET balance = ROUND(COALESCE(balance, 0) + ?, 3), updatedAt = CURRENT_TIMESTAMP 
-              WHERE id = ?`,
-        args: [memberCharge, member.id]
-      });
-
-      const oldBal = Number(member.balance ?? 0);
-      memberSplits.push({
-        id: member.id as string,
-        name: member.name as string,
-        amount: memberCharge,
-        balance: Number((oldBal + memberCharge).toFixed(3))
-      });
-    }
-
-    // Execute atomic batch
-    await db.batch(batchStatements, 'write');
-
-    // Dispatch real-time push notification to each mess room member
-    const messPushPromises: Promise<any>[] = [];
-    try {
-      for (const split of memberSplits) {
-        const pushPromise = fetch('https://askar-khata-pwa.vercel.app/api/notifications/dispatch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: `sale_${verifiedInvoiceNo}_${split.id}`,
-            customerId: split.id,
-            customerName: split.name,
-            txType: 'SALE',
-            title: 'Layali Supermarket • Room Mess Purchase',
-            message: `Room purchase: ${Number(split.amount).toFixed(3)} BHD share for ${group.group_name}. Inv #${verifiedInvoiceNo}`,
-            amount: split.amount,
-            formattedAmount: `${Number(split.amount).toFixed(3)} BHD`,
-            invoiceNo: verifiedInvoiceNo,
-            reference: verifiedInvoiceNo,
-            timestamp: new Date().toISOString()
-          })
-        }).catch((e: any) => console.warn('[Edge Mess Push] Dispatch notice:', e?.message));
-
-        messPushPromises.push(pushPromise);
+        batchStatements.push({
+          sql: `INSERT INTO SaleItem (
+                  id, tenantId, saleId, productId, quantity, priceAtSale,
+                  costAtSale, vatRateAtSale, vatAmount, total_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO NOTHING`,
+          args: [itemId, tenantId, saleId, prodId, qty, price, costPrice, vatRate, vatAmount, totalPrice]
+        });
       }
-    } catch (_) {}
 
-    if (messPushPromises.length > 0) {
-      if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
-        c.executionCtx.waitUntil(Promise.allSettled(messPushPromises));
+      // Split charges across each member
+      const memberSplits: { id: string; name: string; amount: number; balance: number }[] = [];
+      const shopperTag = shopperName ? ` (Shopper: ${shopperName})` : '';
+
+      for (let i = 0; i < memberRows.length; i++) {
+        const member = memberRows[i];
+        const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+        const ledgerEntryId = `khata_${verifiedInvoiceNo}_${member.id}`;
+        const ledgerRef = `Mess Split: ${group.group_name} (${memberRows.length} members)${shopperTag} - ${verifiedInvoiceNo}`;
+
+        batchStatements.push({
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, syncStatus, timestamp, created_at, tenantId, mess_id, sale_id, group_total, member_count, subledger_type)
+                VALUES (?, ?, ?, 'CHARGE', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) + ?, 3) FROM KhataLedger WHERE customerId = ?), 'SYNCED', ?, ?, ?, ?, ?, ?, ?, 'MESS_SHARE')
+                ON CONFLICT(id) DO NOTHING`,
+          args: [ledgerEntryId, member.id, memberCharge, ledgerRef, memberCharge, member.id, nowIso, nowIso, tenantId, messId, saleId, finalTotal, memberRows.length]
+        });
+
+        batchStatements.push({
+          sql: `UPDATE Customer 
+                SET balance = ROUND(COALESCE(balance, 0) + ?, 3), updatedAt = CURRENT_TIMESTAMP 
+                WHERE id = ?`,
+          args: [memberCharge, member.id]
+        });
+
+        const oldBal = Number(member.balance ?? 0);
+        memberSplits.push({
+          id: member.id as string,
+          name: member.name as string,
+          amount: memberCharge,
+          balance: Number((oldBal + memberCharge).toFixed(3))
+        });
       }
+
+      // Execute atomic batch
+      await db.batch(batchStatements, 'write');
+
+      // Dispatch real-time push notification to each mess room member
+      const messPushPromises: Promise<any>[] = [];
       try {
-        await Promise.race([
-          Promise.allSettled(messPushPromises),
-          new Promise((resolve) => setTimeout(resolve, 2000))
-        ]);
-      } catch (_) {}
-    }
+        for (const split of memberSplits) {
+          const pushPromise = fetch('https://askar-khata-pwa.vercel.app/api/notifications/dispatch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: `sale_${verifiedInvoiceNo}_${split.id}`,
+              customerId: split.id,
+              customerName: split.name,
+              txType: 'SALE',
+              title: 'Layali Supermarket • Room Mess Purchase',
+              message: `Room purchase: ${Number(split.amount).toFixed(3)} BHD share for ${group.group_name}. Inv #${verifiedInvoiceNo}`,
+              amount: split.amount,
+              formattedAmount: `${Number(split.amount).toFixed(3)} BHD`,
+              invoiceNo: verifiedInvoiceNo,
+              reference: verifiedInvoiceNo,
+              timestamp: new Date().toISOString()
+            })
+          }).catch((e: any) => console.warn('[Edge Mess Push] Dispatch notice:', e?.message));
 
-    return c.json({
-      success: true,
-      invoiceNo: verifiedInvoiceNo,
-      formattedInvoice: verifiedInvoiceNo,
-      isMess: true,
-      messId,
-      groupName: group.group_name,
-      shopperName: shopperName || null,
-      totalAmount: finalTotal,
-      splitAmount,
-      memberCount: memberRows.length,
-      splits: memberSplits
-    });
+          messPushPromises.push(pushPromise);
+        }
+      } catch (_) {}
+
+      if (messPushPromises.length > 0) {
+        if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+          c.executionCtx.waitUntil(Promise.allSettled(messPushPromises));
+        }
+        try {
+          await Promise.race([
+            Promise.allSettled(messPushPromises),
+            new Promise((resolve) => setTimeout(resolve, 2000))
+          ]);
+        } catch (_) {}
+      }
+
+      const responsePayload = {
+        success: true,
+        invoiceNo: verifiedInvoiceNo,
+        formattedInvoice: verifiedInvoiceNo,
+        isMess: true,
+        messId,
+        groupName: group.group_name,
+        shopperName: shopperName || null,
+        totalAmount: finalTotal,
+        splitAmount,
+        memberCount: memberRows.length,
+        splits: memberSplits
+      };
+
+      EdgeDeadlockResolver.recordCompletedTap(cartSig, responsePayload);
+      resolveTap(responsePayload);
+
+      return c.json(responsePayload);
+    } catch (innerErr: any) {
+      EdgeDeadlockResolver.clearTap(cartSig);
+      if (rejectTap) rejectTap(innerErr);
+      throw innerErr;
+    } finally {
+      if (lockResult && lockResult.release) {
+        lockResult.release();
+      }
+    }
   } catch (err: any) {
     return c.json({ success: false, error: 'Mess checkout failed', details: err?.message }, 500);
   }

@@ -11,6 +11,7 @@ import {
 } from '../middleware/auth.ts';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalPeriodRange } from '../utils/time.ts';
 import { normalizeNfcUid, stripNfcSeparators, calculateNewBalance, checkCreditLimit } from '../shared/domainRules.ts';
+import { EdgeFifoEngine } from '../services/fifoEngine.ts';
 
 export const khataRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -1458,6 +1459,19 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
       collectibleFinal = 0;
     }
 
+    // Engine 6: FIFO Amortization & Aging Breakdown
+    let customerAging: any = null;
+    let settledInvoices: any[] = [];
+    try {
+      const fifoResult = await EdgeFifoEngine.computeCustomerFifo(db, customerId);
+      if (fifoResult) {
+        customerAging = fifoResult.aging;
+        settledInvoices = (fifoResult.invoices || []).filter((inv: any) => inv.status === 'PAID' || inv.status === 'PARTIAL');
+      }
+    } catch (fifoErr: any) {
+      console.warn('Failed to compute FIFO breakdown after settlement on edge:', fifoErr?.message);
+    }
+
     return c.json({
       success: true,
       message: 'Settlement recorded successfully',
@@ -1471,7 +1485,9 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
       messShare: finalMess,
       cashAdvanceBalance: finalAdv,
       channel,
-      reference: note
+      reference: note,
+      aging: customerAging,
+      settledInvoices
     });
   } catch (err: any) {
     return c.json({ error: 'Failed to record settlement', details: err?.message }, 500);
@@ -1560,6 +1576,64 @@ khataRouter.post('/customers/:id/apply-advance-credit', requirePosOrManagerAuth,
     });
   } catch (err: any) {
     return c.json({ error: 'Failed to apply advance credit', details: err?.message }, 500);
+  }
+});
+
+/**
+ * Engine 6: FIFO Customer Invoice Schedule & Aging Breakdown
+ */
+khataRouter.get('/customers/:id/invoices', async (c) => {
+  const db = getDb(c.env);
+  const customerId = c.req.param('id');
+  const onlyOpen = c.req.query('onlyOpen') === 'true' || c.req.query('onlyOpen') === '1';
+  const subledgerType = c.req.query('subledgerType') || undefined;
+  const messId = c.req.query('messId') || undefined;
+
+  try {
+    const custRes = await db.execute({
+      sql: `SELECT id, name, phone, balance, credit_limit, cash_advance_balance FROM Customer WHERE id = ? LIMIT 1`,
+      args: [customerId]
+    });
+    if (!custRes.rows || custRes.rows.length === 0) {
+      return c.json({ error: 'Customer not found' }, 404);
+    }
+    const customer: any = custRes.rows[0];
+
+    const fifoResult = await EdgeFifoEngine.computeCustomerFifo(db, customerId, {
+      onlyOpen,
+      subledgerType,
+      messId
+    });
+
+    return c.json({
+      success: true,
+      customerId,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      totalBalance: Number(customer.balance || 0),
+      cashAdvanceBalance: Number(customer.cash_advance_balance || 0),
+      fifo: fifoResult
+    });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to compute invoice schedule', details: err?.message }, 500);
+  }
+});
+
+/**
+ * Engine 6: Whole-Store Debt Aging Radar Report
+ */
+khataRouter.get('/khata/aging-report', async (c) => {
+  const db = getDb(c.env);
+  const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+
+  try {
+    const report = await EdgeFifoEngine.computeStoreDebtAgingReport(db, tenantId);
+    return c.json({
+      success: true,
+      report
+    });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to generate store debt aging report', details: err?.message }, 500);
   }
 });
 
@@ -2094,6 +2168,22 @@ const handleCustomerStatement = async (c: any) => {
       ? Number(customer.balance)
       : Math.max(0, Number(runningBalance.toFixed(3)));
 
+    let fifoAging = { current: 0, warning: 0, delinquent: 0, total: 0 };
+    let openInvoicesCount = 0;
+    let oldestUnpaidDate: string | null = null;
+    let maxDebtAgeDays = 0;
+    let trueAgingRisk = 'CLEARED';
+    try {
+      const fifo = await EdgeFifoEngine.computeCustomerFifo(db, customer.id || customerId, { onlyOpen: true });
+      fifoAging = fifo.aging;
+      openInvoicesCount = fifo.openInvoicesCount;
+      oldestUnpaidDate = fifo.oldestUnpaidDate;
+      maxDebtAgeDays = fifo.maxDebtAgeDays;
+      trueAgingRisk = fifo.agingRisk;
+    } catch (err: any) {
+      console.warn('FIFO statement aging note on edge:', err?.message);
+    }
+
     const cycleBreakdown = {
       hasPriorCarryOver: Math.abs(priorCycleBalance) > 0.001,
       priorCycleBalance: Number(priorCycleBalance.toFixed(3)),
@@ -2101,7 +2191,12 @@ const handleCustomerStatement = async (c: any) => {
       currentMonthPayments: Number(Math.abs(currentMonthPayments).toFixed(3)),
       currentBalance,
       currentMonthLabel: nowBahrain.toLocaleString('en-US', { month: 'long', year: 'numeric' }),
-      priorMonthLabel: new Date(curYear, curMonth - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })
+      priorMonthLabel: new Date(curYear, curMonth - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+      aging: fifoAging,
+      openInvoicesCount,
+      maxDebtAgeDays,
+      oldestUnpaidDate,
+      agingRisk: trueAgingRisk
     };
 
     const wallets = {
@@ -2160,6 +2255,7 @@ const handleCustomerStatement = async (c: any) => {
       messes: detailedMesses,
       wallets,
       cycleBreakdown,
+      aging: fifoAging,
       isMultiMess: detailedMesses.length > 1
     });
   } catch (err: any) {

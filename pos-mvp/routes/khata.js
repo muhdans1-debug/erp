@@ -11,6 +11,7 @@ import { broadcastTransactionEvent } from '../services/pushNotificationService.j
 import { calculateProportionalMessAllocation } from '../services/khataAllocationService.js';
 import { KhataService, KhataRepository } from '../modules/khata/index.js';
 import { sendOnboardingMessage, sendPrePaydayStatementMessage, runPrePaydayBatch, getWhatsAppConfig } from '../services/whatsappService.js';
+import { FifoEngine } from '../services/fifoEngine.js';
 
 const KHATA_CONFIG_FILE = path.join(dataDir, 'khata_config.json');
 
@@ -1439,6 +1440,22 @@ export default async function khataRoutes(fastify, options) {
       const enrichedCust = await getCustomerWithBalanceById(id);
       const effectiveTotalBalance = enrichedCust?.currentBalance !== undefined ? enrichedCust.currentBalance : Math.max(0, Number(runningBalance.toFixed(3)));
 
+      let fifoAging = { current: 0, warning: 0, delinquent: 0, total: 0 };
+      let openInvoicesCount = 0;
+      let oldestUnpaidDate = null;
+      let maxDebtAgeDays = 0;
+      let trueAgingRisk = 'CLEARED';
+      try {
+        const fifo = await FifoEngine.computeCustomerFifo(id, { onlyOpen: true });
+        fifoAging = fifo.aging;
+        openInvoicesCount = fifo.openInvoicesCount;
+        oldestUnpaidDate = fifo.oldestUnpaidDate;
+        maxDebtAgeDays = fifo.maxDebtAgeDays;
+        trueAgingRisk = fifo.agingRisk;
+      } catch (err) {
+        console.warn('FIFO statement aging note:', err.message);
+      }
+
       const cycleBreakdown = {
         hasPriorCarryOver: Math.abs(priorCycleBalance) > 0.001,
         priorCycleBalance: Number(priorCycleBalance.toFixed(3)),
@@ -1446,7 +1463,11 @@ export default async function khataRoutes(fastify, options) {
         currentMonthPayments: Number(Math.abs(currentMonthPayments).toFixed(3)),
         currentBalance: effectiveTotalBalance,
         currentMonthLabel: nowBahrain.toLocaleString('en-US', { month: 'long', year: 'numeric' }),
-        priorMonthLabel: new Date(curYear, curMonth - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })
+        priorMonthLabel: new Date(curYear, curMonth - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+        aging: fifoAging,
+        openInvoicesCount,
+        maxDebtAgeDays,
+        oldestUnpaidDate
       };
 
       // Newest transactions at the top with pagination support
@@ -1488,6 +1509,11 @@ export default async function khataRoutes(fastify, options) {
         messes: detailedMesses,
         wallets,
         cycleBreakdown,
+        aging: fifoAging,
+        openInvoicesCount,
+        maxDebtAgeDays,
+        oldestUnpaidDate,
+        agingRisk: trueAgingRisk,
         isMultiMess: detailedMesses.length > 1
       };
     } catch (error) {
@@ -4099,6 +4125,19 @@ export default async function khataRoutes(fastify, options) {
         depositAmount: Number(customer.card_deposit_amount || 0)
       };
 
+      // Engine 6: FIFO Amortization & Aging Breakdown
+      let customerAging = null;
+      let settledInvoices = [];
+      try {
+        const fifoResult = await FifoEngine.computeCustomerFifo(id, {}, db);
+        if (fifoResult) {
+          customerAging = fifoResult.aging;
+          settledInvoices = (fifoResult.invoices || []).filter(inv => inv.status === 'PAID' || inv.status === 'PARTIAL');
+        }
+      } catch (fifoErr) {
+        request.log.warn(fifoErr, 'Failed to compute FIFO breakdown after settlement');
+      }
+
       return reply.send({
         success: true,
         message: 'Debt settled successfully',
@@ -4122,6 +4161,8 @@ export default async function khataRoutes(fastify, options) {
         timestamp: ledgerEntry?.timestamp,
         customer: updatedCustomer,
         ledgerEntry,
+        aging: customerAging,
+        settledInvoices
       });
     } catch (err) {
       request.log.error(err, 'Failed to settle customer debt');
@@ -4204,6 +4245,54 @@ export default async function khataRoutes(fastify, options) {
     }
     request.params = { id: targetId };
     return await handleCustomerSettle(request, reply);
+  });
+
+  // Engine 6: FIFO Customer Invoice Schedule & Aging Breakdown
+  fastify.get('/api/customers/:id/invoices', async (request, reply) => {
+    const { id } = request.params;
+    const { onlyOpen, subledgerType, messId } = request.query || {};
+    try {
+      const customer = await getCustomerWithBalanceById(id);
+      if (!customer) {
+        return reply.status(404).send({ success: false, error: 'Customer not found' });
+      }
+
+      const fifoResult = await FifoEngine.computeCustomerFifo(id, {
+        onlyOpen: onlyOpen === 'true' || onlyOpen === '1',
+        subledgerType,
+        messId
+      }, db);
+
+      return reply.send({
+        success: true,
+        customerId: id,
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        totalBalance: customer.currentBalance,
+        personalBalance: customer.personalBalance,
+        messShare: customer.messShare,
+        cashAdvanceBalance: customer.cashAdvanceBalance,
+        advanceCredit: customer.advanceCredit,
+        fifo: fifoResult
+      });
+    } catch (err) {
+      request.log.error(err, 'Failed to compute customer invoice schedule');
+      return reply.status(500).send({ success: false, error: 'Failed to compute invoice schedule', details: err?.message });
+    }
+  });
+
+  // Engine 6: Whole-Store Debt Aging Radar Report
+  fastify.get('/api/khata/aging-report', async (request, reply) => {
+    try {
+      const report = await FifoEngine.computeStoreDebtAgingReport(db);
+      return reply.send({
+        success: true,
+        report
+      });
+    } catch (err) {
+      request.log.error(err, 'Failed to generate store debt aging report');
+      return reply.status(500).send({ success: false, error: 'Failed to generate debt aging report', details: err?.message });
+    }
   });
 
   // --- Khata BenefitPay Settlement Claims (Option 3: Cashier Approval Workflow) ---

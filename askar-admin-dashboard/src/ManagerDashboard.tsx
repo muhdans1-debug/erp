@@ -44,6 +44,7 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
   const { remoteDrawerKick, remoteClearCart, remoteLockRegister } = useLaptopBridge();
   const apiBase = propApiBase || getApiBaseUrl();
   const [selectedKhataCustomer, setSelectedKhataCustomer] = useState<any | null>(null);
+  const [openBatchOnboardOnLoad, setOpenBatchOnboardOnLoad] = useState(false);
   const [activeTab, setActiveTab] = useState<'overview' | 'master' | 'store_analytics' | 'resilience' | 'pim' | 'produce' | 'price_change' | 'pnl' | 'khata' | 'nfc' | 'whatsapp_analytics' | 'orders' | 'stock' | 'barcodes' | 'spy' | 'vat' | 'whatsapp_po' | 'scale_labels' | 'shifts' | 'benefitpay' | 'health' | 'health_analytics'>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -916,8 +917,19 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
               {activeTab === 'produce' && <ProducePriceCommander apiBase={apiBase} initialMode="catalog" />}
               {activeTab === 'price_change' && <ProducePriceCommander apiBase={apiBase} initialMode="60s" />}
               {activeTab === 'pnl' && <FinancialDashboard apiBase={apiBase} />}
-              {activeTab === 'khata' && <KhataLedger apiBase={apiBase} initialCustomer={selectedKhataCustomer} />}
-              {activeTab === 'whatsapp_analytics' && <WhatsAppAnalytics apiBase={apiBase} />}
+              {activeTab === 'khata' && (
+                <KhataLedger
+                  apiBase={apiBase}
+                  initialCustomer={selectedKhataCustomer}
+                  onOpenWhatsAppAnalytics={() => {
+                    setOpenBatchOnboardOnLoad(true);
+                    setActiveTab('whatsapp_analytics');
+                  }}
+                />
+              )}
+              {activeTab === 'whatsapp_analytics' && (
+                <WhatsAppAnalytics apiBase={apiBase} autoOpenBatchModal={openBatchOnboardOnLoad} />
+              )}
               {activeTab === 'nfc' && (
                 <NfcManager
                   apiBase={apiBase}
@@ -1447,7 +1459,15 @@ function FinancialOverview({ apiBase }: { apiBase: string }) {
   );
 }
 
-function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { apiBase?: string; initialCustomer?: any | null }) {
+function KhataLedger({
+  apiBase = getApiBaseUrl(),
+  initialCustomer = null,
+  onOpenWhatsAppAnalytics
+}: {
+  apiBase?: string;
+  initialCustomer?: any | null;
+  onOpenWhatsAppAnalytics?: () => void;
+}) {
   const { sendStatementPrintRequest } = useLaptopBridge();
   const [khataViewMode, setKhataViewMode] = useState<'JOURNAL' | 'PARTIES'>('JOURNAL');
   const [customers, setCustomers] = useState<any[]>([]);
@@ -1709,16 +1729,26 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
   const [voidError, setVoidError] = useState<string | null>(null);
 
   const handleRequestVoid = (tx: any, customerName: string) => {
+    const isDeposit = Boolean(
+      tx.subledger_type === 'DEPOSIT' ||
+      tx.subledger_type === 'DEPOSIT_DEFERRED' ||
+      tx.type === 'CARD_DEPOSIT' ||
+      tx.type === 'CARD_DEPOSIT_REFUND' ||
+      String(tx.reference || '').toLowerCase().includes('deposit')
+    );
     setVoidConfirmation({
       txId: tx.id,
       saleId: tx.sale_id || tx.saleId || (tx.id && String(tx.id).startsWith('sale_') ? tx.id : undefined),
       invoiceNo: tx.invoiceNo || tx.invoice_no || (tx.reference && tx.reference.startsWith('INV-') ? tx.reference : undefined),
+      reference: tx.reference || tx.id,
       amount: Math.abs(Number(tx.amount ?? tx.total ?? 0)),
       customerName: customerName || statementCustomer?.name || 'Customer',
-      type: tx.type || 'CHARGE'
+      type: tx.type || 'CHARGE',
+      subledgerType: tx.subledger_type || tx.subledgerType,
+      isDeposit
     });
     setVoidPin('');
-    setVoidReason('Customer Mistake / Wrong Items');
+    setVoidReason(isDeposit ? 'Card Deposit Void / Reversal' : 'Customer Mistake / Wrong Items');
     setVoidCustomReason('');
     setVoidError(null);
   };
@@ -2501,6 +2531,17 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
               title="Register a new Khata customer with optional paper book balance"
             >
               <UserPlus size={16} /> Add Khata Customer
+            </button>
+            <button
+              onClick={() => {
+                if (onOpenWhatsAppAnalytics) {
+                  onOpenWhatsAppAnalytics();
+                }
+              }}
+              className="bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-700 hover:to-green-700 text-white px-4 py-2 rounded-xl font-bold flex items-center gap-2 cursor-pointer shadow-xs active:scale-95 transition-all text-sm border border-emerald-400/30"
+              title="Open WhatsApp Analytics & Batch Onboard Existing Customers"
+            >
+              <Sparkles size={16} /> 🚀 WhatsApp Onboard All
             </button>
             <button
               onClick={() => setShowBroadcastModal(true)}
@@ -4441,20 +4482,25 @@ function KhataLedger({ apiBase = getApiBaseUrl(), initialCustomer = null }: { ap
               </button>
             </div>
 
-            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 space-y-2">
-              <div className="text-xs font-bold text-rose-900">
-                ⚠️ Reversing Transaction for: <span className="font-black text-rose-950 underline">{voidConfirmation.customerName}</span>
+            <div className={`border rounded-2xl p-4 space-y-2 ${voidConfirmation.isDeposit ? 'bg-amber-50 border-amber-200' : 'bg-rose-50 border-rose-200'}`}>
+              <div className={`text-xs font-bold ${voidConfirmation.isDeposit ? 'text-amber-900' : 'text-rose-900'}`}>
+                {voidConfirmation.isDeposit ? '🛡️ Reversing Card Security Deposit for: ' : '⚠️ Reversing Transaction for: '}
+                <span className={`font-black underline ${voidConfirmation.isDeposit ? 'text-amber-950' : 'text-rose-950'}`}>{voidConfirmation.customerName}</span>
               </div>
-              <div className="flex justify-between items-center text-xs text-rose-800">
-                <span>Reference / Invoice:</span>
-                <span className="font-mono font-bold">{voidConfirmation.invoiceNo || voidConfirmation.txId}</span>
+              <div className={`flex justify-between items-center text-xs ${voidConfirmation.isDeposit ? 'text-amber-800' : 'text-rose-800'}`}>
+                <span>Reference / Detail:</span>
+                <span className="font-mono font-bold">{voidConfirmation.reference || voidConfirmation.invoiceNo || voidConfirmation.txId}</span>
               </div>
-              <div className="flex justify-between items-center text-sm font-black text-rose-900 pt-1 border-t border-rose-200">
-                <span>Amount to Reverse:</span>
+              <div className={`flex justify-between items-center text-sm font-black pt-1 border-t ${voidConfirmation.isDeposit ? 'text-amber-900 border-amber-200' : 'text-rose-900 border-rose-200'}`}>
+                <span>Amount:</span>
                 <span className="font-mono text-base">BD {voidConfirmation.amount.toFixed(3)}</span>
               </div>
-              <p className="text-[11px] text-rose-700 leading-tight pt-1">
-                Voiding will mark this bill as VOIDED, reverse the customer's Khata debt immediately, restock inventory items, and broadcast sync across all POS registers.
+              <p className={`text-[11px] leading-tight pt-1 ${voidConfirmation.isDeposit ? 'text-amber-800 font-medium' : 'text-rose-700'}`}>
+                {voidConfirmation.isDeposit
+                  ? "🛡️ Card Security Deposit: Voiding will restore the card's deposit status (Held / Unpaid). Because security deposits are custodial collateral, this will NOT credit or alter the customer's grocery shopping balance."
+                  : (Boolean(voidConfirmation.saleId || (voidConfirmation.invoiceNo && /^(INV-|POS-|REC-|SALE-)/i.test(String(voidConfirmation.invoiceNo).trim())))
+                    ? "Voiding will mark this bill as VOIDED, reverse the customer's Khata debt immediately, restock inventory items, and broadcast sync across all POS registers."
+                    : "Voiding will mark this payment/settlement as VOIDED, update the customer's Khata debt immediately, and broadcast sync across all POS registers.")}
               </p>
             </div>
 

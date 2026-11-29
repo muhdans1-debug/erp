@@ -9,8 +9,12 @@ import {
   getWhatsAppAnalytics,
   updateWhatsAppMessageStatus,
   retryFailedMessage,
-  getWhatsAppConfig
+  getWhatsAppConfig,
+  sendAgingReminderMessage,
+  batchSendAgingReminders,
+  buildTieredAgingReminderMessage
 } from '../services/whatsappService.js';
+import { FifoEngine } from '../services/fifoEngine.js';
 
 export default async function whatsappRoutes(fastify, options) {
   const WEBHOOK_VERIFY_TOKEN = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || 'askar_layali_webhook_secret_2026').trim();
@@ -107,11 +111,12 @@ export default async function whatsappRoutes(fastify, options) {
 
   // 5. Batch Onboarding for Existing Customers (Preview & Run)
   fastify.post('/api/whatsapp/batch-onboard-existing', { preHandler: managerAuth }, async (request, reply) => {
-    const { dryRun = false, limit = 200, delayMs = 200 } = request.body || {};
+    const { dryRun = false, limit = 200, delayMs = 200, force = false } = request.body || {};
     const result = await batchOnboardExistingCustomers({
       dryRun: Boolean(dryRun),
       limit: Number(limit) || 200,
-      delayMs: Number(delayMs) || 200
+      delayMs: Number(delayMs) || 200,
+      force: Boolean(force)
     });
     return result;
   });
@@ -149,5 +154,80 @@ export default async function whatsappRoutes(fastify, options) {
   fastify.post('/api/whatsapp/send-pre-payday-reminders', { preHandler: managerAuth }, async (request, reply) => {
     const result = await runPrePaydayBatch(db);
     return result;
+  });
+
+  // 10. Preview Aging Reminder Message (Inspect bilingual text & BenefitPay details)
+  fastify.get('/api/whatsapp/preview-aging-reminder/:customerId', async (request, reply) => {
+    try {
+      const { customerId } = request.params;
+      const customer = await getCustomerWithBalanceById(customerId);
+      if (!customer) {
+        return reply.code(404).send({ success: false, error: 'Customer not found' });
+      }
+
+      let fifoAging = null;
+      try {
+        fifoAging = await FifoEngine.computeCustomerFifo(customerId, { onlyOpen: true });
+      } catch (err) {
+        console.warn('⚠️ [Preview Aging Reminder] Fifo compute error:', err.message);
+      }
+
+      const preview = buildTieredAgingReminderMessage(customer, fifoAging);
+      return {
+        success: true,
+        customerId: customer.id,
+        customerName: customer.name,
+        phone: customer.phone,
+        balance: customer.balance,
+        tier: preview.tier,
+        maxDebtAgeDays: preview.maxDebtAgeDays,
+        statementUrl: preview.statementUrl,
+        message: preview.message
+      };
+    } catch (err) {
+      console.error('❌ [Preview Aging Reminder Error]:', err);
+      return reply.code(500).send({ success: false, error: err.message });
+    }
+  });
+
+  // 11. Manual Trigger: Send FIFO Tiered Aging Reminder to Single Customer
+  fastify.post('/api/whatsapp/send-aging-reminder/:customerId', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const { customerId } = request.params;
+      const customer = await getCustomerWithBalanceById(customerId);
+      if (!customer) {
+        return reply.code(404).send({ success: false, error: 'Customer not found' });
+      }
+
+      const result = await sendAgingReminderMessage(customer);
+      return result;
+    } catch (err) {
+      console.error('❌ [Send Aging Reminder Error]:', err);
+      return reply.code(500).send({ success: false, error: err.message });
+    }
+  });
+
+  // 12. Batch Trigger: Send FIFO Tiered Aging Reminders by Risk Tier
+  fastify.post('/api/whatsapp/batch-aging-reminders', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const {
+        targetTier = 'ALL',
+        dryRun = false,
+        limit = 50,
+        delayMs = 200
+      } = request.body || {};
+
+      const result = await batchSendAgingReminders({
+        targetTier,
+        dryRun: Boolean(dryRun),
+        limit: Number(limit) || 50,
+        delayMs: Number(delayMs) || 200
+      });
+
+      return result;
+    } catch (err) {
+      console.error('❌ [Batch Aging Reminders Error]:', err);
+      return reply.code(500).send({ success: false, error: err.message });
+    }
   });
 }

@@ -594,7 +594,8 @@ export async function runPrePaydayBatch(dbClient) {
 export async function batchOnboardExistingCustomers({
   dryRun = false,
   limit = 200,
-  delayMs = 200
+  delayMs = 200,
+  force = false
 } = {}) {
   try {
     const query = `
@@ -609,7 +610,9 @@ export async function batchOnboardExistingCustomers({
     const res = await db.execute(query);
     const allCustomers = res.rows || [];
 
-    const needingOnboard = allCustomers.filter(c => Number(c.onboardedCount || 0) === 0);
+    const needingOnboard = force
+      ? allCustomers
+      : allCustomers.filter(c => Number(c.onboardedCount || 0) === 0);
     const withPhone = needingOnboard.filter(c => c.phone && String(c.phone).trim().length >= 7);
     const missingPhone = needingOnboard.filter(c => !c.phone || String(c.phone).trim().length < 7);
 

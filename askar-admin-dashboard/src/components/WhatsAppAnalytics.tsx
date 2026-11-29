@@ -29,6 +29,7 @@ import {
 
 interface WhatsAppAnalyticsProps {
   apiBase: string;
+  autoOpenBatchModal?: boolean;
 }
 
 interface AnalyticsMetrics {
@@ -107,7 +108,7 @@ interface BatchPreview {
   missingPhoneCustomers: Array<{ id: string; name: string; balance: number }>;
 }
 
-export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
+export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnalyticsProps) {
   const getPin = () => localStorage.getItem('askar_manager_pin') || '1234';
 
   const [viewMode, setViewMode] = useState<'chat' | 'table'>('chat');
@@ -136,6 +137,7 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
   const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchPreview, setBatchPreview] = useState<BatchPreview | null>(null);
+  const [includeAlreadyOnboarded, setIncludeAlreadyOnboarded] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ running: boolean; done: boolean; sent: number; failed: number } | null>(null);
 
   // Quick Action states
@@ -282,7 +284,8 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
   };
 
   // 4. Batch Onboarding Preview
-  const handleOpenBatchModal = async () => {
+  const handleOpenBatchModal = async (forceParam?: boolean) => {
+    const forceReSend = forceParam !== undefined ? forceParam : includeAlreadyOnboarded;
     setBatchModalOpen(true);
     setBatchLoading(true);
     try {
@@ -290,7 +293,7 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
       const res = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
-        body: JSON.stringify({ dryRun: true, limit: 300 })
+        body: JSON.stringify({ dryRun: true, limit: 300, force: forceReSend })
       }).then(r => r.json());
 
       if (res?.success) {
@@ -302,6 +305,12 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
       setBatchLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (autoOpenBatchModal) {
+      handleOpenBatchModal();
+    }
+  }, [autoOpenBatchModal]);
 
   // 5. Execute Batch Onboarding
   const handleRunBatchOnboarding = async () => {
@@ -315,7 +324,7 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
       const res = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
-        body: JSON.stringify({ dryRun: false, delayMs: 200 })
+        body: JSON.stringify({ dryRun: false, delayMs: 250, force: includeAlreadyOnboarded })
       }).then(r => r.json());
 
       if (res?.success) {
@@ -1132,6 +1141,27 @@ export function WhatsAppAnalytics({ apiBase }: WhatsAppAnalyticsProps) {
                     <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Missing Phone</span>
                     <div className="text-2xl font-black text-rose-400 mt-1">{batchPreview.missingPhoneCount}</div>
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between p-3 rounded-2xl bg-slate-950 border border-slate-800">
+                  <label className="flex items-center gap-2.5 cursor-pointer text-xs text-slate-300 select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeAlreadyOnboarded}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIncludeAlreadyOnboarded(checked);
+                        handleOpenBatchModal(checked);
+                      }}
+                      className="w-4 h-4 rounded border-slate-700 text-emerald-500 focus:ring-emerald-500 bg-slate-900 cursor-pointer"
+                    />
+                    <span>Include already onboarded accounts (Re-send to all registered numbers)</span>
+                  </label>
+                  {includeAlreadyOnboarded && (
+                    <span className="text-[10px] font-bold text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20 whitespace-nowrap">
+                      Force Re-send
+                    </span>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/20 text-xs text-emerald-200">

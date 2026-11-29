@@ -767,6 +767,8 @@ function SettleBalanceView({
   const [activeMessGroup, setActiveMessGroup] = useState<MessGroupData | null>(null);
   const [selectedMessMemberFilter, setSelectedMessMemberFilter] = useState<string | null>(null);
   const [messOnlyFilter, setMessOnlyFilter] = useState<boolean>(false);
+  const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
+  const [isBatchOnboarding, setIsBatchOnboarding] = useState(false);
 
   const setQuickRange = (preset: 'TODAY' | 'THIS_MONTH' | 'LAST_MONTH' | 'ALL') => {
     const now = new Date();
@@ -1216,17 +1218,17 @@ function SettleBalanceView({
     for (const url of candidates) {
       try {
         let res = await fetch(`${url}/api/customers/${customerId}/statement`, {
-          headers: { 
+          headers: {
             'x-pos-client': 'store-pos',
-            'x-manager-pin': getManagerPin() 
+            'x-manager-pin': getManagerPin()
           },
           signal: AbortSignal.timeout(4000)
         });
         if (!res.ok) {
           res = await fetch(`${url}/api/khata/${customerId}`, {
-            headers: { 
+            headers: {
               'x-pos-client': 'store-pos',
-              'x-manager-pin': getManagerPin() 
+              'x-manager-pin': getManagerPin()
             },
             signal: AbortSignal.timeout(4000)
           });
@@ -1307,6 +1309,89 @@ function SettleBalanceView({
     msg += `\nPlease arrange payment at the counter or via BenefitPay. Thank you!`;
     const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
     window.open(url, '_blank');
+  };
+
+  const handleSendCustomerWhatsAppOnboarding = async (targetCustomer: Customer) => {
+    if (!targetCustomer) return;
+    if (!targetCustomer.phone || String(targetCustomer.phone).trim().length < 7) {
+      if (showToast) showToast(`⚠️ ${targetCustomer.name} has no valid phone number.`, 'error');
+      else alert(`${targetCustomer.name} has no valid phone number.`);
+      return;
+    }
+
+    setIsSendingWhatsApp(true);
+    try {
+      const pin = getManagerPin();
+      const res = await fetch(`${apiBase}/api/whatsapp/send-onboarding/${encodeURIComponent(targetCustomer.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin }
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (showToast) showToast(`✅ Digital card sent via WhatsApp to ${targetCustomer.name}!`, 'success');
+        else alert(`Digital card sent via WhatsApp to ${targetCustomer.name}!`);
+      } else {
+        if (showToast) showToast(`❌ WhatsApp failed: ${data.error || 'Check Meta connection'}`, 'error');
+        else alert(`WhatsApp failed: ${data.error || 'Check Meta connection'}`);
+      }
+    } catch (err: any) {
+      if (showToast) showToast(`❌ Error: ${err.message}`, 'error');
+      else alert(`Error: ${err.message}`);
+    } finally {
+      setIsSendingWhatsApp(false);
+    }
+  };
+
+  const handleBatchOnboardAll = async () => {
+    try {
+      const pin = getManagerPin();
+      const previewRes = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({ dryRun: true })
+      });
+      const preview = await previewRes.json();
+      if (!preview.success) {
+        alert(`Failed to check eligible customers: ${preview.error}`);
+        return;
+      }
+
+      if (preview.eligibleToSend === 0) {
+        alert('All customers with valid phone numbers have already received their digital card!');
+        return;
+      }
+
+      const confirmed = window.confirm(
+        `📲 WhatsApp Batch Onboard:\n\n` +
+        `• Total Customers: ${preview.totalCustomers}\n` +
+        `• Already Onboarded: ${preview.alreadyOnboardedCount}\n` +
+        `• Missing Phone: ${preview.missingPhoneCount}\n\n` +
+        `Ready to send the official digital card to all ${preview.eligibleToSend} customers now?`
+      );
+      if (!confirmed) return;
+
+      setIsBatchOnboarding(true);
+      if (showToast) showToast(`🚀 Sending digital card to ${preview.eligibleToSend} customers...`, 'info');
+
+      const sendRes = await fetch(`${apiBase}/api/whatsapp/batch-onboard-existing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({ dryRun: false, delayMs: 250 })
+      });
+      const result = await sendRes.json();
+
+      if (result.success) {
+        if (showToast) showToast(`🎉 WhatsApp Batch Complete! Sent: ${result.sentCount}, Failed: ${result.failCount}`, 'success');
+        else alert(`WhatsApp Batch Complete! Sent: ${result.sentCount}, Failed: ${result.failCount}`);
+      } else {
+        if (showToast) showToast(`❌ Batch failed: ${result.error}`, 'error');
+        else alert(`Batch failed: ${result.error}`);
+      }
+    } catch (err: any) {
+      alert(`Error during batch onboarding: ${err.message}`);
+    } finally {
+      setIsBatchOnboarding(false);
+    }
   };
 
   const [isRebalancingMess, setIsRebalancingMess] = useState(false);
@@ -2109,6 +2194,16 @@ function SettleBalanceView({
                   <BookOpen size={14} />
                   <span>📖 + Book Balance</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendCustomerWhatsAppOnboarding(selectedCustomer)}
+                  disabled={isSendingWhatsApp}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  title="Send official digital Khata card via WhatsApp"
+                >
+                  <MessageCircle size={14} />
+                  <span>{isSendingWhatsApp ? '⏳ Sending...' : '📲 WhatsApp Card'}</span>
+                </button>
               </div>
             </div>
 
@@ -2149,8 +2244,8 @@ function SettleBalanceView({
                       setPayAmount(targetAmt.toFixed(3));
                     }}
                     className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${isSelected
-                        ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-200 shadow-xs'
-                        : 'bg-white border-slate-200 hover:border-slate-300'
+                      ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-200 shadow-xs'
+                      : 'bg-white border-slate-200 hover:border-slate-300'
                       }`}
                   >
                     <div className="text-xs text-slate-500 font-bold uppercase tracking-wider flex items-center justify-between">
@@ -2214,8 +2309,8 @@ function SettleBalanceView({
                     <div
                       key={m.id}
                       className={`p-3 rounded-xl border-2 transition-all flex flex-col justify-between ${isFullMessSelected || isRoomShareSelected
-                          ? 'bg-purple-50 border-purple-600 ring-2 ring-purple-200 shadow-xs'
-                          : 'bg-purple-50/40 border-purple-200 hover:border-purple-300'
+                        ? 'bg-purple-50 border-purple-600 ring-2 ring-purple-200 shadow-xs'
+                        : 'bg-purple-50/40 border-purple-200 hover:border-purple-300'
                         }`}
                     >
                       <div>
@@ -2243,8 +2338,8 @@ function SettleBalanceView({
                             setPayAmount(mShare.toFixed(3));
                           }}
                           className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer ${isRoomShareSelected
-                              ? 'bg-indigo-600 text-white shadow-xs'
-                              : 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
                             }`}
                           title={`Pay only this customer's share (${mShare.toFixed(3)} BHD) in ${mName}`}
                         >
@@ -2259,8 +2354,8 @@ function SettleBalanceView({
                             setPayAmount(gTotal.toFixed(3));
                           }}
                           className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer ${isFullMessSelected
-                              ? 'bg-purple-700 text-white shadow-xs'
-                              : 'bg-purple-200 text-purple-900 hover:bg-purple-300'
+                            ? 'bg-purple-700 text-white shadow-xs'
+                            : 'bg-purple-200 text-purple-900 hover:bg-purple-300'
                             }`}
                           title={`Pay entire room communal debt (${gTotal.toFixed(3)} BHD) in ${mName}`}
                         >
@@ -2655,11 +2750,10 @@ function SettleBalanceView({
                           <button
                             type="button"
                             onClick={() => setForgiveGoodwill(!forgiveGoodwill)}
-                            className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
-                              forgiveGoodwill
+                            className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${forgiveGoodwill
                                 ? 'bg-emerald-600 text-white shadow-xs'
                                 : 'bg-white border border-amber-400 text-amber-900 hover:bg-amber-100'
-                            }`}
+                              }`}
                           >
                             {forgiveGoodwill ? '✓ Goodwill Waived (0.000 BD)' : '✨ Forgive & Clear'}
                           </button>
@@ -3322,6 +3416,16 @@ function SettleBalanceView({
               <option value="lowest">Lowest Balance</option>
               <option value="alpha">Alphabetical (A-Z)</option>
             </select>
+            <button
+              type="button"
+              onClick={handleBatchOnboardAll}
+              disabled={isBatchOnboarding}
+              className="px-2.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs disabled:opacity-50"
+              title="Broadcast digital Khata card via WhatsApp to all eligible customers"
+            >
+              <MessageCircle size={13} />
+              <span>{isBatchOnboarding ? '⏳ Sending...' : '📲 Onboard All'}</span>
+            </button>
           </div>
         </div>
 
@@ -3593,6 +3697,21 @@ function SettleBalanceView({
                     >
                       <BookOpen size={14} />
                       <span>📖 + Book Bal</span>
+                    </button>
+
+                    {/* Send WhatsApp Digital Card */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSendCustomerWhatsAppOnboarding(customer);
+                      }}
+                      disabled={isSendingWhatsApp}
+                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-800 font-bold text-xs rounded-lg transition-all border border-emerald-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      title="Send digital Khata card via WhatsApp"
+                    >
+                      <MessageCircle size={14} />
+                      <span>📲 WhatsApp Card</span>
                     </button>
 
                     {/* Direct to Mess Group Statement */}
@@ -4162,8 +4281,8 @@ function NewCustomerView({
                 }));
               }}
               className={`p-3 rounded-xl border-2 font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'PHYSICAL_NFC'
-                  ? 'bg-blue-50 border-blue-500 text-blue-900 shadow-xs'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                ? 'bg-blue-50 border-blue-500 text-blue-900 shadow-xs'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
             >
               <span>💳 Physical NFC Card</span>
@@ -4180,8 +4299,8 @@ function NewCustomerView({
                 setCardStatus({ status: 'idle' });
               }}
               className={`p-3 rounded-xl border-2 font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'DIGITAL_PASS'
-                  ? 'bg-emerald-50 border-emerald-500 text-emerald-900 shadow-xs'
-                  : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                ? 'bg-emerald-50 border-emerald-500 text-emerald-900 shadow-xs'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
             >
               <span>📱 Free Digital Pass (0 BD)</span>
@@ -4204,8 +4323,8 @@ function NewCustomerView({
                   value={formData.depositAmount}
                   onChange={handleChange}
                   className={`w-full text-lg p-3 pl-12 border-2 rounded-lg outline-none font-bold font-mono transition-colors ${formData.cardType === 'DIGITAL_PASS'
-                      ? 'bg-slate-100 border-slate-200 text-slate-400'
-                      : 'bg-white border-slate-300 focus:border-blue-500 text-emerald-700'
+                    ? 'bg-slate-100 border-slate-200 text-slate-400'
+                    : 'bg-white border-slate-300 focus:border-blue-500 text-emerald-700'
                     }`}
                   placeholder="3.000"
                 />
@@ -5038,8 +5157,8 @@ function KhataEditModal({
                     disabled={isProcessingDeposit || depositStatus === 'HELD'}
                     onClick={() => handleChargeDepositAction('CHARGE_CREDIT')}
                     className={`p-2.5 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition active:scale-95 ${depositStatus === 'IN_CREDIT'
-                        ? 'bg-amber-100 border-amber-400 text-amber-950 font-black'
-                        : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                      ? 'bg-amber-100 border-amber-400 text-amber-950 font-black'
+                      : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
                       }`}
                     title="Charge deposit to customer credit tab. Collected when customer pays credit debt."
                   >
@@ -5071,8 +5190,8 @@ function KhataEditModal({
                     disabled={isProcessingDeposit || Number(customer.currentBalance ?? customer.balance ?? 0) > 0}
                     onClick={() => handleChargeDepositAction('REFUND')}
                     className={`w-full p-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${Number(customer.currentBalance ?? customer.balance ?? 0) > 0
-                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                        : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300 cursor-pointer active:scale-95'
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300 cursor-pointer active:scale-95'
                       }`}
                     title={Number(customer.currentBalance ?? customer.balance ?? 0) > 0 ? 'Debt must be 0 to refund deposit' : 'Refund deposit upon card return'}
                   >

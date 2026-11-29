@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "test:audit": "node tests/audit/run_all_audits.mjs",
     "db:hydrate": "node scripts/hydrate_from_turso.mjs",
-    "benchmark:pos": "node scripts/benchmark.js"
+    "benchmark:pos": "node scripts/benchmark.js",
+    "whatsapp:onboard-all": "node scripts/send_onboarding_to_all.mjs"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^8.0.1",

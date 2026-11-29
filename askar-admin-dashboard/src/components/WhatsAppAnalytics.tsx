@@ -308,7 +308,8 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
 
   useEffect(() => {
     if (autoOpenBatchModal) {
-      handleOpenBatchModal();
+      setIncludeAlreadyOnboarded(true);  // pre-check the box so all customers show
+      handleOpenBatchModal(true);         // force=true: bypass already-onboarded filter
     }
   }, [autoOpenBatchModal]);
 

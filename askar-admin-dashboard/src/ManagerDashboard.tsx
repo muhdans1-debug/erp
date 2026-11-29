@@ -924,6 +924,8 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
                   onOpenWhatsAppAnalytics={() => {
                     setOpenBatchOnboardOnLoad(true);
                     setActiveTab('whatsapp_analytics');
+                    // Reset flag after a tick so the effect only fires once
+                    setTimeout(() => setOpenBatchOnboardOnLoad(false), 500);
                   }}
                 />
               )}

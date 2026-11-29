@@ -239,6 +239,7 @@ export const SaleRepository = {
           tenantId: saleData.tenantId || CURRENT_TENANT,
           storeId,
           timestamp: createdAt,
+          managerOverride: Boolean(saleData.managerOverride || saleData.isManagerOverride || saleData.managerAuth),
           tx
         });
       }

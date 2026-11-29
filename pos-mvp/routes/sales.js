@@ -620,12 +620,12 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       group = (gRes.rows && gRes.rows.length > 0) ? gRes.rows[0] : null;
       if (group) {
         const mRes = await db.execute({
-          sql: `SELECT DISTINCT c.id, c.name, c.phone, c.batchNo
+          sql: `SELECT DISTINCT c.id, c.name, c.phone, c.batchNo, COALESCE(c.is_active, 1) as is_active, COALESCE(c.balance, 0) as balance, COALESCE(c.credit_limit, 30.0) as credit_limit
                 FROM Customer c
                 JOIN MessMember mm ON c.id = mm.customer_id
                 WHERE mm.mess_id = ? AND mm.is_active = 1
                 UNION
-                SELECT c.id, c.name, c.phone, c.batchNo
+                SELECT c.id, c.name, c.phone, c.batchNo, COALESCE(c.is_active, 1) as is_active, COALESCE(c.balance, 0) as balance, COALESCE(c.credit_limit, 30.0) as credit_limit
                 FROM Customer c
                 WHERE c.mess_id = ? AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ?)`,
           args: [messId, messId, messId]
@@ -638,9 +638,67 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       return reply.status(400).send({ success: false, error: 'Mess group not found or has no active members' });
     }
 
+    // 1.5. Strict Invariant A: Frozen Account Defense Check (Lost/Stolen Card Protection)
+    const frozenMembers = memberRows.filter(m => m.is_active === 0 || m.is_active === false || String(m.is_active) === '0');
+    if (frozenMembers.length > 0) {
+      if (request.body?.excludeFrozen === true) {
+        memberRows = memberRows.filter(m => m.is_active !== 0 && m.is_active !== false && String(m.is_active) !== '0');
+        if (memberRows.length === 0) {
+          return reply.status(400).send({
+            success: false,
+            code: 'ALL_MEMBERS_FROZEN',
+            error: 'Cannot complete communal checkout: All members in this mess group have frozen their accounts.'
+          });
+        }
+      } else {
+        return reply.status(400).send({
+          success: false,
+          code: 'FROZEN_ACCOUNT_DETECTED',
+          error: `Communal checkout blocked: Member "${frozenMembers.map(f => f.name).join(', ')}" has frozen their Khata account (Lost/Stolen Card Protection). Pass excludeFrozen=true to split among remaining active members or unfreeze the account first.`,
+          frozenMembers: frozenMembers.map(f => ({ id: f.id, name: f.name }))
+        });
+      }
+    }
+
     // 2. Mathematical equal split (formatted to 3 decimal places for Bahraini Dinars)
     const splitAmount = parseFloat((finalTotal / memberRows.length).toFixed(3));
     const remainder = parseFloat((finalTotal - (splitAmount * memberRows.length)).toFixed(3));
+
+    // 2.5. Strict Invariant B: Pre-Split Collective Solvency Check
+    const exceededMembers = [];
+    for (let i = 0; i < memberRows.length; i++) {
+      const member = memberRows[i];
+      const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+      const curDebt = Math.max(0, Number(member.balance || 0));
+      const limit = Number(member.credit_limit > 0 ? member.credit_limit : 30.0);
+      const projectedDebt = parseFloat((curDebt + memberCharge).toFixed(3));
+
+      if (limit > 0 && projectedDebt > limit) {
+        exceededMembers.push({
+          id: member.id,
+          name: member.name,
+          currentDebt: curDebt,
+          splitShare: memberCharge,
+          projectedDebt,
+          creditLimit: limit,
+          excessAmount: parseFloat((projectedDebt - limit).toFixed(3))
+        });
+      }
+    }
+
+    if (exceededMembers.length > 0) {
+      const mgrAuth = await isManagerAuthorized(request);
+      if (!mgrAuth.authorized) {
+        return reply.status(400).send({
+          success: false,
+          code: 'CREDIT_LIMIT_EXCEEDED',
+          error: `Communal checkout rejected: ${exceededMembers.map(m => `Member "${m.name}" (Current Debt: BD ${m.currentDebt.toFixed(3)} + Share: BD ${m.splitShare.toFixed(3)} = BD ${m.projectedDebt.toFixed(3)} > Limit: BD ${m.creditLimit.toFixed(3)})`).join(', ')}. Manager PIN override required.`,
+          exceededMembers,
+          requiresManagerPin: true
+        });
+      }
+      fastify.log.warn(`[MessCheckout] Credit limit override approved by ${mgrAuth.employee?.name || 'Manager'} for mess "${group.group_name}" (Sale Total: BD ${finalTotal.toFixed(3)})`);
+    }
 
     // 3. Create Master Sale Record
     const saleId = crypto.randomUUID();
@@ -1026,6 +1084,52 @@ const handleCheckout = async (request, reply) => {
       assignedInvoiceNo = undefined;
     }
 
+    // Strict Invariant Check for Individual Credit Sales (CREDIT / NFC_CREDIT)
+    const isCreditSale = ['CREDIT', 'NFC_CREDIT'].includes(paymentType);
+    if (isCreditSale && customerId) {
+      const custRes = await db.execute({
+        sql: `SELECT id, name, balance, credit_limit, is_active FROM Customer WHERE id = ? LIMIT 1`,
+        args: [customerId]
+      });
+      const targetCustomer = custRes.rows?.[0];
+      if (targetCustomer) {
+        // Freeze check
+        if (targetCustomer.is_active === 0 || targetCustomer.is_active === false || String(targetCustomer.is_active) === '0') {
+          return reply.status(400).send({
+            success: false,
+            code: 'ACCOUNT_FROZEN',
+            error: `Cannot complete credit sale: Customer "${targetCustomer.name}" account is frozen (Lost/Stolen Card Protection).`
+          });
+        }
+
+        // Hard credit limit check
+        const curDebt = Math.max(0, Number(targetCustomer.balance || 0));
+        const limit = Number(targetCustomer.credit_limit > 0 ? targetCustomer.credit_limit : 30.0);
+        const projectedDebt = parseFloat((curDebt + finalTotal).toFixed(3));
+
+        if (limit > 0 && projectedDebt > limit) {
+          if (!isManagerAuthorizedFlag) {
+            return reply.status(400).send({
+              success: false,
+              code: 'CREDIT_LIMIT_EXCEEDED',
+              error: `Credit limit exceeded for "${targetCustomer.name}": Current Debt BD ${curDebt.toFixed(3)} + Bill BD ${finalTotal.toFixed(3)} = BD ${projectedDebt.toFixed(3)} exceeds limit of BD ${limit.toFixed(3)}. Manager PIN override required.`,
+              customer: {
+                id: targetCustomer.id,
+                name: targetCustomer.name,
+                currentDebt: curDebt,
+                billAmount: finalTotal,
+                projectedDebt,
+                creditLimit: limit,
+                excessAmount: parseFloat((projectedDebt - limit).toFixed(3))
+              },
+              requiresManagerPin: true
+            });
+          }
+          fastify.log.warn(`[handleCheckout] Manager override granted for credit limit: "${targetCustomer.name}" (Debt: ${curDebt} + ${finalTotal} > Limit: ${limit})`);
+        }
+      }
+    }
+
     const saleData = {
       id: saleId,
       invoiceNo: assignedInvoiceNo,
@@ -1041,6 +1145,7 @@ const handleCheckout = async (request, reply) => {
       shiftId: effectiveShiftId || shiftId || null,
       terminalId: request.body?.terminalId || request.body?.terminal_id || 'T1',
       storeId: request.body?.storeId || request.body?.store_id || 'store_askar_01',
+      managerOverride: isManagerAuthorizedFlag,
       createdAt: getRegionalIsoString(),
     };
 

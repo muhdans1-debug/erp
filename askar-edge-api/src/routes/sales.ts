@@ -409,26 +409,80 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
     const group = gRes.rows[0];
 
     const mRes = await db.execute({
-      sql: `SELECT DISTINCT c.id, c.name, c.phone, c.cpr, c.balance
+      sql: `SELECT DISTINCT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
             FROM Customer c
             JOIN MessMember mm ON c.id = mm.customer_id
             WHERE mm.mess_id = ? AND mm.is_active = 1
             UNION
-            SELECT c.id, c.name, c.phone, c.cpr, c.balance
+            SELECT c.id, c.name, c.phone, c.cpr, c.balance, COALESCE(c.is_active, 1) as is_active, COALESCE(c.credit_limit, 30.0) as credit_limit
             FROM Customer c
             WHERE c.mess_id = ? AND (c.is_active = 1 OR c.is_active IS NULL)
               AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ?)`,
       args: [messId, messId, messId]
     });
-    const memberRows = mRes.rows || [];
+    let memberRows = mRes.rows || [];
 
     if (memberRows.length === 0) {
       return c.json({ success: false, error: `Mess Group "${group.group_name}" has no registered members to split bill` }, 400);
     }
 
+    // 1.5. Strict Invariant A: Frozen Account Defense Check (Lost/Stolen Card Protection)
+    const frozenMembers = memberRows.filter((m: any) => m.is_active === 0 || m.is_active === false || String(m.is_active) === '0');
+    if (frozenMembers.length > 0) {
+      if (body?.excludeFrozen === true) {
+        memberRows = memberRows.filter((m: any) => m.is_active !== 0 && m.is_active !== false && String(m.is_active) !== '0');
+        if (memberRows.length === 0) {
+          return c.json({
+            success: false,
+            code: 'ALL_MEMBERS_FROZEN',
+            error: 'Cannot complete communal checkout: All members in this mess group have frozen their accounts.'
+          }, 400);
+        }
+      } else {
+        return c.json({
+          success: false,
+          code: 'FROZEN_ACCOUNT_DETECTED',
+          error: `Communal checkout blocked: Member "${frozenMembers.map((f: any) => f.name).join(', ')}" has frozen their Khata account (Lost/Stolen Card Protection). Pass excludeFrozen=true to split among remaining active members or unfreeze the account first.`,
+          frozenMembers: frozenMembers.map((f: any) => ({ id: f.id, name: f.name }))
+        }, 400);
+      }
+    }
+
     // 2. Mathematical equal split (Bahraini Dinars 3 decimal places)
     const splitAmount = parseFloat((finalTotal / memberRows.length).toFixed(3));
     const remainder = parseFloat((finalTotal - (splitAmount * memberRows.length)).toFixed(3));
+
+    // 2.5. Strict Invariant B: Pre-Split Collective Solvency Check
+    const exceededMembers: any[] = [];
+    for (let i = 0; i < memberRows.length; i++) {
+      const member = memberRows[i];
+      const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+      const curDebt = Math.max(0, Number(member.balance || 0));
+      const limit = Number(member.credit_limit > 0 ? member.credit_limit : 30.0);
+      const projectedDebt = parseFloat((curDebt + memberCharge).toFixed(3));
+
+      if (limit > 0 && projectedDebt > limit) {
+        exceededMembers.push({
+          id: member.id,
+          name: member.name,
+          currentDebt: curDebt,
+          splitShare: memberCharge,
+          projectedDebt,
+          creditLimit: limit,
+          excessAmount: parseFloat((projectedDebt - limit).toFixed(3))
+        });
+      }
+    }
+
+    if (exceededMembers.length > 0 && !body?.managerOverride) {
+      return c.json({
+        success: false,
+        code: 'CREDIT_LIMIT_EXCEEDED',
+        error: `Communal checkout rejected: ${exceededMembers.map((m: any) => `Member "${m.name}" (Current Debt: BD ${m.currentDebt.toFixed(3)} + Share: BD ${m.splitShare.toFixed(3)} = BD ${m.projectedDebt.toFixed(3)} > Limit: BD ${m.creditLimit.toFixed(3)})`).join(', ')}. Manager PIN override required.`,
+        exceededMembers,
+        requiresManagerPin: true
+      }, 400);
+    }
 
     // 3. Sequential invoice numbering
     const verifiedInvoiceNo = invoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;

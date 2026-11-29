@@ -8,6 +8,7 @@
 import fs from 'fs';
 import path from 'path';
 import { db } from '../db.js';
+import { FifoEngine } from './fifoEngine.js';
 
 const GRAPH_API_VERSION = 'v21.0';
 const DEFAULT_PWA_URL = 'https://askar-khata-pwa.vercel.app';
@@ -176,6 +177,99 @@ export async function sendWhatsAppMessage(toPhone, messageBody) {
 }
 
 /**
+ * Sends an approved template message via Meta WhatsApp Cloud API (Bypasses 24h window)
+ */
+export async function sendWhatsAppTemplateMessage(
+  toPhone,
+  templateName,
+  parameters = [],
+  languageCode = 'en'
+) {
+  const config = getWhatsAppConfig();
+  const normalizedTo = normalizeBahrainPhone(toPhone);
+
+  if (!normalizedTo) {
+    return { success: false, error: 'Invalid or missing recipient phone number', to: '' };
+  }
+
+  if (!config.isConfigured) {
+    console.log(`📱 [WhatsApp SIMULATOR TEMPLATE] To: +${normalizedTo} | Template: ${templateName}`);
+    return {
+      success: true,
+      simulated: true,
+      messageId: `wamid.sim_tmpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      to: normalizedTo
+    };
+  }
+
+  const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: {
+        code: languageCode
+      },
+      components: [
+        {
+          type: 'body',
+          parameters: parameters.map(p => ({
+            type: 'text',
+            text: String(p || '')
+          }))
+        }
+      ]
+    }
+  };
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      const metaError = data?.error || null;
+      const errorMsg = metaError?.message || `HTTP ${res.status} ${res.statusText}`;
+      console.warn(`⚠️ [WhatsApp Template Error] Could not dispatch template "${templateName}" to +${normalizedTo}: ${errorMsg}`, metaError || '');
+      return {
+        success: false,
+        simulated: false,
+        error: errorMsg,
+        metaError,
+        to: normalizedTo
+      };
+    }
+
+    const msgId = data?.messages?.[0]?.id || `wamid.${Date.now()}`;
+    console.log(`✅ [WhatsApp LIVE TEMPLATE SENT] "${templateName}" dispatched to +${normalizedTo} (ID: ${msgId})`);
+    return {
+      success: true,
+      simulated: false,
+      messageId: msgId,
+      to: normalizedTo
+    };
+  } catch (err) {
+    const errorMsg = err.message || 'Network error';
+    return {
+      success: false,
+      simulated: false,
+      error: errorMsg,
+      to: normalizedTo
+    };
+  }
+}
+
+/**
  * Logs every WhatsApp dispatch into WhatsAppMessageLog database table
  */
 export async function logWhatsAppMessage({
@@ -311,7 +405,15 @@ ${pwaTabLink}
 Thank you!
 *Layali Askar Coldstore, Bahrain*`;
 
-  const sendRes = await sendWhatsAppMessage(phone, messageText);
+  // 1. Attempt sending approved official Utility template "layali_onboarding" (reaches users outside 24h window)
+  let sendRes = await sendWhatsAppTemplateMessage(phone, 'layali_onboarding', [custName, pwaTabLink], 'en');
+
+  // 2. Fallback to free-form text message if template fails or customer is in active 24h session
+  if (!sendRes.success) {
+    console.log(`ℹ️ [WhatsApp Fallback] Template not sent (${sendRes.error}), attempting plain text dispatch to +${phone}...`);
+    sendRes = await sendWhatsAppMessage(phone, messageText);
+  }
+
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
 
   await logWhatsAppMessage({
@@ -702,4 +804,336 @@ export async function retryFailedMessage(logId) {
     return { success: false, error: err.message };
   }
 }
+
+/**
+ * BenefitPay Fawri+ Merchant Payment Configuration
+ */
+export const BENEFIT_PAY_INFO = {
+  mobile: '+973 33843855',
+  accountName: 'layali sbi',
+  iban: 'BH77SBIN02740045310001',
+  storeNameAr: 'أسواق ليالي عسكر',
+  storeNameEn: 'Layali Askar Supermarket'
+};
+
+/**
+ * 3. TIERED AGING REMINDER MESSAGE BUILDER
+ * Constructs tailored bilingual reminders based on the customer's FIFO debt age:
+ * - 🟢 CURRENT (0–30d): Courteous monthly summary + digital card link
+ * - 🟡 WARNING (31–60d): Polite notice of approaching due date + BenefitPay Fawri+ details
+ * - 🔴 DELINQUENT (61d+): Urgent settlement notice with card freeze alert + direct payment reference
+ */
+export function buildTieredAgingReminderMessage(customer, fifoAging, options = {}) {
+  const custName = (customer.name || 'Valued Customer').trim();
+  const customerId = customer.id;
+  const config = getWhatsAppConfig();
+  const pwaBaseUrl = options.pwaBaseUrl || config.pwaBaseUrl || DEFAULT_PWA_URL;
+  const statementUrl = `${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+  const pwaTabLink = `${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  
+  const balNum = Number(customer.balance ?? customer.currentBalance ?? 0);
+  const formattedBal = balNum.toFixed(3);
+  
+  const agingRisk = fifoAging?.agingRisk || (balNum <= 0 ? 'CLEARED' : 'HEALTHY');
+  const maxDebtAgeDays = fifoAging?.maxDebtAgeDays || 0;
+  const oldestDate = fifoAging?.oldestUnpaidDate 
+    ? new Date(fifoAging.oldestUnpaidDate).toLocaleDateString('en-GB')
+    : 'N/A';
+  const customerRef = (customer.id || '').replace(/^demo-cust-|^cust_/i, '').slice(0, 8).toUpperCase() || 'KHATA';
+
+  const isDelinquent = agingRisk === 'DELINQUENT' || agingRisk === 'CRITICAL' || maxDebtAgeDays > 60;
+  const isWarning = !isDelinquent && (agingRisk === 'WARNING' || maxDebtAgeDays > 30);
+
+  if (isDelinquent) {
+    // 🔴 TIER 3: DELINQUENT DEBT (61+ DAYS) - URGENT NOTICE & FREEZE WARNING
+    const message = 
+`🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
+*إشعار رسمي: مستحقات متأخرة السداد | URGENT PAYMENT NOTICE*
+
+عناية السيد/السيدة: *${custName}*،
+نفيدكم بأن حسابكم الآجل يحتوي على مشتريات متأخرة السداد منذ *${maxDebtAgeDays} يوماً*:
+
+🔴 *المبلغ المطلوب سداده فوراً:* *BD ${formattedBal}*
+🔴 *حالة الحساب:* متعثر (أكثر من 60 يوماً)
+⏳ *تاريخ أقدم فاتورة غير مسددة:* ${oldestDate}
+⚠️ *الإجراء الاحترازي:* بطاقة NFC والآجل معلقة مؤقتاً حتى تمام السداد.
+
+يرجى سداد المبلغ بالكامل فوراً عبر تطبيق بنفت بي (BenefitPay Fawri+):
+📱 *رقم بنفت بي:* ${BENEFIT_PAY_INFO.mobile}
+🏢 *اسم المستفيد:* ${BENEFIT_PAY_INFO.accountName}
+🏦 *الآيبان الدولي:* ${BENEFIT_PAY_INFO.iban}
+📋 *المرجع:* PAY-${customerRef}
+
+🔗 *كشف الحساب وتفاصيل الفواتير:*
+${statementUrl}
+
+في حال تم التحويل، يرجى الرد بصورة الإشعار لإلغاء التعليق فوراً 🙏
+-----------------------------------------
+URGENT NOTICE:
+Dear *${custName}*,
+Your grocery credit balance of *BD ${formattedBal}* is overdue by *${maxDebtAgeDays} days* (since ${oldestDate}).
+
+🔴 *Amount Overdue:* *BD ${formattedBal}*
+🔴 *Account Status:* Delinquent (61+ Days)
+⚠️ *Action Taken:* Credit line & NFC card temporarily frozen pending full settlement.
+
+Please settle immediately via BenefitPay Fawri+:
+📱 *BenefitPay Mobile:* ${BENEFIT_PAY_INFO.mobile}
+🏢 *Account Name:* ${BENEFIT_PAY_INFO.accountName}
+🏦 *IBAN:* ${BENEFIT_PAY_INFO.iban}
+📋 *Reference:* PAY-${customerRef}
+
+🔗 *Live Account & Statement Link:*
+${statementUrl}
+
+If already paid, please reply with the transfer screenshot to unfreeze your account.
+*Layali Askar Supermarket - Accounts Dept*`;
+
+    return { tier: 'DELINQUENT', message, statementUrl, maxDebtAgeDays, agingRisk };
+  }
+
+  if (isWarning) {
+    // 🟡 TIER 2: WARNING DEBT (31–60 DAYS) - APPROACHING DUE DATE NOTICE
+    const message = 
+`⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
+*تذكير بالسداد قبل دورة الرواتب | Due Date Notice*
+
+مرحباً *${custName}*،
+نود تذكيركم بلطف بأن لديكم فواتير بقالة مستحقة منذ *${maxDebtAgeDays} يوماً*:
+
+💰 *إجمالي الرصيد المستحق:* *BD ${formattedBal}*
+🟡 *تصنيف الحساب:* تنبيه استحقاق (31–60 يوماً)
+⏳ *تاريخ أقدم فاتورة:* ${oldestDate}
+
+يرجى التكرم بسداد المبلغ خلال دورة الرواتب الحالية لتجنب أي تعليق لتسهيلات الشراء بالآجل أو بطاقة NFC.
+
+📱 *الدفع السريع عبر بنفت بي (BenefitPay Fawri+):*
+• رقم الهاتف: ${BENEFIT_PAY_INFO.mobile}
+• اسم المستفيد: ${BENEFIT_PAY_INFO.accountName}
+• الآيبان (IBAN): ${BENEFIT_PAY_INFO.iban}
+• المرجع: PAY-${customerRef}
+
+📄 *كشف الحساب وتفاصيل المشتريات:*
+${statementUrl}
+
+شاكرين لكم حسن تعاونكم الدائم 🙏
+-----------------------------------------
+Dear *${custName}*,
+Friendly reminder from Layali Askar Supermarket:
+Your grocery account has purchases pending for *${maxDebtAgeDays} days* (oldest: ${oldestDate}).
+
+💰 *Total Amount Due:* *BD ${formattedBal}*
+🟡 *Account Status:* Due Date Warning (31–60 Days)
+
+Please arrange settlement during this salary cycle to ensure continuous credit and active card access.
+
+📱 *Direct Settlement via BenefitPay Fawri+:*
+• Mobile: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
+• IBAN: ${BENEFIT_PAY_INFO.iban}
+• Reference: PAY-${customerRef}
+
+📄 *Live Statement & Invoice PDF:*
+${statementUrl}
+
+Thank you for your cooperation!
+*Layali Askar Supermarket, Bahrain*`;
+
+    return { tier: 'WARNING', message, statementUrl, maxDebtAgeDays, agingRisk };
+  }
+
+  // 🟢 TIER 1: CURRENT DEBT (0–30 DAYS) - HEALTHY MONTHLY ACCOUNT SUMMARY
+  const message = 
+`🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
+*كشف حساب البقالة الدوري | Monthly Khata Statement*
+
+مرحباً *${custName}*،
+تحية طيبة! نود إعلامكم بملخص حسابكم الجاري لدى المتجر:
+
+💰 *الرصيد الحالي:* *BD ${formattedBal}*
+🟢 *حالة الحساب:* ممتاز (مشتريات الشهر الجاري)
+
+📄 *عرض كشف الحساب وتفاصيل المشتريات:*
+${statementUrl}
+
+📱 *بطاقتكم الرقمية:*
+${pwaTabLink}
+
+💳 *طرق الدفع المتاحة:*
+• نقداً أو بطاقة في المتجر
+• عبر بنفت بي (BenefitPay Fawri+): ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
+• الآيبان: ${BENEFIT_PAY_INFO.iban}
+
+شاكرين لكم تسوقكم معنا دائماً 🙏
+-----------------------------------------
+Hello *${custName}*,
+Here is your current grocery account statement from Layali Askar:
+
+💰 *Current Balance:* *BD ${formattedBal}*
+🟢 *Account Status:* Healthy (Current 0–30 Days)
+
+📄 *View Statement & Invoices:*
+${statementUrl}
+
+📱 *Your Digital Khata Pass:*
+${pwaTabLink}
+
+💳 *Payment Methods:*
+• Cash or Card at cashier counter
+• BenefitPay Fawri+: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
+• IBAN: ${BENEFIT_PAY_INFO.iban}
+
+Thank you for being a valued customer!
+*Layali Askar Supermarket, Bahrain*`;
+
+  return { tier: 'CURRENT', message, statementUrl, maxDebtAgeDays, agingRisk };
+}
+
+/**
+ * Dispatches an aging-tier tailored WhatsApp reminder to a single customer
+ */
+export async function sendAgingReminderMessage(customer, options = {}) {
+  if (!customer) return { success: false, error: 'No customer provided' };
+
+  let fifoAging = options.fifoAging;
+  if (!fifoAging) {
+    try {
+      fifoAging = await FifoEngine.computeCustomerFifo(customer.id, { onlyOpen: true });
+    } catch {}
+  }
+
+  const { tier, message, statementUrl, maxDebtAgeDays } = buildTieredAgingReminderMessage(customer, fifoAging, options);
+  const phone = customer.phone || customer.mobile;
+  const custName = (customer.name || 'Valued Customer').trim();
+  const customerId = customer.id;
+  const balance = Number(customer.balance ?? customer.currentBalance ?? 0);
+
+  if (!phone || String(phone).trim().length < 7) {
+    const failId = `wa_nophone_${customerId}_${Date.now()}`;
+    await logWhatsAppMessage({
+      id: failId,
+      customerId,
+      customerName: custName,
+      phone: '',
+      messageType: `AGING_REMINDER_${tier}`,
+      status: 'FAILED',
+      errorMessage: 'Customer has no valid phone number registered',
+      pwaLink: statementUrl,
+      balanceSnapshot: balance
+    });
+    return { success: false, error: 'Customer has no valid phone number registered', tier, logId: failId };
+  }
+
+  const sendRes = await sendWhatsAppMessage(phone, message);
+  const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
+
+  await logWhatsAppMessage({
+    id: logId,
+    customerId,
+    customerName: custName,
+    phone: sendRes.to || normalizeBahrainPhone(phone),
+    messageType: `AGING_REMINDER_${tier}`,
+    status: sendRes.success ? 'SENT' : 'FAILED',
+    errorMessage: sendRes.error || null,
+    pwaLink: statementUrl,
+    balanceSnapshot: balance
+  });
+
+  return {
+    ...sendRes,
+    tier,
+    maxDebtAgeDays,
+    messageText: message,
+    logId
+  };
+}
+
+/**
+ * Batch Dispatches Aging Reminders by Debt Tier
+ */
+export async function batchSendAgingReminders({
+  targetTier = 'ALL',
+  dryRun = false,
+  limit = 50,
+  delayMs = 200
+} = {}) {
+  try {
+    const storeReport = await FifoEngine.computeStoreDebtAgingReport();
+    const customersAging = storeReport.customersAging || [];
+
+    // Filter by targetTier: 'DELINQUENT', 'WARNING', 'CURRENT', or 'ALL'
+    let candidates = customersAging.filter(c => Number(c.balance || 0) > 0);
+    if (targetTier === 'DELINQUENT') {
+      candidates = candidates.filter(c => c.agingRisk === 'DELINQUENT' || c.agingRisk === 'CRITICAL' || c.maxDebtAgeDays > 60);
+    } else if (targetTier === 'WARNING') {
+      candidates = candidates.filter(c => (c.agingRisk === 'WARNING' || c.maxDebtAgeDays > 30) && !(c.agingRisk === 'DELINQUENT' || c.agingRisk === 'CRITICAL' || c.maxDebtAgeDays > 60));
+    } else if (targetTier === 'CURRENT') {
+      candidates = candidates.filter(c => c.maxDebtAgeDays <= 30);
+    }
+
+    const withPhone = candidates.filter(c => c.phone && String(c.phone).trim().length >= 7);
+    const missingPhone = candidates.filter(c => !c.phone || String(c.phone).trim().length < 7);
+
+    if (dryRun) {
+      return {
+        success: true,
+        dryRun: true,
+        targetTier,
+        totalCandidates: candidates.length,
+        eligibleToSend: withPhone.length,
+        missingPhoneCount: missingPhone.length,
+        preview: withPhone.slice(0, 10).map(c => {
+          const { tier, message, maxDebtAgeDays } = buildTieredAgingReminderMessage(c, c);
+          return {
+            id: c.id,
+            name: c.name,
+            phone: c.phone,
+            balance: c.balance,
+            tier,
+            maxDebtAgeDays,
+            messagePreview: message.slice(0, 150) + '...'
+          };
+        })
+      };
+    }
+
+    const targetBatch = withPhone.slice(0, limit);
+    const results = [];
+    let sentCount = 0;
+    let failCount = 0;
+
+    for (const cust of targetBatch) {
+      const sendRes = await sendAgingReminderMessage(cust, { fifoAging: cust });
+      if (sendRes.success) sentCount++;
+      else failCount++;
+      results.push({
+        customerId: cust.id,
+        name: cust.name,
+        phone: cust.phone,
+        tier: sendRes.tier,
+        success: sendRes.success,
+        messageId: sendRes.messageId || null,
+        error: sendRes.error || null
+      });
+
+      if (delayMs > 0 && targetBatch.length > 1) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
+    }
+
+    return {
+      success: true,
+      dryRun: false,
+      targetTier,
+      attemptedCount: targetBatch.length,
+      sentCount,
+      failCount,
+      missingPhoneCount: missingPhone.length,
+      results
+    };
+  } catch (err) {
+    console.error('❌ [WhatsApp Batch Aging Reminders Error]:', err);
+    return { success: false, error: err.message };
+  }
+}
+
 

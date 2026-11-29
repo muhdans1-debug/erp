@@ -1710,7 +1710,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   // Eagerly pre-load KhataHubModal chunk in background idle time so opening is 0.0ms instant
   useEffect(() => {
     const idleTimer = setTimeout(() => {
-      import('../components/KhataHubModal').catch(() => {});
+      import('../components/KhataHubModal').catch(() => { });
     }, 1200);
     return () => clearTimeout(idleTimer);
   }, []);
@@ -1853,7 +1853,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             setCustomer(activeCust);
             setCustomersList(prev => prev.map(c => c.id === activeCust.id ? { ...c, ...activeCust } : c));
           }
-        }).catch(() => {});
+        }).catch(() => { });
 
         const bal = Number(localMatch.personalBalance ?? localMatch.currentBalance ?? localMatch.balance ?? 0);
         const rawLim = Number(localMatch.creditLimit ?? localMatch.credit_limit);
@@ -2613,7 +2613,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       customerId = customer.id;
       customerName = customer.name;
-      
+
       // Precision Wallet Separation:
       // If customer has a mess group, personal credit purchases track purely personalBalance
       const isPersonalCredit = paymentMethod === 'CREDIT_PERSONAL' || paymentMethod === 'CREDIT';
@@ -2878,7 +2878,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           customerUuid: customer?.id || (customer as any)?.customerId || undefined,
           customerName: isMessCheckout ? (customer?.group_name || customer?.messGroup?.group_name) : (customer?.name || customerName),
           customerCardUid: customer?.cardUid || customer?.tag_id || undefined,
-          previousBalance: isMessCheckout 
+          previousBalance: isMessCheckout
             ? Number((customer as any)?.groupTotal ?? (customer as any)?.totalBalance ?? (customer as any)?.messGroup?.totalBalance ?? 0)
             : ((paymentMethod === 'CREDIT' || paymentMethod === 'CREDIT_PERSONAL') ? previousBalance : undefined),
           newBalance: isMessCheckout
@@ -3996,10 +3996,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           {/* CASHIER MINI-HEALTH BAR (HIGH-CONTRAST NON-INTRUSIVE ASSURANCE) */}
           <div
             className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-mono font-bold tracking-tight border transition-colors select-none ${!isServerOnline
-                ? 'bg-rose-50 text-rose-700 border-rose-300 animate-pulse'
-                : (offlinePendingCount > 0 || (syncInfo?.pendingCount || 0) > 0)
-                  ? 'bg-amber-50 text-amber-800 border-amber-300'
-                  : 'bg-emerald-50/90 text-emerald-900 border-emerald-300/80 shadow-xs'
+              ? 'bg-rose-50 text-rose-700 border-rose-300 animate-pulse'
+              : (offlinePendingCount > 0 || (syncInfo?.pendingCount || 0) > 0)
+                ? 'bg-amber-50 text-amber-800 border-amber-300'
+                : 'bg-emerald-50/90 text-emerald-900 border-emerald-300/80 shadow-xs'
               }`}
             title="Real-Time Store Health & Hardware Telemetry (Sub-millisecond Edge Parity)"
           >
@@ -4683,7 +4683,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   ) : null}
 
                   {((customer as any).cycleBreakdown?.hasPriorCarryOver || (customer as any).cycleBreakdown?.priorCycleBalance > 0 || (customer as any).priorCycleBalance > 0) && (
-                    <span 
+                    <span
                       className="px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-2xs whitespace-nowrap"
                       title={`Brought Forward Balance from Prior Month: BD ${Number((customer as any).cycleBreakdown?.priorCycleBalance ?? (customer as any).priorCycleBalance ?? 0).toFixed(3)}`}
                     >

@@ -214,12 +214,20 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
   const loadCustomerStatement = useCallback(async (customerId: string) => {
     setIsLoadingStatement(true);
     try {
-      const res = await fetchFromCandidates(`/api/customers/${customerId}/statement`, {
+      let res = await fetchFromCandidates(`/api/customers/${customerId}/statement`, {
         headers: {
           'x-pos-client': 'store-pos',
           'x-manager-pin': getManagerPin()
         }
       });
+      if (!res) {
+        res = await fetchFromCandidates(`/api/khata/${customerId}`, {
+          headers: {
+            'x-pos-client': 'store-pos',
+            'x-manager-pin': getManagerPin()
+          }
+        });
+      }
       if (res) {
         const data = await res.json();
         const entries = data.statement || data.entries || data.sales || [];
@@ -269,7 +277,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
   const filteredStatement = useMemo(() => {
     // 1. Isolate entries based on selected scope
     const baseEntries = entryScope === 'PERSONAL'
-      ? statementEntries.filter((item) => !item.mess_id || item.mess_id === '')
+      ? statementEntries.filter((item) => (!item.mess_id || item.mess_id === '') && item.subledger_type !== 'MESS_SHARE')
       : statementEntries;
 
     const start = startDate ? new Date(startDate) : null;

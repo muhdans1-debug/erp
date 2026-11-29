@@ -225,7 +225,7 @@ export default function DevPortal() {
 
     setTogglingFreezeId(cust.id);
     try {
-      const res = await fetch(`/api/dev/customer/${encodeURIComponent(cust.id)}/freeze`, {
+      const res = await fetch(`/api/khata/${encodeURIComponent(cust.id)}/freeze`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,

@@ -845,7 +845,7 @@ export default function CustomerTab() {
       const data = await finalRes.json();
       const custData = data.customer || data;
       const rawDeposit = data.deposit || custData.deposit;
-      const allTx = data.transactions || data.statement || data.recentPurchases || data.ledger || custData.transactions || [];
+      const allTx = data.transactions || data.statement || data.entries || data.recentPurchases || data.ledger || data.messGroup?.messLedger || custData.transactions || [];
       const balanceVal = Number(custData.balance ?? custData.currentBalance ?? data.balance ?? data.currentBalance ?? 0);
       const messShareVal = Math.max(0, Number(custData.messShare ?? custData.mess_share ?? data.messShare ?? 0));
       const depAmt = Number(custData.card_deposit_amount ?? rawDeposit?.amount ?? data.depositAmount ?? data.card_deposit_amount ?? 0);

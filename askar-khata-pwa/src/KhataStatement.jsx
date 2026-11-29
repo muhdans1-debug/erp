@@ -505,11 +505,25 @@ export function KhataStatement() {
         headers['Authorization'] = `Bearer ${savedJwt}`;
       }
 
-      const response = await fetch(`/api/khata/${customerId}?limit=50&offset=0`, {
+      let response = await fetch(`/api/khata/${customerId}?limit=50&offset=0`, {
         method: 'GET',
         headers,
         signal
       });
+
+      if (!response.ok && response.status !== 401 && response.status !== 403 && response.status !== 429) {
+        // Multi-endpoint resilient fallback
+        try {
+          const fallbackRes = await fetch(`/api/customers/${customerId}/statement`, {
+            method: 'GET',
+            headers,
+            signal
+          });
+          if (fallbackRes.ok) {
+            response = fallbackRes;
+          }
+        } catch { }
+      }
 
       if (response.status === 401 || response.status === 403) {
         if (userEnteredPin) {
@@ -550,7 +564,8 @@ export function KhataStatement() {
 
       const custData = data.customer ? { ...data.customer, ...data, deposit: data.deposit || data.customer.deposit } : data;
       setAccount(custData);
-      const ledgerList = Array.isArray(data.ledger || data.statement) ? (data.ledger || data.statement) : [];
+      const rawEntries = data.statement || data.ledger || data.entries || data.sales || (data.messGroup?.messLedger) || [];
+      const ledgerList = Array.isArray(rawEntries) ? rawEntries : [];
       setLedgerData(ledgerList);
       setHasMore(ledgerList.length >= 50);
       setIsOffline(false);

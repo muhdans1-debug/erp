@@ -757,6 +757,8 @@ function SettleBalanceView({
   // New State for the Running Balance Ledger
   const [viewMode, setViewMode] = useState<'PAY' | 'STATEMENT'>('PAY');
   const [statement, setStatement] = useState<any[]>([]);
+  const [personalStatement, setPersonalStatement] = useState<any[]>([]);
+  const [messStatement, setMessStatement] = useState<any[]>([]);
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
   const [statementStartDate, setStatementStartDate] = useState('');
   const [statementEndDate, setStatementEndDate] = useState('');
@@ -791,13 +793,13 @@ function SettleBalanceView({
   const filteredStatement = useMemo(() => {
     let source: any[] = [];
     if (selectedCustomer?.isMessGroup || statementTab === 'MESS') {
-      source = activeMessGroup?.messLedger || statement.filter((item) => Boolean(item.mess_id));
+      source = messStatement.length > 0 ? messStatement : (activeMessGroup?.messLedger || statement.filter((item) => Boolean(item.mess_id)));
       if (selectedMessMemberFilter) {
         source = source.filter((item) => item.customerId === selectedMessMemberFilter);
       }
     } else {
       // PERSONAL TAB: Strictly personal tab entries (opening balances, SIM cards, personal tabs)
-      source = statement.filter((item) => !item.mess_id || item.mess_id === '');
+      source = personalStatement.length > 0 ? personalStatement : statement.filter((item) => !item.mess_id || item.mess_id === '');
     }
 
     if (!source || !Array.isArray(source)) return [];
@@ -1213,27 +1215,42 @@ function SettleBalanceView({
 
     for (const url of candidates) {
       try {
-        const res = await fetch(`${url}/api/customers/${customerId}/statement`, {
-          headers: { 'x-manager-pin': getManagerPin() },
+        let res = await fetch(`${url}/api/customers/${customerId}/statement`, {
+          headers: { 
+            'x-pos-client': 'store-pos',
+            'x-manager-pin': getManagerPin() 
+          },
           signal: AbortSignal.timeout(4000)
         });
+        if (!res.ok) {
+          res = await fetch(`${url}/api/khata/${customerId}`, {
+            headers: { 
+              'x-pos-client': 'store-pos',
+              'x-manager-pin': getManagerPin() 
+            },
+            signal: AbortSignal.timeout(4000)
+          });
+        }
         if (res.ok) {
           const data = await res.json();
           const entries = data.statement || data.entries || data.sales || [];
           if (data.success && Array.isArray(entries)) {
+            const pEntries = entries.filter((e: any) => !e.mess_id || e.mess_id === '');
+            const mEntries = data.messGroup?.messLedger || entries.filter((e: any) => Boolean(e.mess_id));
+            setPersonalStatement(pEntries);
+            setMessStatement(mEntries);
+            setStatement(entries);
+
             if (data.messGroup) {
               setActiveMessGroup(data.messGroup);
               if (forceMessMode || data.isMessStatement) {
                 setStatementTab('MESS');
-                setStatement(data.messGroup.messLedger || entries);
               } else {
                 setStatementTab('PERSONAL');
-                setStatement(entries);
               }
             } else {
               setActiveMessGroup(null);
               setStatementTab('PERSONAL');
-              setStatement(entries);
             }
             setViewMode('STATEMENT');
             loaded = true;
@@ -1252,8 +1269,11 @@ function SettleBalanceView({
           args: [customerId]
         });
         if (localRows.rows && localRows.rows.length > 0) {
-          setStatement(localRows.rows as any[]);
-          setStatementTab('PERSONAL');
+          const rows = localRows.rows as any[];
+          setStatement(rows);
+          setPersonalStatement(rows.filter((e: any) => !e.mess_id || e.mess_id === ''));
+          setMessStatement(rows.filter((e: any) => Boolean(e.mess_id)));
+          setStatementTab(forceMessMode ? 'MESS' : 'PERSONAL');
           setViewMode('STATEMENT');
           loaded = true;
         }
@@ -1520,7 +1540,7 @@ function SettleBalanceView({
       setViewMode('STATEMENT');
       if (cust.isMessGroup || cust.mess_id) {
         setStatementTab('MESS');
-        loadStatement(cust.mess_id || cust.id, true);
+        loadStatement(cust.id, true);
       } else {
         setStatementTab('PERSONAL');
         loadStatement(cust.id, false);
@@ -2070,7 +2090,7 @@ function SettleBalanceView({
                       if (mId && onOpenMessGroupTab) {
                         onOpenMessGroupTab(mId);
                       } else {
-                        loadStatement(selectedCustomer.mess_id || selectedCustomer.id, true);
+                        loadStatement(selectedCustomer.id, true);
                       }
                     }}
                     className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
@@ -3586,7 +3606,7 @@ function SettleBalanceView({
                             onOpenMessGroupTab(mId);
                           } else {
                             setSelectedCustomer(customer);
-                            loadStatement(customer.mess_id || customer.id, true);
+                            loadStatement(customer.id, true);
                           }
                         }}
                         className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 active:scale-95 text-indigo-800 font-bold text-xs rounded-lg transition-all border border-indigo-200 flex items-center gap-1 cursor-pointer"

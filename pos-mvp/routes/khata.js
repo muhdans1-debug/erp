@@ -190,6 +190,7 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
     const computedPersonal = Math.max(0, Number(((c.personalBalance !== undefined && c.personalBalance !== null) ? (c.personalBalance || 0) : (computedBalance - (c.messShare || 0))).toFixed(3)));
     const totalDue = Number((computedPersonal + Number(c.messShare || 0)).toFixed(3));
 
+    const advanceCreditAmt = (c.personalBalance !== undefined && c.personalBalance !== null && c.personalBalance < 0) ? Math.abs(Number(c.personalBalance.toFixed(3))) : 0.0;
     return {
       ...c,
       cpr: maskedCpr,
@@ -211,6 +212,8 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
       currentBalance: totalDue,
       balance: totalDue,
       personalBalance: computedPersonal,
+      advanceCredit: advanceCreditAmt,
+      advanceStoreCredit: advanceCreditAmt,
       messShare: Number((c.messShare || 0).toFixed(3)),
       card_deposit_amount: cardDepositAmt,
       depositAmount: cardDepositAmt,
@@ -481,11 +484,13 @@ const getCustomerWithBalanceById = async (id) => {
     messMemberCount,
     is_active: isAct ? 1 : 0,
     isActive: isAct,
-    currentBalance: Number(currentBalance.toFixed(3)) || 0,
-    balance: Number(currentBalance.toFixed(3)) || 0,
+    currentBalance: Number((Math.max(0, personalSum) + Math.max(0, messSum)).toFixed(3)),
+    balance: Number((Math.max(0, personalSum) + Math.max(0, messSum)).toFixed(3)),
     groceryBalance: Number(groceryBalance.toFixed(3)) || 0,
     grocery_balance: Number(groceryBalance.toFixed(3)) || 0,
-    personalBalance: Number(personalSum.toFixed(3)) || 0,
+    personalBalance: Math.max(0, Number(personalSum.toFixed(3))),
+    advanceCredit: personalSum < 0 ? Math.abs(Number(personalSum.toFixed(3))) : 0.0,
+    advanceStoreCredit: personalSum < 0 ? Math.abs(Number(personalSum.toFixed(3))) : 0.0,
     messShare: Number(messSum.toFixed(3)) || 0,
     card_deposit_amount: Number(customer.card_deposit_amount || 0),
     depositAmount: Number(customer.card_deposit_amount || 0),
@@ -1409,9 +1414,12 @@ export default async function khataRoutes(fastify, options) {
       }
 
       const purePersonal = Math.max(0, Number(personalBalance.toFixed(3)));
+      const advanceCreditAmt = personalBalance < 0 ? Math.abs(Number(personalBalance.toFixed(3))) : 0.0;
 
       const wallets = {
         personal: purePersonal,
+        advanceCredit: advanceCreditAmt,
+        advanceStoreCredit: advanceCreditAmt,
         deposit: {
           amount: Number(customer.card_deposit_amount || 0),
           status: customer.card_deposit_status || 'NONE',
@@ -3405,7 +3413,13 @@ export default async function khataRoutes(fastify, options) {
           activeMessId = activeMesses[0].mess_id;
         }
 
-        if (!targetMessId && !isExplicitPersonal) {
+        const custAdvCheck = await db.execute({
+          sql: `SELECT COALESCE(cash_advance_balance, 0) AS advBal FROM Customer WHERE id = ?`,
+          args: [id]
+        });
+        const curCustAdv = Math.max(0, Number(custAdvCheck.rows?.[0]?.advBal || 0));
+
+        if (!targetMessId && !isExplicitPersonal && curCustAdv <= 0) {
           if (pDebt <= 0 && activeMesses.length === 1) {
             targetMessId = activeMesses[0].mess_id;
           }
@@ -3418,6 +3432,8 @@ export default async function khataRoutes(fastify, options) {
       let newMessShare = 0;
       let newCashAdvanceBalance = 0;
       let appliedGoodwill = 0;
+      let salfahPaid = 0;
+      let collectibleDue = 0;
       let ledgerEntry = null;
       let transitionedDepStatus = null;
       const isDepositTarget = target === 'DEPOSIT' || paymentTarget === 'DEPOSIT';
@@ -3719,9 +3735,55 @@ export default async function khataRoutes(fastify, options) {
             subledger_type: 'MESS_SHARE'
           };
         } else {
-          // CASE 3: Account Waterfall Settlement
-          const pAmt = isExplicitMess ? 0 : parseFloat(Math.min(pDebt, settleAmount).toFixed(3));
-          let remainingToAllocate = parseFloat((settleAmount - pAmt).toFixed(3));
+          // CASE 3: Account Waterfall Settlement (Liquidity-First Salfah Priority Engine)
+          // INVARIANT: Priority 1 (Salfah / Physical Cash Out) > Priority 2 (Personal Grocery) > Priority 3 (Mess Share) > Priority 4 (Personal Advance Credit)
+          const advBalRes = await tx.execute({
+            sql: `SELECT COALESCE(cash_advance_balance, 0) AS advBal FROM Customer WHERE id = ?`,
+            args: [id]
+          });
+          const curAdvBal = Math.max(0, Number(advBalRes.rows?.[0]?.advBal || 0));
+          salfahPaid = 0;
+          if (curAdvBal > 0 && !isExplicitPersonal && !isExplicitMess && !targetMessId) {
+            salfahPaid = parseFloat(Math.min(curAdvBal, settleAmount).toFixed(3));
+            if (salfahPaid > 0) {
+              const salfahEntryId = crypto.randomUUID();
+              const salfahEntryItem = {
+                id: salfahEntryId,
+                customerId: id,
+                amount: -salfahPaid,
+                type: 'PAYMENT',
+                reference: payRef ? `${payRef} (Cash Advance Repayment)` : 'Payday Cash Advance Repayment',
+                syncStatus: 'PENDING',
+                timestamp: nowIso,
+                created_at: nowIso,
+                tenantId: 'tenant_askar_01',
+                mess_id: null,
+                subledger_type: 'CASH_ADVANCE'
+              };
+              insertedLedgerEntries.push(salfahEntryItem);
+              await tx.execute({
+                sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
+                    VALUES (?, ?, ?, 'PAYMENT', ?, 'PENDING', ?, ?, 'tenant_askar_01', NULL, 'CASH_ADVANCE')`,
+                args: [salfahEntryId, id, -salfahPaid, salfahEntryItem.reference, nowIso, nowIso]
+              });
+              await tx.execute({
+                sql: `UPDATE Customer SET cash_advance_balance = MAX(0, ROUND(COALESCE(cash_advance_balance, 0) - ?, 3)) WHERE id = ?`,
+                args: [salfahPaid, id]
+              });
+              await recordOutboxEvent(tx, 'KHATA_PAYMENT', salfahEntryId, {
+                customerId: id,
+                amount: -salfahPaid,
+                type: 'PAYMENT',
+                subledger_type: 'CASH_ADVANCE',
+                reference: salfahEntryItem.reference,
+                created_at: nowIso
+              }).catch(() => { });
+            }
+          }
+
+          const remainingAfterSalfah = parseFloat((settleAmount - salfahPaid).toFixed(3));
+          const pAmt = isExplicitMess ? 0 : parseFloat(Math.min(pDebt, remainingAfterSalfah).toFixed(3));
+          let remainingToAllocate = parseFloat((remainingAfterSalfah - pAmt).toFixed(3));
 
           if (pAmt > 0) {
             const entryId = crypto.randomUUID();
@@ -3844,13 +3906,24 @@ export default async function khataRoutes(fastify, options) {
           };
         }
 
-        // 1.5. Baqala Goodwill Round-Off: Check if micro-balance forgiveness was requested
+        // 1.5. Baqala Goodwill Round-Off Engine (Strict Invariant: Bounded Micro-Forgiveness)
         const { forgiveMicroBalance, forgiveGoodwill, goodwillDiscount } = request.body || {};
         const currentInterimBalance = Number((previousBalance - settleAmount).toFixed(3));
 
         if ((forgiveMicroBalance || forgiveGoodwill || (Number(goodwillDiscount) > 0)) && currentInterimBalance > 0 && currentInterimBalance <= 0.500) {
           appliedGoodwill = Math.min(currentInterimBalance, Number(goodwillDiscount) > 0 ? Number(goodwillDiscount) : currentInterimBalance);
           appliedGoodwill = Number(appliedGoodwill.toFixed(3));
+
+          // Hard threshold check: Cashier can auto round-off <= 50 fils (BD 0.050).
+          // Discounts > 50 fils require Manager PIN authorization.
+          if (appliedGoodwill > 0.050) {
+            const mgrAuth = await isManagerAuthorized(request);
+            if (!mgrAuth.authorized) {
+              const err = new Error(`Goodwill round-off discount of BD ${appliedGoodwill.toFixed(3)} exceeds cashier limit of BD 0.050 (50 fils). Manager PIN required.`);
+              err.statusCode = 403;
+              throw err;
+            }
+          }
 
           if (appliedGoodwill > 0) {
             const discountEntryId = crypto.randomUUID();
@@ -3859,26 +3932,26 @@ export default async function khataRoutes(fastify, options) {
               customerId: id,
               amount: -appliedGoodwill,
               type: 'DISCOUNT',
-              reference: 'Store Goodwill Discount (Settlement Round-Off)',
+              reference: 'Store Goodwill Discount (Baqala Kasr Round-Off)',
               syncStatus: 'PENDING',
               timestamp: nowIso,
               created_at: nowIso,
               tenantId: 'tenant_askar_01',
               mess_id: null,
-              subledger_type: 'DISCOUNT'
+              subledger_type: 'GOODWILL'
             };
             insertedLedgerEntries.push(discountItem);
             await tx.execute({
               sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
-                    VALUES (?, ?, ?, 'DISCOUNT', 'Store Goodwill Discount (Settlement Round-Off)', 'PENDING', ?, ?, 'tenant_askar_01', NULL, 'DISCOUNT')`,
+                    VALUES (?, ?, ?, 'DISCOUNT', 'Store Goodwill Discount (Baqala Kasr Round-Off)', 'PENDING', ?, ?, 'tenant_askar_01', NULL, 'GOODWILL')`,
               args: [discountEntryId, id, -appliedGoodwill, nowIso, nowIso]
             });
             await recordOutboxEvent(tx, 'KHATA_PAYMENT', discountEntryId, {
               customerId: id,
               amount: -appliedGoodwill,
               type: 'DISCOUNT',
-              subledger_type: 'DISCOUNT',
-              reference: 'Store Goodwill Discount (Settlement Round-Off)',
+              subledger_type: 'GOODWILL',
+              reference: 'Store Goodwill Discount (Baqala Kasr Round-Off)',
               created_at: nowIso
             }).catch(() => { });
           }
@@ -3915,10 +3988,19 @@ export default async function khataRoutes(fastify, options) {
         });
         newCashAdvanceBalance = Number(advResult.rows[0]?.advBal || 0);
 
-        // 3. Update the Customer profile with the validated sum
+        // Advance Credit Quarantine & Zero-Drift Kasr Invariant:
+        // Quarantines negative personal balance from communal mess liability.
+        // Collectible balance due is strictly positive personal debt + mess share.
+        collectibleDue = Number((Math.max(0, newPersonalBalance) + newMessShare).toFixed(3));
+        if (appliedGoodwill > 0 && collectibleDue <= 0.001) {
+          collectibleDue = 0;
+          newBalance = '0.000';
+        }
+
+        // 3. Update the Customer profile with the validated collectible sum
         await tx.execute({
           sql: 'UPDATE Customer SET balance = ? WHERE id = ?',
-          args: [newBalance, id]
+          args: [collectibleDue.toFixed(3), id]
         });
 
         // 4. Deferred Payday Card Deposit Transition:
@@ -4000,11 +4082,14 @@ export default async function khataRoutes(fastify, options) {
       }
 
       const resolvedDepStatus = isDepositTarget ? 'HELD' : (transitionedDepStatus || customer.card_deposit_status || 'NONE');
+      const advanceCreditAmt = newPersonalBalance < 0 ? Math.abs(Number(newPersonalBalance.toFixed(3))) : 0.0;
       const updatedCustomer = {
         ...customer,
-        balance: Number(newBalance),
-        currentBalance: Number(newBalance),
-        personalBalance: Number(newPersonalBalance),
+        balance: Number(collectibleDue.toFixed(3)),
+        currentBalance: Number(collectibleDue.toFixed(3)),
+        personalBalance: Math.max(0, Number(newPersonalBalance.toFixed(3))),
+        advanceCredit: advanceCreditAmt,
+        advanceStoreCredit: advanceCreditAmt,
         messShare: Number(newMessShare),
         cashAdvanceBalance: Number(newCashAdvanceBalance),
         cash_advance_balance: Number(newCashAdvanceBalance),
@@ -4021,10 +4106,15 @@ export default async function khataRoutes(fastify, options) {
         customerName: customer.name,
         amountPaid: settleAmount,
         settledAmount: settleAmount,
+        salfahPaid,
         goodwillDiscount: appliedGoodwill,
         isGoodwillForgiven: appliedGoodwill > 0,
         previousBalance: Number(previousBalance.toFixed(3)),
-        newBalance: Number(newBalance),
+        newBalance: Number(collectibleDue.toFixed(3)),
+        personalBalance: Math.max(0, Number(newPersonalBalance.toFixed(3))),
+        advanceCredit: advanceCreditAmt,
+        advanceStoreCredit: advanceCreditAmt,
+        messShare: Number(newMessShare),
         cashAdvanceBalance: Number(newCashAdvanceBalance),
         cash_advance_balance: Number(newCashAdvanceBalance),
         paymentMethod: paymentMethod || 'CASH',
@@ -4035,9 +4125,75 @@ export default async function khataRoutes(fastify, options) {
       });
     } catch (err) {
       request.log.error(err, 'Failed to settle customer debt');
-      return reply.code(500).send({ error: 'Database transaction failed', details: err?.message, stack: err?.stack });
+      const status = err?.statusCode || 500;
+      return reply.code(status).send({ error: err?.message || 'Database transaction failed', details: err?.message, stack: err?.stack });
     }
   };
+
+  // Apply Quarantined Personal Advance Store Credit to Mess Share Debt
+  fastify.post('/api/customers/:id/apply-advance-credit', async (request, reply) => {
+    const { id } = request.params;
+    const { amount, messId } = request.body || {};
+    try {
+      const customer = await getCustomerWithBalanceById(id);
+      if (!customer) return reply.status(404).send({ success: false, error: 'Customer not found' });
+      const advCredit = Number(customer.advanceCredit || 0);
+      if (advCredit <= 0) {
+        return reply.status(400).send({ success: false, error: 'Customer has no advance store credit available.' });
+      }
+
+      const mShare = Number(customer.messShare || 0);
+      if (mShare <= 0) {
+        return reply.status(400).send({ success: false, error: 'Customer has no outstanding mess debt to clear.' });
+      }
+
+      const targetMessId = messId || customer.messes?.[0]?.id || customer.mess_id;
+      const transferAmount = parseFloat(Math.min(advCredit, mShare, Number(amount) > 0 ? Number(amount) : advCredit).toFixed(3));
+      if (transferAmount <= 0) {
+        return reply.status(400).send({ success: false, error: 'Invalid transfer amount' });
+      }
+
+      const nowIso = getRegionalIsoString();
+      const debitEntryId = crypto.randomUUID();
+      const creditEntryId = crypto.randomUUID();
+
+      await db.transaction(async (tx) => {
+        // 1. Debit Personal Tab (consumes advance credit)
+        await tx.execute({
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
+                VALUES (?, ?, ?, 'ADJUSTMENT', 'Applied Personal Advance Credit to Mess Share', 'PENDING', ?, ?, 'tenant_askar_01', NULL, 'PERSONAL')`,
+          args: [debitEntryId, id, transferAmount, nowIso, nowIso]
+        });
+
+        // 2. Credit Mess Share (clears communal room liability)
+        await tx.execute({
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
+                VALUES (?, ?, ?, 'PAYMENT', 'Paid from Personal Advance Credit', 'PENDING', ?, ?, 'tenant_askar_01', ?, 'MESS_SHARE')`,
+          args: [creditEntryId, id, -transferAmount, nowIso, nowIso, targetMessId]
+        });
+
+        // 3. Update customer balance
+        await tx.execute({
+          sql: `UPDATE Customer SET balance = (
+            SELECT ROUND(COALESCE(SUM(CASE WHEN l.type NOT IN ('CARD_DEPOSIT', 'CARD_REFUND', 'CARD_DEPOSIT_REFUND') AND COALESCE(l.subledger_type, '') NOT IN ('DEPOSIT', 'DEPOSIT_DEFERRED', 'CASH_ADVANCE') THEN l.amount ELSE 0 END), 0), 3)
+            FROM KhataLedger l WHERE l.customerId = ?
+          ), updatedAt = datetime('now') WHERE id = ?`,
+          args: [id, id]
+        });
+      });
+
+      const updated = await getCustomerWithBalanceById(id);
+      return reply.send({
+        success: true,
+        message: `Applied BD ${transferAmount.toFixed(3)} advance credit to mess share debt successfully.`,
+        transferredAmount: transferAmount,
+        customer: updated
+      });
+    } catch (err) {
+      request.log.error(err, 'Failed to apply advance credit');
+      return reply.status(500).send({ success: false, error: 'Failed to apply advance credit', details: err?.message });
+    }
+  });
 
   fastify.post('/api/customers/:id/settle', handleCustomerSettle);
   fastify.post('/api/khata/pay', async (request, reply) => {

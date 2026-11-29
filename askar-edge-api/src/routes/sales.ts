@@ -458,7 +458,8 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
       const member = memberRows[i];
       const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
       const curDebt = Math.max(0, Number(member.balance || 0));
-      const limit = Number(member.credit_limit > 0 ? member.credit_limit : 30.0);
+      const memberLimitNum = Number(member.credit_limit || 0);
+      const limit = memberLimitNum > 0 ? memberLimitNum : 30.0;
       const projectedDebt = parseFloat((curDebt + memberCharge).toFixed(3));
 
       if (limit > 0 && projectedDebt > limit) {

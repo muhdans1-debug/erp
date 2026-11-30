@@ -41,7 +41,7 @@ function loadEnvFallback() {
           }
         });
         if (process.env.WHATSAPP_TOKEN) break;
-      } catch {}
+      } catch { }
     }
   }
 }
@@ -165,7 +165,7 @@ export async function sendWhatsAppMessage(toPhone, messageBody) {
   } catch (err) {
     const errorMsg = err.message || 'Network error';
     console.warn(`⚠️ [WhatsApp Network Warning] Failed to reach Meta Graph API: ${errorMsg}`);
-    
+
     // Return structured failure response so caller never crashes
     return {
       success: false,
@@ -324,10 +324,10 @@ export async function updateWhatsAppMessageStatus({
   if (!wamid) return false;
   try {
     const normalizedStatus = String(status || '').toUpperCase();
-    const tsIso = timestamp 
+    const tsIso = timestamp
       ? (!isNaN(Number(timestamp)) ? new Date(Number(timestamp) * 1000).toISOString() : new Date(timestamp).toISOString())
       : new Date().toISOString();
-    
+
     let statusSql = '';
     const args = [normalizedStatus];
 
@@ -372,6 +372,24 @@ export async function sendOnboardingMessage(customer) {
   const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
   const balance = Number(customer.balance || 0);
 
+  // Idempotency: Skip if onboarding message was already successfully sent
+  try {
+    const existingLog = await db.execute({
+      sql: `SELECT id FROM WhatsAppMessageLog 
+            WHERE customerId = ? 
+              AND messageType = 'ONBOARDING' 
+              AND status IN ('SENT', 'DELIVERED', 'READ') 
+            LIMIT 1`,
+      args: [customerId]
+    });
+    if (existingLog.rows && existingLog.rows.length > 0) {
+      console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message (Log: ${existingLog.rows[0].id}). Skipping duplicate dispatch.`);
+      return { success: true, skipped: true, logId: existingLog.rows[0].id };
+    }
+  } catch (logCheckErr) {
+    console.warn('Notice checking existing onboarding log:', logCheckErr.message);
+  }
+
   if (!phone || String(phone).trim().length < 7) {
     console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" (ID: ${customerId}) has no valid phone number. Logged as FAILED.`);
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
@@ -389,8 +407,8 @@ export async function sendOnboardingMessage(customer) {
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
-  const messageText = 
-`🛒 *Layali Askar Coldstore*
+  const messageText =
+    `🛒 *Layali Askar Coldstore*
 
 Hello *${custName}*,
 Your Khata grocery account is now ready!
@@ -467,8 +485,8 @@ export async function sendPrePaydayStatementMessage(customer, balanceAmount) {
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
-  const messageText = 
-`📋 *Layali Askar Coldstore*
+  const messageText =
+    `📋 *Layali Askar Coldstore*
 
 Hello *${custName}*,
 Reminder: Tomorrow is salary / payday.
@@ -559,7 +577,7 @@ export async function runPrePaydayBatch(dbClient) {
         await activeDb.execute({
           sql: `UPDATE Customer SET last_pre_payday_whatsapp_date = ? WHERE id = ?`,
           args: [todayDateStr, customer.id]
-        }).catch(() => {});
+        }).catch(() => { });
       }
       results.push({
         customerId: customer.id,
@@ -837,13 +855,13 @@ export function buildTieredAgingReminderMessage(customer, fifoAging, options = {
   const pwaBaseUrl = options.pwaBaseUrl || config.pwaBaseUrl || DEFAULT_PWA_URL;
   const statementUrl = `${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
   const pwaTabLink = `${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
-  
+
   const balNum = Number(customer.balance ?? customer.currentBalance ?? 0);
   const formattedBal = balNum.toFixed(3);
-  
+
   const agingRisk = fifoAging?.agingRisk || (balNum <= 0 ? 'CLEARED' : 'HEALTHY');
   const maxDebtAgeDays = fifoAging?.maxDebtAgeDays || 0;
-  const oldestDate = fifoAging?.oldestUnpaidDate 
+  const oldestDate = fifoAging?.oldestUnpaidDate
     ? new Date(fifoAging.oldestUnpaidDate).toLocaleDateString('en-GB')
     : 'N/A';
   const customerRef = (customer.id || '').replace(/^demo-cust-|^cust_/i, '').slice(0, 8).toUpperCase() || 'KHATA';
@@ -853,8 +871,8 @@ export function buildTieredAgingReminderMessage(customer, fifoAging, options = {
 
   if (isDelinquent) {
     // 🔴 TIER 3: DELINQUENT DEBT (61+ DAYS) - URGENT NOTICE & FREEZE WARNING
-    const message = 
-`🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
+    const message =
+      `🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
 *إشعار رسمي: مستحقات متأخرة السداد | URGENT PAYMENT NOTICE*
 
 عناية السيد/السيدة: *${custName}*،
@@ -901,8 +919,8 @@ If already paid, please reply with the transfer screenshot to unfreeze your acco
 
   if (isWarning) {
     // 🟡 TIER 2: WARNING DEBT (31–60 DAYS) - APPROACHING DUE DATE NOTICE
-    const message = 
-`⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
+    const message =
+      `⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
 *تذكير بالسداد قبل دورة الرواتب | Due Date Notice*
 
 مرحباً *${custName}*،
@@ -949,8 +967,8 @@ Thank you for your cooperation!
   }
 
   // 🟢 TIER 1: CURRENT DEBT (0–30 DAYS) - HEALTHY MONTHLY ACCOUNT SUMMARY
-  const message = 
-`🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
+  const message =
+    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
 *كشف حساب البقالة الدوري | Monthly Khata Statement*
 
 مرحباً *${custName}*،
@@ -1005,7 +1023,7 @@ export async function sendAgingReminderMessage(customer, options = {}) {
   if (!fifoAging) {
     try {
       fifoAging = await FifoEngine.computeCustomerFifo(customer.id, { onlyOpen: true });
-    } catch {}
+    } catch { }
   }
 
   const { tier, message, statementUrl, maxDebtAgeDays } = buildTieredAgingReminderMessage(customer, fifoAging, options);

@@ -305,10 +305,10 @@ export async function updateWhatsAppMessageStatus(db: DbClient, {
   if (!wamid) return false;
   try {
     const normalizedStatus = String(status || '').toUpperCase();
-    const tsIso = timestamp 
+    const tsIso = timestamp
       ? (!isNaN(Number(timestamp)) ? new Date(Number(timestamp) * 1000).toISOString() : new Date(timestamp).toISOString())
       : new Date().toISOString();
-    
+
     let statusSql = '';
     const args: any[] = [normalizedStatus];
 
@@ -350,6 +350,22 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
   const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
   const balance = Number(customer.balance || 0);
 
+  // Idempotency: Skip if onboarding message was already successfully sent
+  try {
+    const existingLog = await db.execute({
+      sql: `SELECT id FROM WhatsAppMessageLog 
+            WHERE customerId = ? 
+              AND messageType = 'ONBOARDING' 
+              AND status IN ('SENT', 'DELIVERED', 'READ') 
+            LIMIT 1`,
+      args: [customerId]
+    });
+    if (existingLog.rows && existingLog.rows.length > 0) {
+      console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message. Skipping duplicate.`);
+      return { success: true, skipped: true, logId: (existingLog.rows[0] as any).id };
+    }
+  } catch {}
+
   if (!phone || String(phone).trim().length < 7) {
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
     await logWhatsAppMessage(db, {
@@ -366,8 +382,8 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
-  const messageText = 
-`🛒 *Layali Askar Coldstore*
+  const messageText =
+    `🛒 *Layali Askar Coldstore*
 
 Hello *${custName}*,
 Your Khata grocery account is now ready!
@@ -448,8 +464,8 @@ export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, cust
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
-  const messageText = 
-`📋 *Layali Askar Coldstore*
+  const messageText =
+    `📋 *Layali Askar Coldstore*
 
 Hello *${custName}*,
 Reminder: Tomorrow is salary / payday.
@@ -523,7 +539,7 @@ export async function runPrePaydayBatch(env: Env, db: DbClient) {
         await db.execute({
           sql: `UPDATE Customer SET last_pre_payday_whatsapp_date = ? WHERE id = ?`,
           args: [todayDateStr, customer.id]
-        }).catch(() => {});
+        }).catch(() => { });
       }
       results.push({
         customerId: customer.id,
@@ -1120,8 +1136,8 @@ export function buildTieredAgingReminderMessage(
   const isWarning = !isDelinquent && (agingRisk === 'WARNING' || maxDebtAgeDays > 30);
 
   if (isDelinquent) {
-    const message = 
-`🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
+    const message =
+      `🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
 *إشعار رسمي: مستحقات متأخرة السداد | URGENT PAYMENT NOTICE*
 
 عناية السيد/السيدة: *${custName}*،
@@ -1167,8 +1183,8 @@ If already paid, please reply with the transfer screenshot to unfreeze your acco
   }
 
   if (isWarning) {
-    const message = 
-`⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
+    const message =
+      `⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
 *تذكير بالسداد قبل دورة الرواتب | Due Date Notice*
 
 مرحباً *${custName}*،
@@ -1215,8 +1231,8 @@ Thank you for your cooperation!
   }
 
   // 🟢 TIER 1: CURRENT DEBT (0–30 DAYS) - HEALTHY MONTHLY ACCOUNT SUMMARY
-  const message = 
-`🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
+  const message =
+    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
 *كشف حساب البقالة الدوري | Monthly Khata Statement*
 
 مرحباً *${custName}*،
@@ -1273,7 +1289,7 @@ export async function sendAgingReminderMessage(
   if (!fifoAging) {
     try {
       fifoAging = await EdgeFifoEngine.computeCustomerFifo(db, customer.id, { onlyOpen: true });
-    } catch {}
+    } catch { }
   }
 
   const { tier, message, statementUrl, maxDebtAgeDays } = buildTieredAgingReminderMessage(customer, fifoAging, options);

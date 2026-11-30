@@ -2410,12 +2410,21 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     window.addEventListener('receipt-barcode-scanned', handleReceiptScan);
     window.addEventListener('hardware-barcode-scan', handleRawHardwareScan);
 
+    const handleCustomerAtCounterEvent = (e: any) => {
+      const arrived = e?.detail?.customer || e?.detail;
+      if (arrived) {
+        setCustomerAtCounter(arrived);
+      }
+    };
+    window.addEventListener('customer-at-counter', handleCustomerAtCounterEvent);
+
     return () => {
       window.removeEventListener('barcode-scan-success', handleScanSuccess);
       window.removeEventListener('barcode-scan-miss', handleScanMiss);
       window.removeEventListener('customer-barcode-scanned', handleCustomerBarcodeScan);
       window.removeEventListener('receipt-barcode-scanned', handleReceiptScan);
       window.removeEventListener('hardware-barcode-scan', handleRawHardwareScan);
+      window.removeEventListener('customer-at-counter', handleCustomerAtCounterEvent);
     };
   }, [bindingProductId, showReceivingDrawer, shiftId, showToast, handleBindBarcode]);
 
@@ -4659,21 +4668,21 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   {/* 3-Tier Debt Aging Badge */}
                   {Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0) > 0 ? (
                     ((customer as any).agingRisk === 'DELINQUENT' || (customer as any).agingRisk === 'CRITICAL' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 60)) ? (
-                      <span 
+                      <span
                         className="px-2 py-0.5 bg-red-600 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs animate-pulse whitespace-nowrap"
                         title={`🔴 Delinquent Debt (61+ Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '>60'} days old. Cashier alert: advise full settlement.`}
                       >
                         <span>🔴 Delinquent ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '61d+'})</span>
                       </span>
                     ) : ((customer as any).agingRisk === 'WARNING' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 30)) ? (
-                      <span 
+                      <span
                         className="px-2 py-0.5 bg-amber-400 text-slate-950 border border-amber-500 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs whitespace-nowrap"
                         title={`🟡 Debt Warning (31–60 Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '31-60'} days old.`}
                       >
                         <span>🟡 Warning ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '31-60d'})</span>
                       </span>
                     ) : (
-                      <span 
+                      <span
                         className="px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs whitespace-nowrap"
                         title="🟢 Current Debt (0–30 Days): Healthy standing"
                       >
@@ -5367,7 +5376,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             onClose={() => setShowCustomersModal(false)}
             customersList={customersList}
             onSelectCustomer={(c) => setCustomer(c)}
-            onCreateCustomer={async (name, cardUid, previousBalance, cardDepositAmount, cardType, paydayDayOfMonth, depositPaymentMode) => {
+            onCreateCustomer={async (name, phone, cardUid, previousBalance, cardDepositAmount, cardType, paydayDayOfMonth, depositPaymentMode) => {
               try {
                 const res = await fetch(`${apiBase}/api/customers`, {
                   method: 'POST',
@@ -5377,6 +5386,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   },
                   body: JSON.stringify({
                     name,
+                    phone: phone || undefined,
                     cardUid: cardUid || undefined,
                     previousBalance: Number(previousBalance) || 0,
                     card_deposit_amount: Number(cardDepositAmount) || 0,
@@ -5390,7 +5400,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   const balNotice = Number(previousBalance) > 0 ? ` with opening balance BD ${Number(previousBalance).toFixed(3)}` : '';
                   const depModeStr = depositPaymentMode === 'CASH_UPFRONT' ? 'Paid Upfront' : 'Due on Payday';
                   const depNotice = Number(cardDepositAmount) > 0 ? ` [Deposit BD ${Number(cardDepositAmount).toFixed(3)} (${depModeStr})]` : '';
-                  showToast(`✅ Customer "${name}" created${balNotice}${cardUid ? ' & NFC linked' : ''}${depNotice}!`, 'success');
+                  const waNotice = phone ? ' 📲 WhatsApp Card Sent!' : '';
+                  showToast(`✅ Customer "${name}" created${balNotice}${cardUid ? ' & NFC linked' : ''}${depNotice}!${waNotice}`, 'success');
                   setNewCustCardUid('');
                   await loadCustomers();
                 } else {

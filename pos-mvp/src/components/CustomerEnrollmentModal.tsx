@@ -8,6 +8,7 @@ export interface CustomerEnrollmentModalProps {
   onSelectCustomer: (customer: Customer) => void;
   onCreateCustomer: (
     name: string,
+    phone?: string,
     cardUid?: string,
     previousBalance?: number,
     cardDepositAmount?: number,
@@ -37,6 +38,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
   setNewCustCardUid,
 }) => {
   const [newCustName, setNewCustName] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
   const [newCustPrevBalance, setNewCustPrevBalance] = useState('');
   const [cardType, setCardType] = useState<'PHYSICAL_NFC' | 'DIGITAL_PASS'>('PHYSICAL_NFC');
   const [depositAmount, setDepositAmount] = useState('3.000');
@@ -69,8 +71,20 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
     const prevBal = parseFloat(newCustPrevBalance);
     const depAmt = cardType === 'DIGITAL_PASS' ? 0 : (parseFloat(depositAmount) || 0);
     const pDay = parseInt(paydayDay) || 28;
+    const rawDigits = newCustPhone.replace(/[^0-9+]/g, '').trim();
+    let cleanPhone: string | undefined = undefined;
+    if (rawDigits.length >= 7) {
+      if (rawDigits.startsWith('+')) {
+        cleanPhone = rawDigits;
+      } else if (rawDigits.startsWith('973')) {
+        cleanPhone = `+${rawDigits}`;
+      } else {
+        cleanPhone = `+973${rawDigits}`;
+      }
+    }
     onCreateCustomer(
       newCustName.trim(),
+      cleanPhone,
       cardType === 'DIGITAL_PASS' ? undefined : (newCustCardUid || undefined),
       !isNaN(prevBal) && prevBal > 0 ? prevBal : 0,
       depAmt,
@@ -79,6 +93,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
       depositPaymentMode
     );
     setNewCustName('');
+    setNewCustPhone('');
     setNewCustPrevBalance('');
     setDepositAmount('3.000');
     setDepositPaymentMode('DEFERRED_PAYDAY');
@@ -364,8 +379,24 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleCreate();
                 }}
-                style={{ flex: 1.5, padding: '10px 14px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', fontWeight: '500' }}
+                style={{ flex: 1.3, padding: '10px 14px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', fontWeight: '500' }}
               />
+              <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#059669', userSelect: 'none' }}>🇧🇭 +973</span>
+                <input
+                  type="tel"
+                  placeholder="3341XXXX (WhatsApp)"
+                  value={newCustPhone}
+                  onChange={(e) => setNewCustPhone(e.target.value.replace(/[^0-9+]/g, '').slice(0, 12))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCreate();
+                  }}
+                  title="Customer WhatsApp mobile for digital Khata card link"
+                  style={{ width: '100%', padding: '10px 14px 10px 65px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '13px', fontFamily: 'monospace', fontWeight: 'bold', color: '#047857' }}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
               <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
                 <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#64748b' }}>BD</span>
                 <input
@@ -385,9 +416,27 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
               <button
                 onClick={handleCreate}
                 disabled={!newCustName.trim()}
-                style={{ backgroundColor: newCustName.trim() ? '#2563eb' : '#94a3b8', color: '#ffffff', padding: '10px 18px', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: newCustName.trim() ? 'pointer' : 'not-allowed', whiteSpace: 'nowrap' }}
+                style={{
+                  backgroundColor: newCustName.trim() ? '#2563eb' : '#94a3b8',
+                  color: '#ffffff',
+                  padding: '10px 20px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontWeight: 'bold',
+                  fontSize: '13px',
+                  cursor: newCustName.trim() ? 'pointer' : 'not-allowed',
+                  whiteSpace: 'nowrap',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
               >
-                Add Customer
+                <span>Add Customer</span>
+                {newCustPhone.trim() && (
+                  <span style={{ fontSize: '10px', background: '#059669', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
+                    📲 Auto-WhatsApp
+                  </span>
+                )}
               </button>
             </div>
             {cardType === 'PHYSICAL_NFC' && depositPaymentMode === 'DEFERRED_PAYDAY' && (parseFloat(depositAmount) || 0) > 0 && (

@@ -12,6 +12,7 @@ import {
 import { ensureRegionalIso, getRegionalIsoString, getRegionalPeriodRange } from '../utils/time.ts';
 import { normalizeNfcUid, stripNfcSeparators, calculateNewBalance, checkCreditLimit } from '../shared/domainRules.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
+import { sendOnboardingMessage } from './whatsapp.ts';
 
 export const khataRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -2455,6 +2456,22 @@ khataRouter.post('/customers', requirePosOrManagerAuth, async (c) => {
     }
 
     await db.batch(statements, 'write');
+
+    // Asynchronously dispatch WhatsApp Onboarding template message (Message 1 of 2: Digital Khata Card Link)
+    if (phone && String(phone).trim().length >= 7) {
+      const onboardingTask = sendOnboardingMessage(c.env, db, {
+        id,
+        name,
+        phone,
+        balance: totalStartingBalance
+      }).catch((waErr: any) => {
+        console.error(`⚠️ [WhatsApp Onboarding Failed for ${name} (+${phone})]:`, waErr?.message || waErr);
+      });
+
+      if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+        c.executionCtx.waitUntil(onboardingTask);
+      }
+    }
 
     return c.json({
       success: true,

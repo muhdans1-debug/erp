@@ -166,6 +166,11 @@ export async function resolveCustomerSession() {
     } catch {}
   }
 
+  // Disallow demo/sample accounts from locking real user sessions
+  if (customerId === 'CUST-8492' || customerId === 'demo' || (typeof customerId === 'string' && customerId.startsWith('demo_'))) {
+    customerId = null;
+  }
+
   // Auto-heal: If found in any layer, re-write to all layers so they stay synchronized
   if (customerId) {
     persistCustomerSession(customerId).catch(() => {});

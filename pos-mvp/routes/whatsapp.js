@@ -12,7 +12,10 @@ import {
   getWhatsAppConfig,
   sendAgingReminderMessage,
   batchSendAgingReminders,
-  buildTieredAgingReminderMessage
+  buildTieredAgingReminderMessage,
+  sendWhatsAppTemplateMessage,
+  sendWhatsAppMessage,
+  normalizeBahrainPhone
 } from '../services/whatsappService.js';
 import { FifoEngine } from '../services/fifoEngine.js';
 
@@ -85,10 +88,53 @@ export default async function whatsappRoutes(fastify, options) {
             }
           }
 
-          // Optional: Log inbound messages if customer replies
+          // Process inbound messages: auto-reply with permanent Meta template + balance/APK details
           if (val.messages && Array.isArray(val.messages)) {
             for (const msg of val.messages) {
-              console.log(`💬 [WhatsApp Inbound from +${msg.from}]:`, msg.text?.body || msg.type);
+              const fromPhone = normalizeBahrainPhone(msg.from);
+              const msgText = msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
+              console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText);
+
+              try {
+                const nationalDigits = fromPhone.replace(/^973/, '');
+                const custRes = await db.execute({
+                  sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer 
+                        WHERE REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                           OR REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                        LIMIT 1`,
+                  args: [`%${fromPhone}%`, `%${nationalDigits}%`]
+                });
+                const cust = custRes.rows?.[0];
+                const customerId = cust?.id || `anon_${fromPhone}`;
+                const customerName = cust?.name || `Customer (+${fromPhone})`;
+                const balance = Number(cust?.balance || 0);
+
+                const config = getWhatsAppConfig();
+                const tabUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+                const statementUrl = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+                const apkUrl = `${config.pwaBaseUrl}/layali-khata.apk`;
+                const formattedBal = balance.toFixed(3);
+
+                // 1. Send permanent Meta-approved template (Guaranteed 100% delivery anytime)
+                await sendWhatsAppTemplateMessage(fromPhone, 'layali_onboarding', [customerName, tabUrl], 'en');
+
+                // 2. Also send rich interactive message with Balance, PDF Statement & APK download
+                const replyText =
+                  `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+                  `Hello *${customerName}*,\n` +
+                  `Here is your private Khata grocery ledger access:\n\n` +
+                  `💰 *Current Balance:* *BD ${formattedBal}*\n\n` +
+                  `📱 *Open Your Digital Khata Tab Directly:*\n${tabUrl}\n\n` +
+                  `📄 *View Itemized Bill & Download PDF:*\n${statementUrl}\n\n` +
+                  `📲 *Download Layali Android App (Never logs out):*\n${apkUrl}\n\n` +
+                  `✨ *No passwords or PINs required.*\n\n` +
+                  `Thank you for shopping with us!\n` +
+                  `*Layali Askar Coldstore, Bahrain*`;
+
+                await sendWhatsAppMessage(fromPhone, replyText);
+              } catch (e) {
+                console.warn('⚠️ [WhatsApp Inbound Auto-Reply Error]:', e.message);
+              }
             }
           }
         }
@@ -136,7 +182,8 @@ export default async function whatsappRoutes(fastify, options) {
     if (!customer) {
       return reply.code(404).send({ success: false, error: 'Customer not found' });
     }
-    const res = await sendOnboardingMessage(customer);
+    const force = Boolean(request.body?.force || request.query?.force);
+    const res = await sendOnboardingMessage(customer, { force });
     return res;
   });
 

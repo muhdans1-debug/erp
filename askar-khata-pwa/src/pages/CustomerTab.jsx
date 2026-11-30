@@ -53,6 +53,7 @@ import {
 import BenefitPayModal from '../components/BenefitPayModal';
 import { generateBenefitPayPayload } from '../utils/benefitPay';
 import { persistCustomerSession } from '../utils/persistentVault';
+import { apiUrl, resilientApiFetch } from '../utils/apiConfig';
 
 const STORE_PHONE = '+97317000000';
 const STORE_WHATSAPP = '97336000000';
@@ -493,6 +494,10 @@ export default function CustomerTab() {
     if (isDevSession || !boundCustomerId || !customerId || boundCustomerId === customerId) {
       return false;
     }
+    // Never lock if the previously stored ID is a demo/sample account
+    if (boundCustomerId === 'CUST-8492' || boundCustomerId === 'demo' || boundCustomerId.startsWith('demo')) {
+      return false;
+    }
     try {
       const cached = localStorage.getItem(`khata_tab_cache_${boundCustomerId}`) || localStorage.getItem(`khata_tab_cache_${customerId}`);
       if (cached) {
@@ -503,7 +508,7 @@ export default function CustomerTab() {
           return false;
         }
       }
-    } catch {}
+    } catch { }
     return true;
   }, [boundCustomerId, customerId, isDevSession]);
 
@@ -522,7 +527,7 @@ export default function CustomerTab() {
         const cached = localStorage.getItem(`khata_tab_cache_${customerId}`);
         if (cached) return JSON.parse(cached);
       }
-    } catch {}
+    } catch { }
     return null;
   });
   const ledgerRef = useRef(ledger);
@@ -669,7 +674,7 @@ export default function CustomerTab() {
       };
       playTone(587.33, 0.0, 0.12); // D5
       playTone(880.00, 0.1, 0.25); // A5
-    } catch {}
+    } catch { }
   }, []);
 
   // Live Push / Web Notification Enabled state (persisted in localStorage, default ON)
@@ -714,7 +719,7 @@ export default function CustomerTab() {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate([120, 60, 120]);
       }
-    } catch {}
+    } catch { }
 
     // 3. Floating emerald high-contrast alert toast
     const alertAmount = Number(tx.amount || 0);
@@ -753,7 +758,7 @@ export default function CustomerTab() {
           new Notification(notifTitle, notifOptions);
         }
       }
-    } catch {}
+    } catch { }
   }, [lang, playTxChime]);
 
   // Toggle Live Notifications On/Off
@@ -762,7 +767,7 @@ export default function CustomerTab() {
     setIsNotifEnabled(nextState);
     try {
       localStorage.setItem('khata_live_notifications', String(nextState));
-    } catch {}
+    } catch { }
 
     if (nextState) {
       if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -770,7 +775,7 @@ export default function CustomerTab() {
           try {
             const perm = await Notification.requestPermission();
             setNotifPermission(perm);
-          } catch {}
+          } catch { }
         }
       }
       playTxChime();
@@ -778,7 +783,7 @@ export default function CustomerTab() {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           navigator.vibrate(60);
         }
-      } catch {}
+      } catch { }
       setLiveTxAlert({
         title: t.notifActivatedToast,
         message: t.notifActivatedToastDesc,
@@ -791,7 +796,7 @@ export default function CustomerTab() {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           navigator.vibrate(30);
         }
-      } catch {}
+      } catch { }
     }
   }, [isNotifEnabled, playTxChime, t.notifActivatedToast, t.notifActivatedToastDesc]);
 
@@ -824,14 +829,15 @@ export default function CustomerTab() {
         ...deviceAuthHeaders
       };
 
-      const res = await fetch(`/api/khata/${encodeURIComponent(customerId)}/tab`, {
+      const tabPath = `/api/khata/${encodeURIComponent(customerId)}/tab`;
+      const res = await resilientApiFetch(tabPath, {
         headers,
         signal: signal instanceof AbortSignal ? signal : undefined
       });
 
       let finalRes = res;
       if (res.status === 401 || res.status === 403) {
-        finalRes = await fetch(`/api/khata/${encodeURIComponent(customerId)}/tab`, {
+        finalRes = await resilientApiFetch(tabPath, {
           headers: { 'Content-Type': 'application/json' },
           signal: signal instanceof AbortSignal ? signal : undefined
         });
@@ -914,12 +920,12 @@ export default function CustomerTab() {
           const bindId = customerRecord.id || customerId;
           persistCustomerSession(bindId);
           createReceiptDeviceToken(bindId);
-        } catch {}
+        } catch { }
       }
 
       try {
         localStorage.setItem(`khata_tab_cache_${customerId}`, JSON.stringify(customerRecord));
-      } catch {}
+      } catch { }
     } catch (err) {
       if (err.name === 'AbortError') return;
       try {
@@ -929,8 +935,8 @@ export default function CustomerTab() {
           setIsOffline(true);
           return;
         }
-      } catch {}
-      if (customerId === 'demo' || searchParams.get('mock') === '1' || !ledgerRef.current) {
+      } catch { }
+      if (customerId === 'demo' || searchParams.get('mock') === '1') {
         setLedger(DEMO_FALLBACK);
       } else {
         setError(err.message || 'Cannot reach central Khata ledger.');
@@ -948,7 +954,7 @@ export default function CustomerTab() {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate(25);
       }
-    } catch {}
+    } catch { }
 
     const startTime = Date.now();
     try {
@@ -1000,7 +1006,7 @@ export default function CustomerTab() {
                 fetchLedger();
               }
             }
-          } catch {}
+          } catch { }
         };
         socket.onclose = () => {
           if (!isCleanedUp) {
@@ -1010,7 +1016,7 @@ export default function CustomerTab() {
         socket.onerror = () => {
           if (socket) socket.close();
         };
-      } catch {}
+      } catch { }
     };
 
     connectWs();
@@ -1063,7 +1069,7 @@ export default function CustomerTab() {
         fetchLedger();
         try {
           window.history.replaceState({}, '', window.location.pathname);
-        } catch {}
+        } catch { }
       }, 2000);
       return () => clearTimeout(pollTimer);
     }
@@ -1088,7 +1094,7 @@ export default function CustomerTab() {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate([60, 40, 60]);
       }
-    } catch {}
+    } catch { }
 
     const payload = JSON.stringify({
       customerId: ledger?.id || customerId,
@@ -1116,10 +1122,10 @@ export default function CustomerTab() {
     // 3. Local store LAN master if reachable
     const localPromise = (typeof window !== 'undefined' && window.location.protocol === 'http:')
       ? fetch('http://192.168.8.7:3000/api/khata/present-at-counter', {
-          method: 'POST',
-          headers,
-          body: payload
-        }).catch(() => null)
+        method: 'POST',
+        headers,
+        body: payload
+      }).catch(() => null)
       : Promise.resolve(null);
 
     try {
@@ -1127,7 +1133,7 @@ export default function CustomerTab() {
         Promise.all([edgePromise, vercelPromise, localPromise]),
         new Promise(r => setTimeout(r, 1200))
       ]);
-    } catch {}
+    } catch { }
 
     setBeaconStatus('SENT');
     setCounterSecondsLeft(90);
@@ -1144,7 +1150,7 @@ export default function CustomerTab() {
     if (!window.confirm(confirmMsg)) return;
 
     try {
-      const res = await fetch(`/api/khata/${encodeURIComponent(ledger.id || customerId)}/freeze`, {
+      const res = await fetch(apiUrl(`/api/khata/${encodeURIComponent(ledger.id || customerId)}/freeze`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ freeze: isCurrentlyActive })
@@ -1156,7 +1162,7 @@ export default function CustomerTab() {
         setLedger(updated);
         try {
           localStorage.setItem(`khata_tab_cache_${customerId}`, JSON.stringify(updated));
-        } catch {}
+        } catch { }
       } else {
         alert(result.error || 'Failed to update account freeze state');
       }
@@ -1411,7 +1417,7 @@ export default function CustomerTab() {
 
     try {
       setPaying(true);
-      const res = await fetch('/api/checkout/init', {
+      const res = await fetch(apiUrl('/api/checkout/init'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1554,6 +1560,17 @@ export default function CustomerTab() {
             <ShieldCheck className="w-5 h-5" />
             <span>Return to My Khata</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              persistCustomerSession(customerId);
+              window.location.reload();
+            }}
+            className="w-full mt-3 py-3.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 font-bold rounded-2xl text-xs transition cursor-pointer flex items-center justify-center gap-2"
+          >
+            <Unlock className="w-4 h-4" />
+            <span>Switch Device to this Account</span>
+          </button>
         </div>
       </div>
     );
@@ -1614,7 +1631,7 @@ export default function CustomerTab() {
   if (loading || !ledger) {
     return (
       <div className="min-h-screen bg-[#000000] text-white flex flex-col items-center justify-between p-4 animate-pulse">
-        <header 
+        <header
           style={{ paddingTop: 'max(14px, calc(env(safe-area-inset-top, 0px) + 8px))' }}
           className="w-full max-w-md flex items-center justify-between pb-2"
         >
@@ -1675,7 +1692,7 @@ export default function CustomerTab() {
       {/* ─────────────────────────────────────────────────────────────
           2. APEX BAR (Header: Hamburger Menu, Brand & Privacy Eye)
           ───────────────────────────────────────────────────────────── */}
-      <header 
+      <header
         style={{ paddingTop: 'max(14px, calc(env(safe-area-inset-top, 0px) + 8px))' }}
         className="w-full max-w-md px-4 pb-3 flex items-center justify-between shrink-0 border-b border-white/[0.08] bg-[#0A0A0A]/95 backdrop-blur-xl z-30"
       >
@@ -1712,15 +1729,13 @@ export default function CustomerTab() {
             type="button"
             onClick={handleManualRefresh}
             disabled={isSyncing}
-            className={`w-9 h-9 rounded-2xl bg-white/10 hover:bg-white/15 active:scale-95 border border-white/15 flex items-center justify-center text-white transition cursor-pointer shrink-0 ${
-              isSyncing ? 'opacity-80 pointer-events-none' : ''
-            }`}
+            className={`w-9 h-9 rounded-2xl bg-white/10 hover:bg-white/15 active:scale-95 border border-white/15 flex items-center justify-center text-white transition cursor-pointer shrink-0 ${isSyncing ? 'opacity-80 pointer-events-none' : ''
+              }`}
             title="Refresh Ledger"
           >
             <RotateCw
-              className={`w-3.5 h-3.5 transition-colors duration-200 ${
-                isSyncing ? 'animate-spin text-[#0071E3]' : 'text-neutral-300'
-              }`}
+              className={`w-3.5 h-3.5 transition-colors duration-200 ${isSyncing ? 'animate-spin text-[#0071E3]' : 'text-neutral-300'
+                }`}
             />
           </button>
           <button
@@ -1728,7 +1743,7 @@ export default function CustomerTab() {
             onClick={() => {
               setHideBalance(prev => {
                 const next = !prev;
-                try { localStorage.setItem('khata_hide_balance', String(next)); } catch {}
+                try { localStorage.setItem('khata_hide_balance', String(next)); } catch { }
                 return next;
               });
             }}
@@ -1791,11 +1806,10 @@ export default function CustomerTab() {
                 key={type}
                 type="button"
                 onClick={() => setAllTxTypeFilter(type)}
-                className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition cursor-pointer border ${
-                  allTxTypeFilter === type
+                className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition cursor-pointer border ${allTxTypeFilter === type
                     ? 'bg-[#0071E3] text-white border-[#0071E3]'
                     : 'bg-white/5 hover:bg-white/10 text-neutral-400 border-white/10'
-                }`}
+                  }`}
               >
                 {type === 'ALL' ? t.filterAll : type === 'PURCHASE' ? t.filterPurchases : t.filterPayments}
               </button>
@@ -1818,7 +1832,7 @@ export default function CustomerTab() {
                       const isPurchase = !isDeposit && (tx.type === 'PURCHASE' || tx.type === 'CHARGE');
                       const isMessSplit = !isDeposit && Boolean(
                         tx.subledger_type === 'MESS_SHARE' ||
-                        tx.mess_id || 
+                        tx.mess_id ||
                         tx.is_mess_split ||
                         tx.group_total ||
                         (tx.reference && tx.reference.toLowerCase().includes('mess split'))
@@ -1835,21 +1849,20 @@ export default function CustomerTab() {
                           className="p-3.5 hover:bg-white/[0.04] active:bg-white/[0.08] transition cursor-pointer flex items-center justify-between gap-3"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
-                              isDeferredDeposit 
-                                ? 'bg-amber-500/20 text-amber-400 border-amber-500/40' 
+                            <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${isDeferredDeposit
+                                ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                                 : isDepositHeld
                                   ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                                  : isPurchase 
+                                  : isPurchase
                                     ? (isMessSplit ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/40' : 'bg-[#0071E3]/20 text-[#0071E3] border-[#0071E3]/40')
                                     : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                            }`}>
+                              }`}>
                               {isDeposit ? <ShieldCheck className="w-4 h-4" /> : isPurchase ? (isMessSplit ? <Users className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />) : <CreditCard className="w-4 h-4" />}
                             </div>
                             <div className="min-w-0">
                               <span className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
                                 <span>
-                                  {isDeferredDeposit 
+                                  {isDeferredDeposit
                                     ? (lang === 'ar' ? 'تأمين بطاقة الائتمان (مؤجل ليوم الراتب)' : 'Card Security Deposit (Payable on Payday)')
                                     : isDepositHeld
                                       ? (lang === 'ar' ? 'تأمين البطاقة في صندوق الأمانات' : 'Card Security Deposit (Held in Trust)')
@@ -1881,15 +1894,14 @@ export default function CustomerTab() {
                                 </span>
                               </>
                             ) : (
-                              <span className={`text-xs font-black font-mono block ${
-                                isDeferredDeposit 
-                                  ? 'text-amber-400' 
-                                  : isDepositHeld 
-                                    ? 'text-emerald-400' 
-                                    : isPurchase 
-                                      ? 'text-white' 
+                              <span className={`text-xs font-black font-mono block ${isDeferredDeposit
+                                  ? 'text-amber-400'
+                                  : isDepositHeld
+                                    ? 'text-emerald-400'
+                                    : isPurchase
+                                      ? 'text-white'
                                       : 'text-emerald-400'
-                              }`}>
+                                }`}>
                                 {isDeposit ? `BD ${depositAmountVal}` : `${isPurchase ? '' : '-'}BD ${Number(tx.amount || 0).toFixed(3)}`}
                               </span>
                             )}
@@ -1915,7 +1927,7 @@ export default function CustomerTab() {
            MAIN 3D CARD HERO & GOOGLE PAY RECENT 10 VIEW
            ═════════════════════════════════════════════════════════════ */
         <main className="w-full max-w-md flex-1 flex flex-col justify-between px-4 py-3 space-y-4">
-          
+
           {/* Offline Warning */}
           {isOffline && (
             <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-amber-300 text-xs font-semibold flex items-center gap-2 justify-center">
@@ -1976,9 +1988,8 @@ export default function CustomerTab() {
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden'
               }}
-              className={`overflow-hidden backdrop-blur-2xl border relative z-20 h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-grab active:cursor-grabbing select-none ${
-                cards.length > 1 ? 'w-[calc(100%-28px)] mx-auto' : 'w-full'
-              }`}
+              className={`overflow-hidden backdrop-blur-2xl border relative z-20 h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-grab active:cursor-grabbing select-none ${cards.length > 1 ? 'w-[calc(100%-28px)] mx-auto' : 'w-full'
+                }`}
             >
               {/* Specular Laser Edge Highlight & Chamfer Ring */}
               <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
@@ -2146,13 +2157,12 @@ export default function CustomerTab() {
                           {activeCard.type === 'PERSONAL' && (
                             <div className="flex items-center justify-between text-[10px] font-mono mt-2 pt-1.5 border-t border-white/10">
                               <span className="text-neutral-400 font-medium">Card Security Deposit:</span>
-                              <span className={`font-black text-xs uppercase tracking-wider ${
-                                activeCard.depositStatus === 'HELD' || activeCard.depositStatus === 'HELD_IN_TRUST'
+                              <span className={`font-black text-xs uppercase tracking-wider ${activeCard.depositStatus === 'HELD' || activeCard.depositStatus === 'HELD_IN_TRUST'
                                   ? 'text-emerald-400'
                                   : (activeCard.depositStatus === 'IN_CREDIT' || activeCard.depositStatus === 'DEFERRED_CREDIT' || activeCard.depositStatus === 'DEFERRED_PAYDAY' || Number(activeCard.depositInCredit || 0) > 0)
                                     ? 'text-amber-400'
                                     : 'text-slate-400'
-                              }`}>
+                                }`}>
                                 {activeCard.depositStatus === 'HELD' || activeCard.depositStatus === 'HELD_IN_TRUST'
                                   ? `Deposited (BD ${Number(activeCard.depositAmount || 0).toFixed(3)})`
                                   : (activeCard.depositStatus === 'IN_CREDIT' || activeCard.depositStatus === 'DEFERRED_CREDIT' || activeCard.depositStatus === 'DEFERRED_PAYDAY' || Number(activeCard.depositInCredit || 0) > 0)
@@ -2186,9 +2196,8 @@ export default function CustomerTab() {
                               aria-selected={isActive}
                               role="tab"
                             >
-                              <span className={`block w-2 h-2 rounded-full transition-all duration-300 ease-out ${
-                                isActive ? 'bg-[#0071E3] shadow-[0_0_8px_#0071E3]' : 'bg-white/25 group-hover:bg-white/45'
-                              }`} />
+                              <span className={`block w-2 h-2 rounded-full transition-all duration-300 ease-out ${isActive ? 'bg-[#0071E3] shadow-[0_0_8px_#0071E3]' : 'bg-white/25 group-hover:bg-white/45'
+                                }`} />
                             </button>
                           );
                         })}
@@ -2210,8 +2219,8 @@ export default function CustomerTab() {
                             : activeCard.balance < -0.0005
                               ? (lang === 'ar' ? 'رصيد إيداع متاح • الحساب مسدد بالكامل' : 'Advance Credit Active • Fully Settled')
                               : (activeCard.type === 'MASTER'
-                              ? (lang === 'ar' ? 'سداد المجموع بالكامل • فوري+' : 'Settle Total Balance • Fawri+')
-                              : (lang === 'ar' ? 'سداد فوري (Fawri+)' : 'Pay Fawri+'))}
+                                ? (lang === 'ar' ? 'سداد المجموع بالكامل • فوري+' : 'Settle Total Balance • Fawri+')
+                                : (lang === 'ar' ? 'سداد فوري (Fawri+)' : 'Pay Fawri+'))}
                         </span>
                       </button>
                     </div>
@@ -2268,11 +2277,10 @@ export default function CustomerTab() {
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setPassFormat('EAN13'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                          passFormat === 'EAN13'
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'EAN13'
                             ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
                             : 'text-white/70 hover:text-white'
-                        }`}
+                          }`}
                       >
                         <BarcodeIcon className="w-3 h-3" />
                         <span>EAN-13</span>
@@ -2280,11 +2288,10 @@ export default function CustomerTab() {
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setPassFormat('CODE128'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                          passFormat === 'CODE128'
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'CODE128'
                             ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
                             : 'text-white/70 hover:text-white'
-                        }`}
+                          }`}
                       >
                         <BarcodeIcon className="w-3 h-3" />
                         <span>Code 128</span>
@@ -2292,11 +2299,10 @@ export default function CustomerTab() {
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setPassFormat('QR'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                          passFormat === 'QR'
+                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'QR'
                             ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
                             : 'text-white/70 hover:text-white'
-                        }`}
+                          }`}
                       >
                         <QrCode className="w-3 h-3" />
                         <span>2D QR</span>
@@ -2577,7 +2583,7 @@ export default function CustomerTab() {
                   const isPurchase = !isDeposit && (tx.type === 'PURCHASE' || tx.type === 'CHARGE');
                   const isMessSplit = !isDeposit && Boolean(
                     tx.subledger_type === 'MESS_SHARE' ||
-                    tx.mess_id || 
+                    tx.mess_id ||
                     tx.is_mess_split ||
                     tx.group_total ||
                     (tx.reference && tx.reference.toLowerCase().includes('mess split'))
@@ -2594,21 +2600,20 @@ export default function CustomerTab() {
                       className="p-3.5 hover:bg-white/[0.04] active:bg-white/[0.08] transition cursor-pointer flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
-                          isDeferredDeposit 
-                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40' 
+                        <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${isDeferredDeposit
+                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                             : isDepositHeld
                               ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                              : isPurchase 
+                              : isPurchase
                                 ? (isMessSplit ? 'bg-indigo-500/20 text-indigo-400 border-indigo-500/40' : 'bg-[#0071E3]/20 text-[#0071E3] border-[#0071E3]/40')
                                 : 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                        }`}>
+                          }`}>
                           {isDeposit ? <ShieldCheck className="w-4 h-4" /> : isPurchase ? (isMessSplit ? <Users className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />) : <CreditCard className="w-4 h-4" />}
                         </div>
                         <div className="min-w-0">
                           <span className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
                             <span>
-                              {isDeferredDeposit 
+                              {isDeferredDeposit
                                 ? (lang === 'ar' ? 'تأمين بطاقة الائتمان (مؤجل ليوم الراتب)' : 'Card Security Deposit (Payable on Payday)')
                                 : isDepositHeld
                                   ? (lang === 'ar' ? 'تأمين البطاقة في صندوق الأمانات' : 'Card Security Deposit (Held in Trust)')
@@ -2640,15 +2645,14 @@ export default function CustomerTab() {
                             </span>
                           </>
                         ) : (
-                          <span className={`text-xs font-black font-mono block ${
-                            isDeferredDeposit 
-                              ? 'text-amber-400' 
-                              : isDepositHeld 
-                                ? 'text-emerald-400' 
-                                : isPurchase 
-                                  ? 'text-white' 
+                          <span className={`text-xs font-black font-mono block ${isDeferredDeposit
+                              ? 'text-amber-400'
+                              : isDepositHeld
+                                ? 'text-emerald-400'
+                                : isPurchase
+                                  ? 'text-white'
                                   : 'text-emerald-400'
-                          }`}>
+                            }`}>
                             {isDeposit ? `BD ${depositAmountVal}` : `${isPurchase ? '' : '-'}BD ${Number(tx.amount || 0).toFixed(3)}`}
                           </span>
                         )}
@@ -2678,26 +2682,23 @@ export default function CustomerTab() {
           5. HAMBURGER SLIDE-OUT DRAWER (0ms GPU Motion, bg-black/80)
           ───────────────────────────────────────────────────────────── */}
       <div
-        className={`fixed inset-0 z-50 flex transition-all duration-200 ${
-          isDrawerOpen ? 'pointer-events-auto visible opacity-100' : 'pointer-events-none invisible opacity-0'
-        }`}
+        className={`fixed inset-0 z-50 flex transition-all duration-200 ${isDrawerOpen ? 'pointer-events-auto visible opacity-100' : 'pointer-events-none invisible opacity-0'
+          }`}
         aria-hidden={!isDrawerOpen}
       >
         {/* Backdrop (Dark Overlay, No Heavy Blur Filter to Avoid WebKit Stall) */}
         <div
           onClick={() => setIsDrawerOpen(false)}
           onPointerDown={() => setIsDrawerOpen(false)}
-          className={`fixed inset-0 bg-black/80 transition-opacity duration-200 ease-out ${
-            isDrawerOpen ? 'opacity-100' : 'opacity-0'
-          }`}
+          className={`fixed inset-0 bg-black/80 transition-opacity duration-200 ease-out ${isDrawerOpen ? 'opacity-100' : 'opacity-0'
+            }`}
         />
 
         {/* Drawer Sheet */}
         <div
           dir={isRtl ? 'rtl' : 'ltr'}
-          className={`relative w-[85%] max-w-[340px] h-full bg-[#121214] border-r border-white/10 z-50 flex flex-col justify-between p-5 shadow-2xl overflow-y-auto transition-transform duration-200 ease-out transform ${
-            isDrawerOpen ? 'translate-x-0' : (isRtl ? 'translate-x-full' : '-translate-x-full')
-          }`}
+          className={`relative w-[85%] max-w-[340px] h-full bg-[#121214] border-r border-white/10 z-50 flex flex-col justify-between p-5 shadow-2xl overflow-y-auto transition-transform duration-200 ease-out transform ${isDrawerOpen ? 'translate-x-0' : (isRtl ? 'translate-x-full' : '-translate-x-full')
+            }`}
           style={{ willChange: 'transform' }}
         >
           <div className="space-y-4">
@@ -2770,11 +2771,10 @@ export default function CustomerTab() {
                 <button
                   type="button"
                   onClick={handleToggleFreeze}
-                  className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border ${
-                    activeCard.isFrozen
+                  className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border ${activeCard.isFrozen
                       ? 'bg-rose-500 text-white border-rose-400'
                       : 'bg-white/10 hover:bg-white/20 text-neutral-200 border-white/15'
-                  }`}
+                    }`}
                 >
                   {activeCard.isFrozen ? 'Unfreeze' : 'Freeze'}
                 </button>
@@ -2785,26 +2785,24 @@ export default function CustomerTab() {
             <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <ShieldCheck className={`w-4 h-4 ${
-                    ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST' 
-                      ? 'text-emerald-400' 
+                  <ShieldCheck className={`w-4 h-4 ${ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
+                      ? 'text-emerald-400'
                       : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
-                        ? 'text-rose-400' 
+                        ? 'text-rose-400'
                         : 'text-slate-400'
-                  }`} />
+                    }`} />
                   <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-neutral-300">
                     {lang === 'ar' ? 'تأمين البطاقة الذكية' : 'Card Security Deposit'}
                   </span>
                 </div>
-                <span className={`text-xs font-black uppercase tracking-wider ${
-                  ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
-                    ? 'text-emerald-400' 
+                <span className={`text-xs font-black uppercase tracking-wider ${ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
+                    ? 'text-emerald-400'
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
                       ? 'text-amber-400'
                       : 'text-slate-400'
-                }`}>
+                  }`}>
                   {ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
-                    ? 'Deposited' 
+                    ? 'Deposited'
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
                       ? 'Credit Deposit'
                       : 'No Deposit'}
@@ -2820,13 +2818,12 @@ export default function CustomerTab() {
               </div>
               <div className="flex items-center justify-between text-[11px] text-neutral-400">
                 <span>{lang === 'ar' ? 'حالة السداد والراتب' : 'Deposit Settlement'}:</span>
-                <span className={`font-mono font-bold ${
-                  ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST' 
-                    ? 'text-emerald-300' 
+                <span className={`font-mono font-bold ${ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
+                    ? 'text-emerald-300'
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
-                      ? 'text-amber-300' 
+                      ? 'text-amber-300'
                       : 'text-slate-400'
-                }`}>
+                  }`}>
                   {ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
                     ? (lang === 'ar' ? 'محفوظ كأمانة مستردة' : 'Paid (Custodial Collateral)')
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
@@ -2845,16 +2842,14 @@ export default function CustomerTab() {
             </div>
 
             {/* 🔔 LIVE TRANSACTION NOTIFICATIONS & ALERT TOGGLE (User Request) */}
-            <div className={`p-3.5 rounded-2xl border transition-all ${
-              isNotifEnabled 
+            <div className={`p-3.5 rounded-2xl border transition-all ${isNotifEnabled
                 ? 'bg-gradient-to-r from-emerald-950/40 via-emerald-900/20 to-emerald-950/40 border-emerald-500/50 shadow-[0_0_20px_rgba(16,185,129,0.2)]'
                 : 'bg-white/[0.03] border-white/10'
-            }`}>
+              }`}>
               <div className="flex items-center justify-between mb-2.5">
                 <div className="flex items-center gap-2.5">
-                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center transition ${
-                    isNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-sm' : 'bg-white/10 text-neutral-400'
-                  }`}>
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center transition ${isNotifEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-sm' : 'bg-white/10 text-neutral-400'
+                    }`}>
                     {isNotifEnabled ? <BellRing className="w-4 h-4 animate-pulse" /> : <BellOff className="w-4 h-4" />}
                   </div>
                   <div>
@@ -2862,9 +2857,8 @@ export default function CustomerTab() {
                       <span className="text-xs font-black text-white block">
                         {t.notifTitle}
                       </span>
-                      <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full uppercase ${
-                        isNotifEnabled ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-500/40' : 'bg-neutral-800 text-neutral-400'
-                      }`}>
+                      <span className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full uppercase ${isNotifEnabled ? 'bg-emerald-500/30 text-emerald-300 border border-emerald-500/40' : 'bg-neutral-800 text-neutral-400'
+                        }`}>
                         {isNotifEnabled ? 'ON' : 'OFF'}
                       </span>
                     </div>
@@ -2880,11 +2874,10 @@ export default function CustomerTab() {
                   type="button"
                   id="toggle-notifications-btn"
                   onClick={handleToggleNotifications}
-                  className={`col-span-3 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 border ${
-                    isNotifEnabled
+                  className={`col-span-3 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95 border ${isNotifEnabled
                       ? 'bg-emerald-500 hover:bg-emerald-400 text-white border-emerald-400 shadow-md'
                       : 'bg-white/10 hover:bg-white/20 text-neutral-200 border-white/15'
-                  }`}
+                    }`}
                 >
                   <Bell className="w-3.5 h-3.5" />
                   <span>{isNotifEnabled ? t.notifTurnOff : t.notifTurnOn}</span>
@@ -2942,9 +2935,8 @@ export default function CustomerTab() {
                     key={code}
                     type="button"
                     onClick={() => setLang(code)}
-                    className={`py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
-                      lang === code ? 'bg-[#0071E3] text-white shadow-xs' : 'text-neutral-400 hover:text-white'
-                    }`}
+                    className={`py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${lang === code ? 'bg-[#0071E3] text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                      }`}
                   >
                     {code === 'en' ? 'English' : code === 'ar' ? 'العربية' : 'മലയാളം'}
                   </button>
@@ -2981,7 +2973,7 @@ export default function CustomerTab() {
           6. LAYALI COUNTER PASS MODAL (PAY WITHOUT CARD REFERENCE)
           ───────────────────────────────────────────────────────────── */}
       {showCounterPass && (
-        <div 
+        <div
           style={{ paddingTop: 'max(16px, calc(env(safe-area-inset-top, 0px) + 16px))' }}
           className="fixed inset-0 z-[10000] bg-black/95 flex flex-col items-center justify-center p-4 animate-in fade-in duration-200"
         >
@@ -3002,11 +2994,10 @@ export default function CustomerTab() {
               <button
                 type="button"
                 onClick={() => setPassFormat('EAN13')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                  passFormat === 'EAN13'
+                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'EAN13'
                     ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
                     : 'text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 <BarcodeIcon className="w-3.5 h-3.5" />
                 <span>EAN-13</span>
@@ -3014,11 +3005,10 @@ export default function CustomerTab() {
               <button
                 type="button"
                 onClick={() => setPassFormat('CODE128')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                  passFormat === 'CODE128'
+                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'CODE128'
                     ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
                     : 'text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 <BarcodeIcon className="w-3.5 h-3.5" />
                 <span>Code 128</span>
@@ -3026,11 +3016,10 @@ export default function CustomerTab() {
               <button
                 type="button"
                 onClick={() => setPassFormat('QR')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${
-                  passFormat === 'QR'
+                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'QR'
                     ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
                     : 'text-slate-400 hover:text-white'
-                }`}
+                  }`}
               >
                 <QrCode className="w-3.5 h-3.5" />
                 <span>2D QR</span>
@@ -3269,16 +3258,16 @@ export default function CustomerTab() {
             </div>
 
             {(() => {
-              const isDep = selectedReceipt.subledger_type === 'DEPOSIT_DEFERRED' || 
-                            selectedReceipt.type === 'DEPOSIT_DEFERRED' || 
-                            selectedReceipt.type === 'CARD_DEPOSIT' || 
-                            selectedReceipt.type === 'DEPOSIT_COLLECTED' || 
-                            selectedReceipt.subledger_type === 'DEPOSIT' ||
-                            (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('card security deposit'));
+              const isDep = selectedReceipt.subledger_type === 'DEPOSIT_DEFERRED' ||
+                selectedReceipt.type === 'DEPOSIT_DEFERRED' ||
+                selectedReceipt.type === 'CARD_DEPOSIT' ||
+                selectedReceipt.type === 'DEPOSIT_COLLECTED' ||
+                selectedReceipt.subledger_type === 'DEPOSIT' ||
+                (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('card security deposit'));
               const isDepDef = selectedReceipt.subledger_type === 'DEPOSIT_DEFERRED' || selectedReceipt.type === 'DEPOSIT_DEFERRED' || (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('payday'));
               const isMessSplit = !isDep && Boolean(
                 selectedReceipt.subledger_type === 'MESS_SHARE' ||
-                selectedReceipt.mess_id || 
+                selectedReceipt.mess_id ||
                 selectedReceipt.is_mess_split ||
                 selectedReceipt.group_total ||
                 (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('mess split'))
@@ -3342,7 +3331,7 @@ export default function CustomerTab() {
                         </span>
                       </div>
                       <p className="text-[11px] text-neutral-400 font-sans leading-relaxed pt-1 border-t border-slate-800/80">
-                        {isDepDef 
+                        {isDepDef
                           ? 'Physical NFC card security deposit deferred to customer payday. Excluded from grocery running credit debt balance.'
                           : 'Physical NFC card security deposit held in custodial trust. Excluded from grocery running credit debt balance and refundable upon card return.'}
                       </p>

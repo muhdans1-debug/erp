@@ -1,11 +1,58 @@
 import { Component, Suspense, useState, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
 import CustomerTab from './pages/CustomerTab';
 import CustomerTabPreview from './pages/CustomerTabPreview';
 import HomeLookup from './pages/HomeLookup';
 import { KhataStatement } from './KhataStatement';
 import DevPortal from './pages/DevPortal';
 import { resolveCustomerSession } from './utils/persistentVault';
+
+/**
+ * DeepLinkHandler: Intercepts native Android App Links and Custom Schemes
+ * Routes incoming /tab/*, /statement/*, /khata/* deep links directly to React Router
+ */
+function DeepLinkHandler() {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleUrl = (urlStr) => {
+      if (!urlStr) return;
+      try {
+        let path = '';
+        if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
+          const parsed = new URL(urlStr);
+          path = parsed.pathname + parsed.search;
+        } else if (urlStr.startsWith('khata://')) {
+          path = urlStr.replace(/^khata:\/\//, '/');
+          if (!path.startsWith('/')) path = '/' + path;
+        }
+        if (path) {
+          window.__PENDING_DEEP_LINK__ = null;
+          navigate(path, { replace: true });
+        }
+      } catch (err) {
+        console.warn('Deep link parse notice:', err);
+      }
+    };
+
+    const onDeepLink = (e) => {
+      if (e?.detail?.url) {
+        handleUrl(e.detail.url);
+      }
+    };
+
+    window.addEventListener('deepLinkOpen', onDeepLink);
+    if (typeof window !== 'undefined' && window.__PENDING_DEEP_LINK__) {
+      handleUrl(window.__PENDING_DEEP_LINK__);
+    }
+
+    return () => {
+      window.removeEventListener('deepLinkOpen', onDeepLink);
+    };
+  }, [navigate]);
+
+  return null;
+}
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -93,6 +140,10 @@ function RootDispatcher() {
         if (legacyId) savedId = legacyId;
       }
 
+      if (savedId === 'CUST-8492' || savedId === 'demo' || (typeof savedId === 'string' && savedId.startsWith('demo_'))) {
+        savedId = null;
+      }
+
       return savedId || null;
     } catch {
       return null;
@@ -133,6 +184,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <BrowserRouter>
+        <DeepLinkHandler />
         <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-emerald-400 font-bold text-sm tracking-wide">Loading Khata...</div>}>
           <Routes>
             <Route path="/" element={<RootDispatcher />} />

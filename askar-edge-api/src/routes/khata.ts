@@ -1889,8 +1889,10 @@ const handleCustomerStatement = async (c: any) => {
     const realId = customer.id;
 
     // IDOR & Privacy Defense: If customer account is PIN-protected, require Manager, POS terminal or valid HMAC device token
+    // IMPORTANT: Customer tab route (/tab/:id, /khata/:id/tab, etc.) is ZERO-PIN by design for customer WhatsApp links
+    const isTabRoute = c.req.path.includes('/tab') || c.req.path.endsWith('/tab');
     const pinHash = String(customer.pinCode || '').trim();
-    if (pinHash) {
+    if (pinHash && !isTabRoute) {
       const isMgr = await isManagerAuthorizedEdge(c);
       const posHeader = (c.req.header('x-pos-terminal-id') || c.req.header('x-pos-key') || c.req.header('x-pos-client') || '').trim();
       const posSecret = ((c.env as any).POS_AUTH_SECRET || (c.env as any).DEV_SECRET || '').trim();

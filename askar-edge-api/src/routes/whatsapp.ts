@@ -340,7 +340,7 @@ export async function updateWhatsAppMessageStatus(db: DbClient, {
 /**
  * 1. ONBOARDING MESSAGE (Message 1)
  */
-export async function sendOnboardingMessage(env: Env, db: DbClient, customer: any) {
+export async function sendOnboardingMessage(env: Env, db: DbClient, customer: any, options: { force?: boolean } = {}) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
   const phone = customer.phone || customer.mobile;
@@ -348,23 +348,27 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig(env);
   const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const apkDownloadLink = `${config.pwaBaseUrl}/layali-khata.apk`;
   const balance = Number(customer.balance || 0);
+  const force = Boolean(options?.force);
 
-  // Idempotency: Skip if onboarding message was already successfully sent
-  try {
-    const existingLog = await db.execute({
-      sql: `SELECT id FROM WhatsAppMessageLog 
-            WHERE customerId = ? 
-              AND messageType = 'ONBOARDING' 
-              AND status IN ('SENT', 'DELIVERED', 'READ') 
-            LIMIT 1`,
-      args: [customerId]
-    });
-    if (existingLog.rows && existingLog.rows.length > 0) {
-      console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message. Skipping duplicate.`);
-      return { success: true, skipped: true, logId: (existingLog.rows[0] as any).id };
-    }
-  } catch {}
+  // Idempotency: Skip if onboarding message was already successfully sent (unless force=true)
+  if (!force) {
+    try {
+      const existingLog = await db.execute({
+        sql: `SELECT id FROM WhatsAppMessageLog 
+              WHERE customerId = ? 
+                AND messageType = 'ONBOARDING' 
+                AND status IN ('SENT', 'DELIVERED', 'READ') 
+              LIMIT 1`,
+        args: [customerId]
+      });
+      if (existingLog.rows && existingLog.rows.length > 0) {
+        console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message. Skipping duplicate.`);
+        return { success: true, skipped: true, logId: (existingLog.rows[0] as any).id };
+      }
+    } catch {}
+  }
 
   if (!phone || String(phone).trim().length < 7) {
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
@@ -382,33 +386,33 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
+  // Format parameter 2 to include Tab URL, Balance snapshot, and Android App link
+  const formattedBal = balance > 0 ? ` (Balance: BD ${balance.toFixed(3)})` : '';
+  const tabWithAppLink = `${pwaTabLink}${formattedBal} | App: ${apkDownloadLink}`;
+
   const messageText =
-    `🛒 *Layali Askar Coldstore*
+    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+    `Hello *${custName}*,\n` +
+    `Your Khata grocery ledger is ready!\n\n` +
+    (balance > 0 ? `💰 *Current Balance:* *BD ${balance.toFixed(3)}*\n\n` : '') +
+    `📱 *Open Digital Khata Tab:*\n${pwaTabLink}\n\n` +
+    `📲 *Download Layali Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
+    `✨ *No passwords or PINs required — 1 tap access.*\n\n` +
+    `Thank you for shopping with us!\n` +
+    `*Layali Askar Supermarket, Bahrain*`;
 
-Hello *${custName}*,
-Your Khata grocery account is now ready!
+  // 1. Send official Meta-approved Utility template "layali_onboarding" (guaranteed delivery outside 24h window)
+  let sendRes = await sendWhatsAppTemplateMessage(env, phone, 'layali_onboarding', [custName, tabWithAppLink], 'en');
+  let finalBody = `Template layali_onboarding [${custName}, ${tabWithAppLink}]`;
 
-📱 *Open your digital card here:*
-${pwaTabLink}
-
-• Check your daily purchases
-• Check your balance anytime
-• Pay easily with BenefitPay
-
-Thank you!
-*Layali Askar Coldstore, Bahrain*`;
-
-  const templateText = `Dear customer ${custName}, your Layali Cold Store account is ready. You can view your digital card here: ${pwaTabLink} . Thank you for shopping with us!`;
-
-  // 1. Attempt sending approved official Utility template "layali_onboarding" (reaches users outside 24h window)
-  let sendRes = await sendWhatsAppTemplateMessage(env, phone, 'layali_onboarding', [custName, pwaTabLink], 'en');
-  let finalBody = templateText;
-
-  // 2. Fallback to free-form text message if template is not yet active or customer is in active 24h session
+  // 2. Fallback to free-form text if template fails
   if (!sendRes.success) {
     console.log(`ℹ️ [WhatsApp Fallback] Template not ready, attempting plain text dispatch to +${phone}...`);
     sendRes = await sendWhatsAppMessage(env, phone, messageText);
     finalBody = messageText;
+  } else {
+    // Template succeeded — also try to send rich card if 24h window is open
+    try { await sendWhatsAppMessage(env, phone, messageText); } catch {}
   }
 
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
@@ -477,6 +481,9 @@ ${pwaStatementLink}
 
 📱 *Open Digital Card:*
 ${pwaTabLink}
+
+📲 *Download Layali Android App:*
+${config.pwaBaseUrl}/layali-khata.apk
 
 You can pay at the counter or via BenefitPay.
 Thank you!
@@ -869,9 +876,13 @@ whatsappRouter.post('/webhook', async (c) => {
             console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText);
 
             try {
+              const nationalDigits = fromPhone.replace(/^973/, '');
               const custRes = await db.execute({
-                sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer WHERE phone LIKE ? OR phone LIKE ? LIMIT 1`,
-                args: [`%${fromPhone}%`, `%${fromPhone.replace(/^973/, '')}%`]
+                sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer 
+                      WHERE REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                         OR REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                      LIMIT 1`,
+                args: [`%${fromPhone}%`, `%${nationalDigits}%`]
               });
               const cust: any = custRes.rows?.[0];
               const customerId = cust?.id || `anon_${fromPhone}`;
@@ -886,6 +897,53 @@ whatsappRouter.post('/webhook', async (c) => {
                 args: [msgId, customerId, customerName, fromPhone, msgText, balance]
               });
               processedCount++;
+
+              // Auto-reply with permanent Meta-approved template layali_onboarding + rich session details
+              try {
+                const config = getWhatsAppConfig(c.env);
+                const tabUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+                const statementUrl = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+                const apkUrl = `${config.pwaBaseUrl}/layali-khata.apk`;
+                const formattedBal = balance.toFixed(3);
+
+                // 1. Send permanent Meta-approved template (Guaranteed 100% delivery anytime)
+                const tmplRes = await sendWhatsAppTemplateMessage(c.env, fromPhone, 'layali_onboarding', [customerName, tabUrl], 'en');
+                if (tmplRes?.messageId) {
+                  await db.execute({
+                    sql: `INSERT OR REPLACE INTO WhatsAppMessageLog (
+                      id, tenantId, customerId, customerName, phone, messageType, status,
+                      sentAt, body, direction, balanceSnapshot, pwaLink, createdAt, updatedAt
+                    ) VALUES (?, 'tenant_askar_01', ?, ?, ?, 'ONBOARDING', 'SENT', CURRENT_TIMESTAMP, ?, 'OUTBOUND', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+                    args: [tmplRes.messageId, customerId, customerName, fromPhone, `Template layali_onboarding [${customerName}, ${tabUrl}]`, balance, tabUrl]
+                  }).catch(() => {});
+                }
+
+                // 2. Also send rich interactive message with Balance, PDF Statement & APK download
+                const replyText =
+                  `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+                  `Hello *${customerName}*,\n` +
+                  `Here is your private Khata grocery ledger access:\n\n` +
+                  `💰 *Current Balance:* *BD ${formattedBal}*\n\n` +
+                  `📱 *Open Your Digital Khata Tab Directly:*\n${tabUrl}\n\n` +
+                  `📄 *View Itemized Bill & Download PDF:*\n${statementUrl}\n\n` +
+                  `📲 *Download Layali Android App (Never logs out):*\n${apkUrl}\n\n` +
+                  `✨ *No passwords or PINs required.*\n\n` +
+                  `Thank you for shopping with us!\n` +
+                  `*Layali Askar Coldstore, Bahrain*`;
+
+                const sendResult = await sendWhatsAppMessage(c.env, fromPhone, replyText);
+                if (sendResult?.messageId) {
+                  await db.execute({
+                    sql: `INSERT OR REPLACE INTO WhatsAppMessageLog (
+                      id, tenantId, customerId, customerName, phone, messageType, status,
+                      sentAt, body, direction, balanceSnapshot, pwaLink, createdAt, updatedAt
+                    ) VALUES (?, 'tenant_askar_01', ?, ?, ?, 'AUTO_REPLY', 'SENT', CURRENT_TIMESTAMP, ?, 'OUTBOUND', ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+                    args: [sendResult.messageId, customerId, customerName, fromPhone, replyText, balance, tabUrl]
+                  }).catch((e: any) => console.warn('Failed to log outbound auto-reply:', e.message));
+                }
+              } catch (replyErr: any) {
+                console.warn('⚠️ [WhatsApp Auto-Reply Error]:', replyErr?.message);
+              }
             } catch (inboundErr: any) {
               console.warn('⚠️ [WhatsApp Inbound Save Error]:', inboundErr?.message);
             }

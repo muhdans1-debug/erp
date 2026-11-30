@@ -362,7 +362,7 @@ export async function updateWhatsAppMessageStatus({
  * Sent once when a customer is enrolled / added to Khata.
  * Delivers customer welcome & personalized Vercel PWA App link.
  */
-export async function sendOnboardingMessage(customer) {
+export async function sendOnboardingMessage(customer, options = {}) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
   const phone = customer.phone || customer.mobile;
@@ -370,24 +370,28 @@ export async function sendOnboardingMessage(customer) {
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig();
   const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const apkDownloadLink = `${config.pwaBaseUrl}/layali-khata.apk`;
   const balance = Number(customer.balance || 0);
+  const force = Boolean(options.force);
 
-  // Idempotency: Skip if onboarding message was already successfully sent
-  try {
-    const existingLog = await db.execute({
-      sql: `SELECT id FROM WhatsAppMessageLog 
-            WHERE customerId = ? 
-              AND messageType = 'ONBOARDING' 
-              AND status IN ('SENT', 'DELIVERED', 'READ') 
-            LIMIT 1`,
-      args: [customerId]
-    });
-    if (existingLog.rows && existingLog.rows.length > 0) {
-      console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message (Log: ${existingLog.rows[0].id}). Skipping duplicate dispatch.`);
-      return { success: true, skipped: true, logId: existingLog.rows[0].id };
+  // Idempotency: Skip if onboarding message was already successfully sent (unless force is true)
+  if (!force) {
+    try {
+      const existingLog = await db.execute({
+        sql: `SELECT id FROM WhatsAppMessageLog 
+              WHERE customerId = ? 
+                AND messageType = 'ONBOARDING' 
+                AND status IN ('SENT', 'DELIVERED', 'READ') 
+              LIMIT 1`,
+        args: [customerId]
+      });
+      if (existingLog.rows && existingLog.rows.length > 0) {
+        console.log(`ℹ️ [WhatsApp Onboarding] Customer "${custName}" already received onboarding message (Log: ${existingLog.rows[0].id}). Skipping duplicate dispatch.`);
+        return { success: true, skipped: true, logId: existingLog.rows[0].id };
+      }
+    } catch (logCheckErr) {
+      console.warn('Notice checking existing onboarding log:', logCheckErr.message);
     }
-  } catch (logCheckErr) {
-    console.warn('Notice checking existing onboarding log:', logCheckErr.message);
   }
 
   if (!phone || String(phone).trim().length < 7) {
@@ -407,29 +411,33 @@ export async function sendOnboardingMessage(customer) {
     return { success: false, error: 'Customer has no valid phone number registered', logId: failId };
   }
 
+  // Format parameter 2 to include Tab URL, Balance snapshot, and Android App link
+  const formattedBal = balance > 0 ? ` (Balance: BD ${balance.toFixed(3)})` : '';
+  const tabWithAppLink = `${pwaTabLink}${formattedBal} | App: ${apkDownloadLink}`;
+
   const messageText =
-    `🛒 *Layali Askar Coldstore*
-
-Hello *${custName}*,
-Your Khata grocery account is now ready!
-
-📱 *Open your digital card here:*
-${pwaTabLink}
-
-• Check your daily purchases
-• Check your balance anytime
-• Pay easily with BenefitPay
-
-Thank you!
-*Layali Askar Coldstore, Bahrain*`;
+    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+    `Hello *${custName}*,\n` +
+    `Your Khata grocery ledger is ready!\n\n` +
+    (balance > 0 ? `💰 *Current Balance:* *BD ${balance.toFixed(3)}*\n\n` : '') +
+    `📱 *Open Digital Khata Tab:*\n${pwaTabLink}\n\n` +
+    `📲 *Download Layali Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
+    `✨ *No passwords or PINs required — 1 tap access.*\n\n` +
+    `Thank you for shopping with us!\n` +
+    `*Layali Askar Supermarket, Bahrain*`;
 
   // 1. Attempt sending approved official Utility template "layali_onboarding" (reaches users outside 24h window)
-  let sendRes = await sendWhatsAppTemplateMessage(phone, 'layali_onboarding', [custName, pwaTabLink], 'en');
+  let sendRes = await sendWhatsAppTemplateMessage(phone, 'layali_onboarding', [custName, tabWithAppLink], 'en');
 
-  // 2. Fallback to free-form text message if template fails or customer is in active 24h session
+  // 2. Also send rich message if 24h window is open or as fallback if template fails
   if (!sendRes.success) {
     console.log(`ℹ️ [WhatsApp Fallback] Template not sent (${sendRes.error}), attempting plain text dispatch to +${phone}...`);
     sendRes = await sendWhatsAppMessage(phone, messageText);
+  } else {
+    // Customer received the template. If they have an active 24h conversation window, also deliver the rich card!
+    try {
+      await sendWhatsAppMessage(phone, messageText);
+    } catch {}
   }
 
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
@@ -498,6 +506,9 @@ ${pwaStatementLink}
 
 📱 *Open Digital Card:*
 ${pwaTabLink}
+
+📲 *Download Layali Android App:*
+${config.pwaBaseUrl}/layali-khata.apk
 
 You can pay at the counter or via BenefitPay.
 Thank you!
@@ -663,7 +674,7 @@ export async function batchOnboardExistingCustomers({
     let failCount = 0;
 
     for (const customer of targetBatch) {
-      const sendRes = await sendOnboardingMessage(customer);
+      const sendRes = await sendOnboardingMessage(customer, { force });
       if (sendRes.success) {
         sentCount++;
       } else {

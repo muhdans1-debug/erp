@@ -3622,6 +3622,37 @@ export default async function khataRoutes(fastify, options) {
     }
   });
 
+  const inFlightSettlementKeys = new Set();
+
+  const findExistingSettlement = async (executor, { customerId, messId, idempotencyKey, receiptNo, reference }) => {
+    const key = String(idempotencyKey || '').trim();
+    if (key) {
+      const idemRes = await executor.execute({
+        sql: `SELECT id FROM KhataLedger WHERE type = 'PAYMENT' AND (notes LIKE ? OR id = ?) LIMIT 1`,
+        args: [`%[idem:${key}]%`, key]
+      });
+      if (idemRes.rows && idemRes.rows.length > 0) return true;
+    }
+
+    const khSource = String(receiptNo || reference || '');
+    const khMatch = khSource.match(/\b(KH-\d{5,})\b/);
+    if (khMatch) {
+      const scopeMess = messId || customerId;
+      const receiptRes = await executor.execute({
+        sql: `SELECT id FROM KhataLedger
+              WHERE type = 'PAYMENT'
+                AND (customerId = ? OR mess_id = ?)
+                AND reference LIKE ?
+                AND COALESCE(created_at, timestamp) >= datetime('now', '-60 minutes')
+              LIMIT 1`,
+        args: [customerId, scopeMess, `%${khMatch[1]}%`]
+      });
+      if (receiptRes.rows && receiptRes.rows.length > 0) return true;
+    }
+
+    return false;
+  };
+
   // Debt-aware settlement of Mess Group debt:
   // Allocates payment strictly to room members with outstanding positive mess debt.
   // NEVER credits negative mess balances or deducts from members' personal balances!
@@ -3742,7 +3773,41 @@ export default async function khataRoutes(fastify, options) {
       return reply.status(400).send({ success: false, error: 'Valid settlement amount is required' });
     }
 
+    const idempotencyKey = String(request.body?.idempotencyKey || request.body?.idempotency_key || '').trim();
+    const idemTag = idempotencyKey ? `[idem:${idempotencyKey}]` : null;
+    const payRef = reference || (paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay Payment' : 'Cash Payment');
+    const inFlightKey = idempotencyKey ? `idem:${id}:${idempotencyKey}` : null;
+
+    if (inFlightKey && inFlightSettlementKeys.has(inFlightKey)) {
+      return reply.send({
+        success: true,
+        deduplicated: true,
+        message: 'Settlement already in progress (idempotent request).',
+        customerId: id,
+        amountPaid: settleAmount,
+        reference: payRef
+      });
+    }
+    if (inFlightKey) inFlightSettlementKeys.add(inFlightKey);
+
     try {
+      if (await findExistingSettlement(db, {
+        customerId: id,
+        messId: mess_id || messId || null,
+        idempotencyKey,
+        receiptNo: request.body?.receiptNo,
+        reference: payRef
+      })) {
+        return reply.send({
+          success: true,
+          deduplicated: true,
+          message: 'Settlement already processed (idempotent request).',
+          customerId: id,
+          amountPaid: settleAmount,
+          reference: payRef
+        });
+      }
+
       let customer = await db.orm.Customer.where({ id }).all().first();
       let messGroup = null;
 
@@ -3761,14 +3826,19 @@ export default async function khataRoutes(fastify, options) {
         return reply.status(404).send({ success: false, error: 'Customer or Mess Group not found' });
       }
 
-      const payRef = reference || (paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay Payment' : 'Cash Payment');
-      const receiptNo = `KH-${Date.now().toString().slice(-6)}`;
+      const receiptNo = String(request.body?.receiptNo || '').trim() || `KH-${Date.now().toString().slice(-6)}`;
 
       // Case A: Direct Mess Group Entity Settlement (Debt-Aware allocation across mess members)
       if (messGroup && !customer) {
         const result = await settleMessGroupDebtAware(messGroup, settleAmount, payRef, receiptNo);
         if (!result.success) {
           return reply.status(400).send(result);
+        }
+        if (idemTag) {
+          await db.execute({
+            sql: `UPDATE KhataLedger SET notes = ? WHERE mess_id = ? AND type = 'PAYMENT' AND reference LIKE ? AND COALESCE(notes, '') = ''`,
+            args: [idemTag, messGroup.id, `%${payRef}%`]
+          }).catch(() => { });
         }
         return reply.send(result);
       }
@@ -3807,6 +3877,12 @@ export default async function khataRoutes(fastify, options) {
             const result = await settleMessGroupDebtAware(mg, settleAmount, payRef, receiptNo, customer);
             if (!result.success) {
               return reply.status(400).send(result);
+            }
+            if (idemTag) {
+              await db.execute({
+                sql: `UPDATE KhataLedger SET notes = ? WHERE mess_id = ? AND type = 'PAYMENT' AND reference LIKE ? AND COALESCE(notes, '') = ''`,
+                args: [idemTag, mg.id, `%${payRef}%`]
+              }).catch(() => { });
             }
             return reply.send(result);
           }
@@ -4387,6 +4463,27 @@ export default async function khataRoutes(fastify, options) {
           }
         }
 
+        if (idemTag) {
+          const taggedIds = new Set();
+          for (const ent of insertedLedgerEntries) {
+            if (ent?.id) {
+              ent.notes = idemTag;
+              taggedIds.add(ent.id);
+              await tx.execute({
+                sql: `UPDATE KhataLedger SET notes = ? WHERE id = ?`,
+                args: [idemTag, ent.id]
+              });
+            }
+          }
+          if (ledgerEntry?.id && !taggedIds.has(ledgerEntry.id)) {
+            ledgerEntry.notes = idemTag;
+            await tx.execute({
+              sql: `UPDATE KhataLedger SET notes = ? WHERE id = ?`,
+              args: [idemTag, ledgerEntry.id]
+            });
+          }
+        }
+
         // 2. Lock the ledger and calculate the exact new sums
         const sumResult = await tx.execute({
           sql: `SELECT ROUND(COALESCE(SUM(
@@ -4572,6 +4669,8 @@ export default async function khataRoutes(fastify, options) {
       request.log.error(err, 'Failed to settle customer debt');
       const status = err?.statusCode || 500;
       return reply.code(status).send({ error: err?.message || 'Database transaction failed', details: err?.message, stack: err?.stack });
+    } finally {
+      if (inFlightKey) inFlightSettlementKeys.delete(inFlightKey);
     }
   };
 

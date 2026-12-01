@@ -487,6 +487,75 @@ function SettleBalanceView({
   }, [search]);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [alertSetupCustomer, setAlertSetupCustomer] = useState<Customer | null>(null);
+  const [signedPairUrl, setSignedPairUrl] = useState<string>('');
+  const [customerDevices, setCustomerDevices] = useState<any[]>([]);
+  const [loadingPairQr, setLoadingPairQr] = useState(false);
+
+  useEffect(() => {
+    if (!alertSetupCustomer) {
+      setSignedPairUrl('');
+      setCustomerDevices([]);
+      return;
+    }
+    let active = true;
+    const custId = alertSetupCustomer.id;
+    setSignedPairUrl(`https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(custId)}`);
+    setLoadingPairQr(true);
+
+    const loadPairAndDevices = async () => {
+      const pin = getManagerPin();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
+      if (pin) headers['x-manager-pin'] = pin;
+
+      const candidates = [apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+      if (!candidates.includes(DEFAULT_EDGE_API_URL)) candidates.unshift(DEFAULT_EDGE_API_URL);
+
+      for (const base of candidates) {
+        try {
+          const [pairRes, devRes] = await Promise.all([
+            fetch(`${base}/api/khata/create-pair-token/${encodeURIComponent(custId)}`, { method: 'POST', headers }),
+            fetch(`${base}/api/customers/${encodeURIComponent(custId)}/devices`, { headers })
+          ]);
+          if (pairRes.ok) {
+            const pData = await pairRes.json();
+            if (active && pData?.pairUrl) setSignedPairUrl(pData.pairUrl);
+          }
+          if (devRes.ok) {
+            const dData = await devRes.json();
+            if (active && Array.isArray(dData?.devices)) setCustomerDevices(dData.devices);
+          }
+          if (pairRes.ok) break;
+        } catch { }
+      }
+      if (active) setLoadingPairQr(false);
+    };
+    loadPairAndDevices();
+    return () => { active = false; };
+  }, [alertSetupCustomer, apiBase]);
+
+  const handleRevokeCustomerDevices = async (custId: string) => {
+    const pin = getManagerPin();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
+    if (pin) headers['x-manager-pin'] = pin;
+
+    const candidates = [apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    if (!candidates.includes(DEFAULT_EDGE_API_URL)) candidates.unshift(DEFAULT_EDGE_API_URL);
+
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/api/customers/${encodeURIComponent(custId)}/devices/revoke`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({})
+        });
+        if (res.ok) {
+          setCustomerDevices([]);
+          showToast?.('🔒 All connected phones revoked for this account.', 'success');
+          break;
+        }
+      } catch { }
+    }
+  };
   const [payAmount, setPayAmount] = useState('');
   const [forgiveGoodwill, setForgiveGoodwill] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -1862,9 +1931,11 @@ function SettleBalanceView({
             forgiveMicroBalance: willForgiveGoodwill,
             forgiveGoodwill: willForgiveGoodwill,
             goodwillDiscount: willForgiveGoodwill ? microLeftover : 0,
-            reference: `${targetDesc} Payment (${tempReceiptNo})`
+            reference: `${targetDesc} Payment (${tempReceiptNo})`,
+            receiptNo: tempReceiptNo,
+            idempotencyKey: settleId
           }),
-          signal: AbortSignal.timeout(3000)
+          signal: AbortSignal.timeout(6000)
         });
         if (res.ok) {
           const data = await res.json();
@@ -1881,6 +1952,7 @@ function SettleBalanceView({
         try {
           await saveOfflineKhataSettlement({
             id: settleId,
+            idempotencyKey: settleId,
             customerId: selectedCustomer.id,
             amount: amountNum,
             paymentMethod: method,
@@ -3865,19 +3937,48 @@ function SettleBalanceView({
               </button>
             </div>
 
-            {/* QR Code Container */}
+            {/* Signed 15-Minute Counter Pairing QR Code Container */}
             <div className="bg-white p-5 rounded-2xl flex flex-col items-center justify-center shadow-lg">
-              <QRCodeSVG
-                value={`http://192.168.8.7:3000/tab/${alertSetupCustomer.id}?auth=true`}
-                size={170}
-                level="H"
-              />
+              {loadingPairQr ? (
+                <div className="w-[170px] h-[170px] flex items-center justify-center text-slate-400 text-xs font-bold">
+                  Generating Pair QR...
+                </div>
+              ) : (
+                <QRCodeSVG
+                  value={signedPairUrl || `https://askar-khata-pwa.vercel.app/tab/${alertSetupCustomer.id}`}
+                  size={170}
+                  level="M"
+                />
+              )}
               <p className="text-slate-900 font-extrabold text-xs mt-3 text-center">
-                Scan with Customer Phone Camera
+                Scan with Customer Phone (No PIN Needed)
               </p>
               <p className="text-slate-500 text-[10px] text-center mt-0.5">
-                Opens live statement & enables real-time transaction notifications
+                15-min signed counter pairing link • Locks permanently to customer phone
               </p>
+            </div>
+
+            {/* Connected Devices Registry & Lost-Phone Revoke */}
+            <div className="p-3 bg-slate-950 border border-slate-800 rounded-2xl flex items-center justify-between gap-2 text-xs">
+              <div>
+                <div className="font-bold text-slate-200">
+                  📱 Connected Phones: {customerDevices.length} / 2
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  {customerDevices.length > 0
+                    ? customerDevices.map((d) => d.deviceLabel || 'Mobile').join(', ')
+                    : 'No paired phones recorded yet'}
+                </div>
+              </div>
+              {customerDevices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleRevokeCustomerDevices(alertSetupCustomer.id)}
+                  className="px-2.5 py-1.5 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 rounded-xl text-[10px] font-bold cursor-pointer transition"
+                >
+                  Reset Phones
+                </button>
+              )}
             </div>
 
             {/* Direct Actions */}
@@ -3890,9 +3991,9 @@ function SettleBalanceView({
                   `*LAYALI SUPERMARKET / أسواق ليالي*\n` +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                   `👤 *Hello ${alertSetupCustomer.name},*\n` +
-                  `Tap this link to open your live account statement and receive instant transaction alerts on your phone whenever purchases or payments are made:\n\n` +
-                  `📲 *Open Account & Activate Alerts:*\n` +
-                  `http://192.168.8.7:3000/tab/${alertSetupCustomer.id}?auth=true\n\n` +
+                  `Tap this link once to pair your phone and open your live Khata card:\n\n` +
+                  `📲 *1-Tap Open & Pair Account:*\n` +
+                  `${signedPairUrl || `https://askar-khata-pwa.vercel.app/tab/${alertSetupCustomer.id}`}\n\n` +
                   `Thank you for shopping with us!`
                 )}`}
                 target="_blank"

@@ -665,8 +665,8 @@ export async function mirrorLedgerEntryToCloud(entry) {
         sql: `INSERT INTO KhataLedger (
           id, tenantId, customerId, amount, type, reference,
           running_balance, syncStatus, timestamp, created_at,
-          storeId, mess_id, sale_id, group_total, member_count, subledger_type
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?)
+          storeId, mess_id, sale_id, group_total, member_count, subledger_type, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           syncStatus = 'SYNCED',
           amount = excluded.amount,
@@ -677,7 +677,8 @@ export async function mirrorLedgerEntryToCloud(entry) {
           sale_id = excluded.sale_id,
           group_total = excluded.group_total,
           member_count = excluded.member_count,
-          subledger_type = excluded.subledger_type`,
+          subledger_type = excluded.subledger_type,
+          notes = COALESCE(excluded.notes, KhataLedger.notes)`,
         args: [
           entry.id,
           entry.tenantId || 'tenant_askar_01',
@@ -693,7 +694,8 @@ export async function mirrorLedgerEntryToCloud(entry) {
           entry.sale_id || null,
           entry.group_total || null,
           entry.member_count || null,
-          entry.subledger_type || (entry.mess_id ? 'MESS_SHARE' : 'PERSONAL')
+          entry.subledger_type || (entry.mess_id ? 'MESS_SHARE' : 'PERSONAL'),
+          entry.notes || null
         ]
       }
     ];

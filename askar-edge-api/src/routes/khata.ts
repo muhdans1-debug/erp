@@ -960,8 +960,29 @@ khataRouter.post('/pay', requirePosOrManagerAuth, async (c) => {
     const channel = body.channel || body.paymentMethod || 'CASH'; // BENEFIT_PAY, CASH
     const reference = body.reference || `PAY-${Date.now().toString().slice(-6)}`;
 
+    const idempotencyKey = String(body.idempotencyKey || body.idempotency_key || '').trim();
+    const idemTag = idempotencyKey ? `[idem:${idempotencyKey}]` : null;
+
     if (!customerId || amount <= 0) {
       return c.json({ error: 'Valid customerId and positive amount required' }, 400);
+    }
+
+    if (await findExistingSettlement(db, {
+      customerId,
+      messId: body.messId || body.mess_id || null,
+      idempotencyKey,
+      receiptNo: body.receiptNo,
+      reference
+    })) {
+      return c.json({
+        success: true,
+        deduplicated: true,
+        message: 'Payment already processed (idempotent request).',
+        customerId,
+        amountPaid: amount,
+        channel,
+        reference
+      });
     }
 
     const txId = body.id || `tx_pay_${customerId}_${reference.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -972,13 +993,13 @@ khataRouter.post('/pay', requirePosOrManagerAuth, async (c) => {
       {
         sql: `INSERT INTO KhataLedger (
                 id, tenantId, storeId, customerId, amount, type, reference,
-                running_balance, syncStatus, timestamp, created_at
+                running_balance, syncStatus, timestamp, created_at, notes
               ) VALUES (
                 ?, ?, ?, ?, ?, 'PAYMENT', ?,
                 (SELECT ROUND(COALESCE(SUM(amount), 0) - ?, 3) FROM KhataLedger WHERE customerId = ?),
-                'SYNCED', ?, ?
+                'SYNCED', ?, ?, ?
               )`,
-        args: [txId, tenantId, storeId, customerId, -amount, reference, amount, customerId, now, now]
+        args: [txId, tenantId, storeId, customerId, -amount, reference, amount, customerId, now, now, idemTag]
       },
       {
         sql: `UPDATE Customer 
@@ -1012,6 +1033,75 @@ khataRouter.post('/pay', requirePosOrManagerAuth, async (c) => {
 });
 
 /**
+ * Build a deduplicated KhataLedger PAYMENT insert statement with optional idempotency tag in notes.
+ */
+function buildPaymentLedgerInsert(params: {
+  id: string;
+  tenantId: string;
+  storeId: string;
+  customerId: string;
+  amount: number;
+  reference: string;
+  now: string;
+  messId?: string | null;
+  subledgerType: string;
+  notes?: string | null;
+}) {
+  return {
+    sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type, notes)
+          VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, ?, ?)`,
+    args: [
+      params.id,
+      params.tenantId,
+      params.storeId,
+      params.customerId,
+      params.amount,
+      params.reference,
+      params.now,
+      params.now,
+      params.messId || null,
+      params.subledgerType,
+      params.notes || null
+    ]
+  };
+}
+
+/**
+ * Detect duplicate settlement requests by explicit idempotencyKey ([idem:...]) or recent KH-xxxxxx receipt tag.
+ */
+async function findExistingSettlement(
+  db: any,
+  opts: { customerId: string; messId?: string | null; idempotencyKey?: string; receiptNo?: string; reference?: string }
+): Promise<boolean> {
+  const key = String(opts.idempotencyKey || '').trim();
+  if (key) {
+    const idemRes = await db.execute({
+      sql: `SELECT id FROM KhataLedger WHERE type = 'PAYMENT' AND (notes LIKE ? OR id = ?) LIMIT 1`,
+      args: [`%[idem:${key}]%`, key]
+    });
+    if (idemRes.rows && idemRes.rows.length > 0) return true;
+  }
+
+  const khSource = String(opts.receiptNo || opts.reference || '');
+  const khMatch = khSource.match(/\b(KH-\d{5,})\b/);
+  if (khMatch) {
+    const scopeMess = opts.messId || opts.customerId;
+    const receiptRes = await db.execute({
+      sql: `SELECT id FROM KhataLedger
+            WHERE type = 'PAYMENT'
+              AND (customerId = ? OR mess_id = ?)
+              AND reference LIKE ?
+              AND COALESCE(created_at, timestamp) >= datetime('now', '-60 minutes')
+            LIMIT 1`,
+      args: [opts.customerId, scopeMess, `%${khMatch[1]}%`]
+    });
+    if (receiptRes.rows && receiptRes.rows.length > 0) return true;
+  }
+
+  return false;
+}
+
+/**
  * Customer Settlement Endpoint (Compatibility for /customers/:id/settle)
  * Enforces Invariant: Mess share debt can never become negative!
  * Supports: Personal, Full Mess Room (by one person), Multi-Mess waterfall, and Combined settlements.
@@ -1027,6 +1117,8 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
     const amount = Number(body.amountPaid || body.amount || 0);
     const note = body.note || body.reference || (body.paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay Payment' : `SETTLE-${Date.now().toString().slice(-6)}`);
     const channel = body.channel || body.paymentMethod || 'CASH';
+    const idempotencyKey = String(body.idempotencyKey || body.idempotency_key || '').trim();
+    const idemTag = idempotencyKey ? `[idem:${idempotencyKey}]` : null;
     const isExplicitPersonal = body.target === 'PERSONAL' || body.paymentTarget === 'PERSONAL';
     const isExplicitMess = body.target === 'MESS' || body.paymentTarget === 'MESS';
     const isExplicitDeposit = body.target === 'DEPOSIT' || body.paymentTarget === 'DEPOSIT';
@@ -1036,6 +1128,24 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
 
     if (!customerId || amount <= 0) {
       return c.json({ error: 'Valid customerId and positive amount required' }, 400);
+    }
+
+    if (await findExistingSettlement(db, {
+      customerId,
+      messId: targetMessId,
+      idempotencyKey,
+      receiptNo: body.receiptNo,
+      reference: note
+    })) {
+      return c.json({
+        success: true,
+        deduplicated: true,
+        message: 'Settlement already processed (idempotent request).',
+        customerId,
+        amountPaid: amount,
+        channel,
+        reference: note
+      });
     }
 
     // Check if target ID is directly a MessGroup ID
@@ -1109,11 +1219,18 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
         for (const [mId, cAmt] of credits.entries()) {
           if (cAmt <= 0) continue;
           const txId = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-          batch.push({
-            sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                  VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
-            args: [txId, tenantId, storeId, mId, -cAmt, `Mess Settlement: ${targetMessGroup.group_name} (${note})`, now, now, targetMessGroup.id]
-          });
+          batch.push(buildPaymentLedgerInsert({
+            id: txId,
+            tenantId,
+            storeId,
+            customerId: mId,
+            amount: -cAmt,
+            reference: `Mess Settlement: ${targetMessGroup.group_name} (${note})`,
+            now,
+            messId: targetMessGroup.id,
+            subledgerType: 'MESS_SHARE',
+            notes: idemTag
+          }));
           batch.push({
             sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
             args: [mId, mId]
@@ -1126,11 +1243,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           const excess = Number((amount - totalPositiveDebt).toFixed(3));
           if (excess > 0) {
             const advId = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            batch.push({
-              sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                    VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'PERSONAL')`,
-              args: [advId, tenantId, storeId, payingCustId, -excess, `Advance Payment from Mess Settlement: ${targetMessGroup.group_name} (${note})`, now, now]
-            });
+            batch.push(buildPaymentLedgerInsert({
+              id: advId,
+              tenantId,
+              storeId,
+              customerId: payingCustId,
+              amount: -excess,
+              reference: `Advance Payment from Mess Settlement: ${targetMessGroup.group_name} (${note})`,
+              now,
+              subledgerType: 'PERSONAL',
+              notes: idemTag
+            }));
             batch.push({
               sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
               args: [payingCustId, payingCustId]
@@ -1224,11 +1347,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
     if (isExplicitDeposit) {
       // 1. Settle Card Security Deposit strictly as its own independent financial entity
       const txId = `tx_settle_dep_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      batch.push({
-        sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-              VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'DEPOSIT')`,
-        args: [txId, tenantId, storeId, customerId, -amount, `${note} (Deposit Payment)`, now, now]
-      });
+      batch.push(buildPaymentLedgerInsert({
+        id: txId,
+        tenantId,
+        storeId,
+        customerId,
+        amount: -amount,
+        reference: `${note} (Deposit Payment)`,
+        now,
+        subledgerType: 'DEPOSIT',
+        notes: idemTag
+      }));
       batch.push({
         sql: `UPDATE Customer SET card_deposit_status = 'HELD', card_deposit_date = CURRENT_TIMESTAMP WHERE id = ?`,
         args: [customerId]
@@ -1249,11 +1378,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
     } else if (isExplicitCashAdvance) {
       // 1.5. Payday Cash Advance Repayment
       const txId = `tx_settle_adv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      batch.push({
-        sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-              VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'CASH_ADVANCE')`,
-        args: [txId, tenantId, storeId, customerId, -amount, `${note} (Cash Advance Repayment)`, now, now]
-      });
+      batch.push(buildPaymentLedgerInsert({
+        id: txId,
+        tenantId,
+        storeId,
+        customerId,
+        amount: -amount,
+        reference: `${note} (Cash Advance Repayment)`,
+        now,
+        subledgerType: 'CASH_ADVANCE',
+        notes: idemTag
+      }));
       batch.push({
         sql: `UPDATE Customer SET cash_advance_balance = MAX(0, ROUND(COALESCE(cash_advance_balance, 0) - ?, 3)) WHERE id = ?`,
         args: [amount, customerId]
@@ -1261,11 +1396,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
     } else if (isExplicitPersonal) {
       // 2. Pure personal settlement - strictly hits personal tab
       const txId = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      batch.push({
-        sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-              VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'PERSONAL')`,
-        args: [txId, tenantId, storeId, customerId, -amount, note, now, now]
-      });
+      batch.push(buildPaymentLedgerInsert({
+        id: txId,
+        tenantId,
+        storeId,
+        customerId,
+        amount: -amount,
+        reference: note,
+        now,
+        subledgerType: 'PERSONAL',
+        notes: idemTag
+      }));
     } else if (isExplicitMess || (targetMessId && targetMessId !== 'ALL_MESSES')) {
       // 3. Mess share settlement - single room or multi-mess division
       // INVARIANT: Under NO circumstances should any portion of a mess share payment touch or reduce the Personal Tab or Deposit!
@@ -1279,11 +1420,18 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
 
         if (payToTargetMess > 0) {
           const txId = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-          batch.push({
-            sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                  VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
-            args: [txId, tenantId, storeId, customerId, -payToTargetMess, `${note} (Mess Share)`, now, now, targetMessId]
-          });
+          batch.push(buildPaymentLedgerInsert({
+            id: txId,
+            tenantId,
+            storeId,
+            customerId,
+            amount: -payToTargetMess,
+            reference: `${note} (Mess Share)`,
+            now,
+            messId: targetMessId,
+            subledgerType: 'MESS_SHARE',
+            notes: idemTag
+          }));
           remainingToAllocate = parseFloat((remainingToAllocate - payToTargetMess).toFixed(3));
         }
       }
@@ -1295,11 +1443,18 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           const payOther = parseFloat(Math.min(m.bal, remainingToAllocate).toFixed(3));
           if (payOther > 0) {
             const txIdOther = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            batch.push({
-              sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                    VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
-              args: [txIdOther, tenantId, storeId, customerId, -payOther, `${note} (Mess Balance)`, now, now, m.mess_id]
-            });
+            batch.push(buildPaymentLedgerInsert({
+              id: txIdOther,
+              tenantId,
+              storeId,
+              customerId,
+              amount: -payOther,
+              reference: `${note} (Mess Balance)`,
+              now,
+              messId: m.mess_id,
+              subledgerType: 'MESS_SHARE',
+              notes: idemTag
+            }));
             remainingToAllocate = parseFloat((remainingToAllocate - payOther).toFixed(3));
           }
         }
@@ -1312,11 +1467,18 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           ? targetMessId
           : (activeMesses[0]?.mess_id ?? null);
         const txIdAdv = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        batch.push({
-          sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
-          args: [txIdAdv, tenantId, storeId, customerId, -remainingToAllocate, `${note} (Mess Advance Credit)`, now, now, excessMessId]
-        });
+        batch.push(buildPaymentLedgerInsert({
+          id: txIdAdv,
+          tenantId,
+          storeId,
+          customerId,
+          amount: -remainingToAllocate,
+          reference: `${note} (Mess Advance Credit)`,
+          now,
+          messId: excessMessId,
+          subledgerType: 'MESS_SHARE',
+          notes: idemTag
+        }));
       }
     } else {
       // 4. Account waterfall settlement (Liquidity-First Salfah Priority Engine)
@@ -1333,11 +1495,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           salfahPaid = parseFloat(Math.min(curAdvBal, remainingToAllocate).toFixed(3));
           if (salfahPaid > 0) {
             const txIdAdv = `tx_settle_adv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            batch.push({
-              sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                    VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'CASH_ADVANCE')`,
-              args: [txIdAdv, tenantId, storeId, customerId, -salfahPaid, `${note} (Cash Advance Repayment)`, now, now]
-            });
+            batch.push(buildPaymentLedgerInsert({
+              id: txIdAdv,
+              tenantId,
+              storeId,
+              customerId,
+              amount: -salfahPaid,
+              reference: `${note} (Cash Advance Repayment)`,
+              now,
+              subledgerType: 'CASH_ADVANCE',
+              notes: idemTag
+            }));
             batch.push({
               sql: `UPDATE Customer SET cash_advance_balance = MAX(0, ROUND(COALESCE(cash_advance_balance, 0) - ?, 3)) WHERE id = ?`,
               args: [salfahPaid, customerId]
@@ -1352,11 +1520,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
 
       if (pAmt > 0) {
         const txId = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        batch.push({
-          sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'PERSONAL')`,
-          args: [txId, tenantId, storeId, customerId, -pAmt, note, now, now]
-        });
+        batch.push(buildPaymentLedgerInsert({
+          id: txId,
+          tenantId,
+          storeId,
+          customerId,
+          amount: -pAmt,
+          reference: note,
+          now,
+          subledgerType: 'PERSONAL',
+          notes: idemTag
+        }));
       }
 
       // Allocate remaining payment sequentially across all active mess debts
@@ -1366,11 +1540,18 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           const payToThisMess = parseFloat(Math.min(m.bal, remainingToAllocate).toFixed(3));
           if (payToThisMess > 0) {
             const txIdMess = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            batch.push({
-              sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                    VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
-              args: [txIdMess, tenantId, storeId, customerId, -payToThisMess, `${note} (Mess Balance)`, now, now, m.mess_id]
-            });
+            batch.push(buildPaymentLedgerInsert({
+              id: txIdMess,
+              tenantId,
+              storeId,
+              customerId,
+              amount: -payToThisMess,
+              reference: `${note} (Mess Balance)`,
+              now,
+              messId: m.mess_id,
+              subledgerType: 'MESS_SHARE',
+              notes: idemTag
+            }));
             remainingToAllocate = parseFloat((remainingToAllocate - payToThisMess).toFixed(3));
           }
         }
@@ -1387,11 +1568,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
           const curDepAmt = Number(depCheck.rows?.[0]?.card_deposit_amount || 0);
           if ((curStatus === 'IN_CREDIT' || curStatus === 'DEFERRED_CREDIT' || curStatus === 'DEFERRED_PAYDAY') && curDepAmt > 0 && remainingToAllocate >= curDepAmt) {
             const txIdDep = `tx_settle_dep_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-            batch.push({
-              sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                    VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'DEPOSIT')`,
-              args: [txIdDep, tenantId, storeId, customerId, -curDepAmt, `${note} (Deposit Cleared)`, now, now]
-            });
+            batch.push(buildPaymentLedgerInsert({
+              id: txIdDep,
+              tenantId,
+              storeId,
+              customerId,
+              amount: -curDepAmt,
+              reference: `${note} (Deposit Cleared)`,
+              now,
+              subledgerType: 'DEPOSIT',
+              notes: idemTag
+            }));
             batch.push({
               sql: `UPDATE Customer SET card_deposit_status = 'HELD', card_deposit_date = CURRENT_TIMESTAMP WHERE id = ?`,
               args: [customerId]
@@ -1417,11 +1604,17 @@ khataRouter.post('/customers/:id/settle', requirePosOrManagerAuth, async (c) => 
       // If payment exceeds personal, mess, and deposit debts, credit remainder to personal tab as advance credit
       if (remainingToAllocate > 0) {
         const txIdAdv = `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-        batch.push({
-          sql: `INSERT INTO KhataLedger (id, tenantId, storeId, customerId, amount, type, reference, syncStatus, timestamp, created_at, mess_id, subledger_type)
-                VALUES (?, ?, ?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, NULL, 'PERSONAL')`,
-          args: [txIdAdv, tenantId, storeId, customerId, -remainingToAllocate, `${note} (Advance Credit)`, now, now]
-        });
+        batch.push(buildPaymentLedgerInsert({
+          id: txIdAdv,
+          tenantId,
+          storeId,
+          customerId,
+          amount: -remainingToAllocate,
+          reference: `${note} (Advance Credit)`,
+          now,
+          subledgerType: 'PERSONAL',
+          notes: idemTag
+        }));
       }
     }
 

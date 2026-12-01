@@ -363,6 +363,7 @@ export const markOfflineKhataSynced = async (eventId: string, providedDb?: SQLit
 export const saveOfflineKhataSettlement = async (
   settlementPayload: {
     id?: string;
+    idempotencyKey?: string;
     customerId: string;
     amount: number;
     paymentMethod?: string;
@@ -380,6 +381,7 @@ export const saveOfflineKhataSettlement = async (
   const normalizedPayload = {
     ...settlementPayload,
     id: settlementId,
+    idempotencyKey: settlementPayload.idempotencyKey || settlementId,
     timestamp: settlementPayload.timestamp || getRegionalIsoString()
   };
 

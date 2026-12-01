@@ -153,7 +153,13 @@ export const syncOfflineKhataEvents = async (nativeDb?: any): Promise<{ processe
  * Replays queued debt settlements in strict chronological order, ensuring customer balances
  * and ledger payments are reconciled across cloud and local servers.
  */
+let isSyncingSettlements = false;
+
 export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ processed: number; success: boolean }> => {
+  if (isSyncingSettlements) {
+    return { processed: 0, success: true };
+  }
+  isSyncingSettlements = true;
   let processed = 0;
 
   try {
@@ -176,6 +182,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
             continue;
           }
 
+          const settlementIdempotencyKey = payload.idempotencyKey || payload.id || row.id;
           let settlementSynced = false;
           for (const baseUrl of syncCandidates) {
             try {
@@ -190,6 +197,8 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
                   amount: Number(payload.amount),
                   paymentMethod: payload.paymentMethod || 'CASH',
                   reference: payload.reference || payload.receiptNo,
+                  receiptNo: payload.receiptNo,
+                  idempotencyKey: settlementIdempotencyKey,
                   paymentTarget: payload.paymentTarget || payload.target,
                   target: payload.target || payload.paymentTarget,
                   messId: (payload.messId && payload.messId !== 'ALL_MESSES') ? payload.messId : null,
@@ -210,6 +219,8 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
                     amount: Number(payload.amount),
                     paymentMethod: payload.paymentMethod || 'CASH',
                     reference: payload.reference || payload.receiptNo,
+                    receiptNo: payload.receiptNo,
+                    idempotencyKey: settlementIdempotencyKey,
                     paymentTarget: payload.paymentTarget || payload.target,
                     target: payload.target || payload.paymentTarget,
                     messId: (payload.messId && payload.messId !== 'ALL_MESSES') ? payload.messId : null,
@@ -263,6 +274,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
           continue;
         }
 
+        const itemIdempotencyKey = item.idempotencyKey || item.id || sId;
         let synced = false;
         for (const baseUrl of syncCandidates) {
           try {
@@ -276,6 +288,8 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
                 amount: Number(item.amount),
                 paymentMethod: item.paymentMethod || 'CASH',
                 reference: item.reference || item.receiptNo,
+                receiptNo: item.receiptNo,
+                idempotencyKey: itemIdempotencyKey,
                 paymentTarget: item.paymentTarget || item.target,
                 target: item.target || item.paymentTarget,
                 messId: (item.messId && item.messId !== 'ALL_MESSES') ? item.messId : null,
@@ -296,6 +310,8 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
                   amount: Number(item.amount),
                   paymentMethod: item.paymentMethod || 'CASH',
                   reference: item.reference || item.receiptNo,
+                  receiptNo: item.receiptNo,
+                  idempotencyKey: itemIdempotencyKey,
                   paymentTarget: item.paymentTarget || item.target,
                   target: item.target || item.paymentTarget,
                   messId: (item.messId && item.messId !== 'ALL_MESSES') ? item.messId : null,
@@ -333,6 +349,8 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
   } catch (err) {
     console.error('❌ CRITICAL: Error in syncOfflineKhataSettlements:', err);
     return { processed, success: false };
+  } finally {
+    isSyncingSettlements = false;
   }
 };
 

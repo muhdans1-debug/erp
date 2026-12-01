@@ -26,6 +26,28 @@ export const khataRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>
 
 khataRouter.use('*', tenantMiddleware);
 
+const PERSONAL_SUBLEDGER_SUM_SQL = `
+  SELECT customerId, ROUND(COALESCE(SUM(amount), 0), 3) AS personalBalance
+  FROM KhataLedger
+  WHERE (mess_id IS NULL OR mess_id = '')
+    AND type NOT IN ('VOIDED', 'CARD_DEPOSIT', 'CARD_REFUND', 'CARD_DEPOSIT_REFUND')
+    AND COALESCE(subledger_type, '') NOT IN ('DEPOSIT', 'DEPOSIT_DEFERRED', 'CASH_ADVANCE')
+    AND COALESCE(reference, '') NOT LIKE '%DEP-%'
+  GROUP BY customerId`;
+
+async function fetchCustomerPersonalBalanceMap(db: any): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  try {
+    const res = await db.execute({ sql: PERSONAL_SUBLEDGER_SUM_SQL, args: [] });
+    for (const row of (res.rows || [])) {
+      if (row.customerId) {
+        map.set(String(row.customerId), Number(row.personalBalance || 0));
+      }
+    }
+  } catch { }
+  return map;
+}
+
 /**
  * List All Customers with Running Balances (Public Read for POS/Dashboard)
  */
@@ -34,7 +56,7 @@ khataRouter.get('/customers', async (c) => {
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
 
   try {
-    const [res, mmRes, mTotRes, mShareRes] = await Promise.all([
+    const [res, mmRes, mTotRes, mShareRes, pShareMap] = await Promise.all([
       db.execute({
         sql: `SELECT c.id, c.name, c.phone, c.cpr, c.balance, c.balance AS currentBalance, c.credit_limit, c.credit_limit AS creditLimit, 
                      c.is_active, c.is_active AS isActive, c.nfcCardId, c.nfcCardId AS cardUid, c.mess_id, 
@@ -73,7 +95,8 @@ khataRouter.get('/customers', async (c) => {
               WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY customerId`,
         args: []
-      }).catch(() => ({ rows: [] }))
+      }).catch(() => ({ rows: [] })),
+      fetchCustomerPersonalBalanceMap(db)
     ]);
 
     const messGroupStatsMap = new Map<string, { totalBalance: number; memberCount: number }>();
@@ -116,7 +139,7 @@ khataRouter.get('/customers', async (c) => {
       const depInCredit = (r.card_deposit_status === 'IN_CREDIT' || r.card_deposit_status === 'DEFERRED_CREDIT' || r.card_deposit_status === 'DEFERRED_PAYDAY')
         ? Number(r.card_deposit_amount || 0)
         : 0;
-      const personalBalance = Math.max(0, Number((balance - messShare).toFixed(3)));
+      const personalBalance = Math.max(0, Number((pShareMap.get(cId) ?? Math.max(0, balance - messShare - depInCredit)).toFixed(3)));
 
       return {
         ...r,
@@ -172,7 +195,7 @@ async function getKhataLedger(c: any) {
   const debtorClause = onlyDebtors ? 'AND c.balance > 0' : '';
 
   try {
-    const [res, mmRes, mTotRes, mShareRes] = await Promise.all([
+    const [res, mmRes, mTotRes, mShareRes, pShareMap] = await Promise.all([
       db.execute({
         sql: `SELECT c.id, c.name, c.phone, c.cpr, c.balance, c.balance AS currentBalance, c.credit_limit, c.credit_limit AS creditLimit, 
                      c.is_active, c.is_active AS isActive, c.nfcCardId, c.nfcCardId AS cardUid, c.mess_id, 
@@ -211,7 +234,8 @@ async function getKhataLedger(c: any) {
               WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY customerId`,
         args: []
-      }).catch(() => ({ rows: [] }))
+      }).catch(() => ({ rows: [] })),
+      fetchCustomerPersonalBalanceMap(db)
     ]);
 
     const messGroupStatsMap = new Map<string, { totalBalance: number; memberCount: number }>();
@@ -254,7 +278,7 @@ async function getKhataLedger(c: any) {
       const depInCredit = (r.card_deposit_status === 'IN_CREDIT' || r.card_deposit_status === 'DEFERRED_CREDIT' || r.card_deposit_status === 'DEFERRED_PAYDAY')
         ? Number(r.card_deposit_amount || 0)
         : 0;
-      const personalBalance = Math.max(0, Number((balance - messShare).toFixed(3)));
+      const personalBalance = Math.max(0, Number((pShareMap.get(cId) ?? Math.max(0, balance - messShare - depInCredit)).toFixed(3)));
 
       return {
         ...r,
@@ -1929,12 +1953,14 @@ const fetchMessGroupDetails = async (db: any, messId: string) => {
     console.warn('Error fetching member mess balances on edge:', e?.message);
   }
 
+  const pShareMap = await fetchCustomerPersonalBalanceMap(db);
   const memberCount = Math.max(1, memberRows.length);
   const equalSplitShare = Number((messTotalBalance / memberCount).toFixed(3));
 
   const members = memberRows.map((m: any) => {
     const messShare = memberMessBalances.get(m.id) ?? 0.0;
     const personalTotal = Number(m.balance ?? 0);
+    const purePersonal = Math.max(0, Number((pShareMap.get(String(m.id)) ?? Math.max(0, personalTotal - messShare)).toFixed(3)));
     return {
       id: m.id,
       name: m.name,
@@ -1944,7 +1970,7 @@ const fetchMessGroupDetails = async (db: any, messId: string) => {
       currentBalance: Number(messShare.toFixed(3)),
       balance: Number(messShare.toFixed(3)),
       messShare: Number(messShare.toFixed(3)),
-      personalBalance: Number((personalTotal - messShare).toFixed(3)),
+      personalBalance: purePersonal,
       consolidatedBalance: personalTotal,
       equalSplitShare,
       spendPercentage: messTotalBalance > 0 ? Number(((messShare / messTotalBalance) * 100).toFixed(1)) : 0
@@ -3854,7 +3880,7 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
 
   try {
-    const [groupsRes, custsRes, cardsRes, messBalRes, memberBalRes] = await Promise.all([
+    const [groupsRes, custsRes, cardsRes, messBalRes, memberBalRes, pShareMap] = await Promise.all([
       db.execute({
         sql: `SELECT id, group_name, createdAt FROM MessGroup WHERE (tenantId = ? OR tenantId = 'tenant_1' OR tenantId = 'tenant_askar_01' OR tenantId IS NULL) AND id NOT IN (SELECT id FROM DisbandedMessGroup) ORDER BY group_name ASC`,
         args: [tenantId]
@@ -3887,7 +3913,8 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
               WHERE mess_id IS NOT NULL AND mess_id != '' AND type != 'VOIDED'
               GROUP BY mess_id, customerId`,
         args: []
-      })
+      }),
+      fetchCustomerPersonalBalanceMap(db)
     ]);
 
     const customersByMess = new Map<string, any[]>();
@@ -3934,6 +3961,7 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
         assignedCard: cardTag,
         members: members.map(m => {
           const messShare = memberMessBalances.get(`${g.id}_${m.id}`) ?? 0;
+          const purePersonal = Math.max(0, Number((pShareMap.get(String(m.id)) ?? Math.max(0, Number(m.balance ?? 0) - messShare)).toFixed(3)));
           return {
             id: m.id,
             name: m.name,
@@ -3942,7 +3970,7 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
             balance: Number(messShare.toFixed(3)),
             currentBalance: Number(messShare.toFixed(3)),
             messShare: Number(messShare.toFixed(3)),
-            personalBalance: Number((Number(m.balance ?? 0) - messShare).toFixed(3)),
+            personalBalance: purePersonal,
             consolidatedBalance: Number(m.balance ?? 0),
             equalSplitShare
           };
@@ -4604,20 +4632,25 @@ khataRouter.post('/mess/:id/rebalance', requirePosOrManagerAuth, async (c) => {
       return c.json({ error: 'Mess group not found or has no members' }, 404);
     }
 
-    const { totalBalance, equalSplitShare, members, group_name } = messDetails;
+    const { totalBalance, members, group_name, id: resolvedMessId } = messDetails;
     if (totalBalance <= 0) {
       return c.json({ error: 'Camp balance is zero; no rebalance needed', totalBalance }, 400);
     }
+
+    const splitAmount = parseFloat((totalBalance / members.length).toFixed(3));
+    const remainder = parseFloat((totalBalance - (splitAmount * members.length)).toFixed(3));
 
     const statements: any[] = [];
     const now = getRegionalIsoString();
     const batchId = `rebal_${Date.now()}`;
 
-    // For each member, delta = equalSplitShare - currentBalance
+    // For each member, delta = targetShare - currentBalance
     // Positive delta: member owes camp -> CHARGE
     // Negative delta: member overpaid camp -> PAYMENT/CREDIT
-    for (const m of members) {
-      const delta = Number((equalSplitShare - m.currentBalance).toFixed(3));
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      const targetShare = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+      const delta = Number((targetShare - m.currentBalance).toFixed(3));
       if (Math.abs(delta) > 0.001) {
         const txId = `tx_${batchId}_${m.id}`;
         const ref = `Mess Equal Split Rebalance (${group_name})`;
@@ -4626,13 +4659,13 @@ khataRouter.post('/mess/:id/rebalance', requirePosOrManagerAuth, async (c) => {
         statements.push({
           sql: `INSERT INTO KhataLedger (
                   id, tenantId, storeId, customerId, amount, type, reference,
-                  running_balance, syncStatus, timestamp, created_at
+                  running_balance, syncStatus, timestamp, created_at, mess_id, subledger_type
                 ) VALUES (
                   ?, ?, ?, ?, ?, ?, ?,
                   (SELECT ROUND(COALESCE(SUM(amount), 0) + ?, 3) FROM KhataLedger WHERE customerId = ?),
-                  'SYNCED', ?, ?
+                  'SYNCED', ?, ?, ?, 'MESS_SHARE'
                 )`,
-          args: [txId, tenantId, storeId, m.id, delta, txType, ref, delta, m.id, now, now]
+          args: [txId, tenantId, storeId, m.id, delta, txType, ref, delta, m.id, now, now, resolvedMessId || messId]
         });
 
         statements.push({
@@ -4652,7 +4685,7 @@ khataRouter.post('/mess/:id/rebalance', requirePosOrManagerAuth, async (c) => {
     const updatedDetails = await fetchMessGroupDetails(db, messId);
     return c.json({
       success: true,
-      message: `Camp debt successfully split equally across all ${members.length} cards (BD ${equalSplitShare.toFixed(3)} each)`,
+      message: `Camp debt successfully split equally across all ${members.length} cards (BD ${splitAmount.toFixed(3)} each)`,
       messGroup: updatedDetails
     });
   } catch (err: any) {

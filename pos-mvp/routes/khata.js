@@ -5345,8 +5345,8 @@ export default async function khataRoutes(fastify, options) {
           const txType = delta > 0 ? 'CHARGE' : 'PAYMENT';
 
           statements.push({
-            sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, tenantId, syncStatus, timestamp, created_at, mess_id)
-                  VALUES (?, ?, ?, ?, ?, 'tenant_askar_01', 'SYNCED', ?, ?, ?)`,
+            sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, tenantId, syncStatus, timestamp, created_at, mess_id, subledger_type)
+                  VALUES (?, ?, ?, ?, ?, 'tenant_askar_01', 'SYNCED', ?, ?, ?, 'MESS_SHARE')`,
             args: [txId, m.id, delta, txType, ref, now, now, id]
           });
 
@@ -5375,6 +5375,7 @@ export default async function khataRoutes(fastify, options) {
               timestamp: ts1,
               created_at: ts2,
               mess_id: mId,
+              subledger_type: 'MESS_SHARE',
               tenantId: 'tenant_askar_01',
               syncStatus: 'SYNCED'
             }).catch(() => { });
@@ -5385,7 +5386,7 @@ export default async function khataRoutes(fastify, options) {
       const updated = await fetchMessGroupDetails(id);
       return reply.send({
         success: true,
-        message: `Camp debt successfully split equally across all ${members.length} cards (BD ${equalSplitShare.toFixed(3)} each)`,
+        message: `Camp debt successfully split equally across all ${members.length} cards (BD ${splitAmount.toFixed(3)} each)`,
         messGroup: updated
       });
     } catch (err) {

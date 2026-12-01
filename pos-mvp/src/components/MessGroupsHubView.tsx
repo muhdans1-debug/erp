@@ -99,6 +99,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
   const [settleMethod, setSettleMethod] = useState<'CASH' | 'BENEFIT_PAY'>('CASH');
   const [isSubmittingSettle, setIsSubmittingSettle] = useState<boolean>(false);
   const [isPrinting, setIsPrinting] = useState<boolean>(false);
+  const [isRebalancingMess, setIsRebalancingMess] = useState<boolean>(false);
 
   // Mid-Month Member Departure State
   const [departingMember, setDepartingMember] = useState<MessMemberItem | null>(null);
@@ -201,18 +202,21 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       'http://localhost:3000'
     ].filter((val, idx, arr): val is string => Boolean(val && val.trim()) && arr.indexOf(val) === idx);
 
+    let lastErrorRes: Response | null = null;
     for (const base of candidates) {
       const cleanBase = base.trim().replace(/\/$/, '');
       const cleanPath = path.startsWith('/') ? path : `/${path}`;
+      const isLocal = cleanBase.includes('192.168.') || cleanBase.includes('localhost') || cleanBase.includes('127.0.0.1');
       try {
         const res = await fetch(`${cleanBase}${cleanPath}`, {
           ...options,
-          signal: AbortSignal.timeout(3500)
+          signal: AbortSignal.timeout(isLocal ? 1500 : 5000)
         });
         if (res.ok) return res;
+        lastErrorRes = res;
       } catch { }
     }
-    return null;
+    return lastErrorRes;
   }, [apiBase]);
 
   // Load all Mess Groups with enriched member details
@@ -423,6 +427,62 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
     window.open(url, '_blank');
   };
 
+  // Split Camp Debt Equally Across All Member Cards
+  const handleRebalanceMessCards = async (group: MessGroupItem) => {
+    if (!group || !group.id) return;
+    const targetMessId = group.id;
+    const groupName = group.group_name || 'Camp Mess';
+    const memberCount = group.members?.length || 1;
+    const eqShare = (group.equalSplitShare || (Number(group.totalBalance || 0) / Math.max(1, memberCount))).toFixed(3);
+
+    const confirmed = window.confirm(
+      `⚖️ Split Camp Debt Equally Across All Cards?\n\n` +
+      `Mess Group: ${groupName}\n` +
+      `Total Debt: BHD ${Number(group.totalBalance || 0).toFixed(3)}\n` +
+      `Active Cards: ${memberCount}\n` +
+      `Target Equal Share per Card: BHD ${eqShare}\n\n` +
+      `This will update the ledger so that every member card account has an exact balance of BHD ${eqShare}.\n\n` +
+      `Proceed?`
+    );
+    if (!confirmed) return;
+
+    setIsRebalancingMess(true);
+    try {
+      const res = await fetchFromCandidates(`/api/khata/mess/${encodeURIComponent(targetMessId)}/rebalance`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-manager-pin': getManagerPin(),
+          'x-pos-client': 'store-pos'
+        }
+      });
+      const data = await res?.json().catch(() => ({}));
+      if (!res?.ok || !data?.success) {
+        throw new Error(data?.error || 'Failed to rebalance mess group debt');
+      }
+
+      if (showToast) {
+        showToast(data.message || `Camp balance split equally across all cards (BD ${eqShare} each)!`, 'success');
+      } else {
+        alert(`✅ Success: ${data.message || 'Camp balance split equally across all cards'}`);
+      }
+
+      await loadGroups();
+      if (selectedGroup && selectedGroup.id === targetMessId && data.messGroup) {
+        setSelectedGroup(data.messGroup);
+      }
+      if (onCustomerUpdated) onCustomerUpdated();
+    } catch (err: any) {
+      if (showToast) {
+        showToast(`❌ Error: ${err?.message || 'Could not rebalance cards'}`, 'error');
+      } else {
+        alert(`❌ Error: ${err?.message || 'Could not rebalance cards'}`);
+      }
+    } finally {
+      setIsRebalancingMess(false);
+    }
+  };
+
   // Open Pay Share Modal for Individual Member
   const handleOpenPayShare = (member: MessMemberItem, group: MessGroupItem) => {
     setSettlingMember(member);
@@ -605,11 +665,12 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
     setIsSubmittingCreate(true);
     try {
+      const mgrPin = getManagerPin();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        'x-pos-client': 'store-pos',
-        'x-manager-pin': getManagerPin()
+        'x-pos-client': 'store-pos'
       };
+      if (mgrPin) headers['x-manager-pin'] = mgrPin;
 
       const payload: any = {
         group_name: newGroupName.trim(),
@@ -969,6 +1030,20 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              handleRebalanceMessCards(group);
+                            }}
+                            disabled={isRebalancingMess}
+                            className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer active:scale-95 border border-indigo-400/30 disabled:opacity-50"
+                            title="Distribute total camp debt equally across all member cards in the database"
+                          >
+                            <Scale size={12} className="text-amber-300" />
+                            <span>⚡ Split to Cards</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
                               handleOpenAddBalanceModal(group);
                             }}
                             className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-lg text-xs font-bold transition-all shadow-2xs flex items-center gap-1 cursor-pointer active:scale-95"
@@ -1124,7 +1199,18 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             </div>
 
             {/* Print & Share Action Buttons */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handleRebalanceMessCards(selectedGroup)}
+                disabled={isRebalancingMess}
+                className="px-3.5 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-transform cursor-pointer shadow-xs border border-indigo-400/40 disabled:opacity-50"
+                title="Distribute total camp debt equally across all member cards in the database"
+              >
+                <Scale size={15} className="text-amber-300" />
+                <span>{isRebalancingMess ? 'Splitting...' : '⚡ Split Balance to Cards'}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => handlePrintRoomNotice(selectedGroup)}

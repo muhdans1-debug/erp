@@ -134,8 +134,8 @@ export async function requirePosOrManagerAuth(c: Context<{ Bindings: Env; Variab
     return await next();
   }
 
-  // 2. Recognized POS register clients (Sunmi, F100, Store POS terminals)
-  const validClients = new Set(['store-pos', 'pim-admin', 'sunmi-d2mini', 'f100-mobile-pos', 'f100', 'f100-pim', 'pos-register']);
+  // 2. Recognized POS register clients (Sunmi, F100, Store POS terminals, Admin Dashboard)
+  const validClients = new Set(['store-pos', 'pim-admin', 'sunmi-d2mini', 'f100-mobile-pos', 'f100', 'f100-pim', 'pos-register', 'admin-dashboard', 'dashboard', 'askar-dashboard']);
   if (posClient && validClients.has(posClient)) {
     resetPinAttempts(clientIp);
     return await next();
@@ -276,4 +276,49 @@ export async function verifyKhataDeviceTokenEdge(token: string, pinHash: string,
   if (diff !== 0) return null;
 
   return { customerId, expiresAt };
+}
+
+/**
+ * Generate a URL-safe HMAC-SHA256 pairing token (`kpair.<customerId>.<expiresAt>.<nonce>.<sig>`)
+ * Used in 1-tap WhatsApp links and Sunmi POS counter QR codes.
+ */
+export async function generateKhataPairTokenEdge(
+  customerId: string,
+  envSecret?: string,
+  ttlMs: number = 24 * 60 * 60 * 1000
+): Promise<string> {
+  const expiresAt = Date.now() + ttlMs;
+  const nonce = Math.random().toString(36).slice(2, 10);
+  const payload = `${customerId}.${expiresAt}.${nonce}`;
+  const secret = envSecret || 'askar-khata-secure-vault-2026';
+  const signature = await hmacSha256Hex(secret, `kpair:${payload}`);
+  return `kpair.${payload}.${signature}`;
+}
+
+/**
+ * Verify a signed Khata pairing token (`kpair.<customerId>.<expiresAt>.<nonce>.<sig>`)
+ */
+export async function verifyKhataPairTokenEdge(
+  token: string,
+  envSecret?: string
+): Promise<{ customerId: string; expiresAt: number; nonce: string } | null> {
+  if (!token || typeof token !== 'string' || !token.startsWith('kpair.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 5) return null;
+  const [, customerId, expiresAtStr, nonce, signature] = parts;
+  const expiresAt = parseInt(expiresAtStr, 10);
+  if (!customerId || !nonce || isNaN(expiresAt) || Date.now() > expiresAt) return null;
+
+  const payload = `${customerId}.${expiresAtStr}.${nonce}`;
+  const secret = envSecret || 'askar-khata-secure-vault-2026';
+  const expectedSig = await hmacSha256Hex(secret, `kpair:${payload}`);
+
+  if (signature.length !== expectedSig.length) return null;
+  let diff = 0;
+  for (let i = 0; i < signature.length; i++) {
+    diff |= signature.charCodeAt(i) ^ expectedSig.charCodeAt(i);
+  }
+  if (diff !== 0) return null;
+
+  return { customerId, expiresAt, nonce };
 }

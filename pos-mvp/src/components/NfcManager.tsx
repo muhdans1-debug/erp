@@ -52,10 +52,11 @@ export default function NfcManager({
 
   // Standard POS Authorization Headers
   const getHeaders = (hasBody = false) => {
+    const pin = getManagerPin();
     const headers: Record<string, string> = {
-      'x-pos-client': 'store-pos',
-      'x-manager-pin': getManagerPin()
+      'x-pos-client': 'store-pos'
     };
+    if (pin) headers['x-manager-pin'] = pin;
     if (hasBody) headers['Content-Type'] = 'application/json';
     return headers;
   };

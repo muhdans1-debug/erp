@@ -7,12 +7,20 @@ import {
   requireManagerAuth,
   isManagerAuthorizedEdge,
   generateKhataDeviceTokenEdge,
-  verifyKhataDeviceTokenEdge
+  verifyKhataDeviceTokenEdge,
+  generateKhataPairTokenEdge,
+  verifyKhataPairTokenEdge
 } from '../middleware/auth.ts';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalPeriodRange } from '../utils/time.ts';
 import { normalizeNfcUid, stripNfcSeparators, calculateNewBalance, checkCreditLimit } from '../shared/domainRules.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
-import { sendOnboardingMessage } from './whatsapp.ts';
+import {
+  sendOnboardingMessage,
+  sendWhatsAppInteractiveButtons,
+  sendWhatsAppMessage,
+  getWhatsAppConfig,
+  normalizeBahrainPhone
+} from './whatsapp.ts';
 
 export const khataRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -476,10 +484,14 @@ async function resolveCustomerByCard(c: any) {
   // Strip URL or KHATA: prefixes if scanned from phone QR code / PWA pass
   if (cleanInput.includes('/tab/')) {
     cleanInput = cleanInput.split('/tab/')[1].split('?')[0].split('/')[0].trim();
-  } else if (cleanInput.toUpperCase().startsWith('KHATA:')) {
+  } else if (cleanInput.toUpperCase().startsWith('KHATA:') || cleanInput.toUpperCase().startsWith('KHATA-')) {
     cleanInput = cleanInput.slice(6).trim();
-  } else if (cleanInput.toUpperCase().startsWith('CUST-')) {
+  } else if (cleanInput.toUpperCase().startsWith('KHATA')) {
     cleanInput = cleanInput.slice(5).trim();
+  } else if (cleanInput.toUpperCase().startsWith('CUST-') || cleanInput.toUpperCase().startsWith('CUST:')) {
+    cleanInput = cleanInput.slice(5).trim();
+  } else if (cleanInput.toUpperCase().startsWith('CUST')) {
+    cleanInput = cleanInput.slice(4).trim();
   }
   cleanInput = cleanInput.replace(/^#+|#+$/g, '');
 
@@ -493,11 +505,35 @@ async function resolveCustomerByCard(c: any) {
 
     // 0. Direct UUID, ID, CPR, Phone, or Access Token lookup (Digital Khata Pass / PWA QR Code)
     try {
+      const digitsOnly = cleanInput.replace(/\D/g, '');
+      const withPlus973 = digitsOnly.length >= 8 ? `+973${digitsOnly.slice(-8)}` : cleanInput;
+      const withoutPlus = digitsOnly.length >= 8 ? digitsOnly.slice(-8) : cleanInput;
+
       const directCust = await db.execute({
         sql: `SELECT id, mess_id FROM Customer 
-              WHERE id = ? OR LOWER(id) = LOWER(?) OR phone = ? OR access_token = ? OR cpr = ?
+              WHERE id = ? 
+                 OR LOWER(id) = LOWER(?) 
+                 OR (LENGTH(?) >= 6 AND LOWER(id) LIKE LOWER(?) || '%')
+                 OR phone = ? 
+                 OR phone = ?
+                 OR phone = ?
+                 OR (LENGTH(?) >= 8 AND phone LIKE '%' || ?)
+                 OR access_token = ? 
+                 OR cpr = ?
+                 OR (LENGTH(?) >= 7 AND cpr LIKE '%' || ?)
               LIMIT 1`,
-        args: [cleanInput, cleanInput, cleanInput, cleanInput, cleanInput]
+        args: [
+          cleanInput, 
+          cleanInput, 
+          cleanInput, cleanInput,
+          cleanInput, 
+          withPlus973, 
+          withoutPlus, 
+          withoutPlus, withoutPlus,
+          cleanInput, 
+          cleanInput,
+          digitsOnly, digitsOnly
+        ]
       });
       if (directCust.rows && directCust.rows.length > 0) {
         customerId = directCust.rows[0].id as string;
@@ -2223,11 +2259,14 @@ const handleCustomerStatement = async (c: any) => {
     const statement = [...enriched].reverse();
 
     const { pinCode: _unusedPin, ...safeCustomer } = customer;
+    const rawDigitsEdge = String(customer.phone || '').replace(/\D/g, '');
+    const barcodeCodeEdge = rawDigitsEdge.length >= 8 ? rawDigitsEdge.slice(-8) : String(customer.id || customerId).slice(0, 8).toUpperCase();
 
     return c.json({
       success: true,
       customer: {
         ...safeCustomer,
+        barcodeCode: barcodeCodeEdge,
         messName: messGroup?.group_name || null,
         mess_name: messGroup?.group_name || null,
         currentBalance,
@@ -2278,6 +2317,526 @@ khataRouter.get('/tab/:id', handleCustomerStatement);
 khataRouter.get('/customers/:id/tab', handleCustomerStatement);
 khataRouter.get('/:id/tab', handleCustomerStatement);
 khataRouter.get('/khata/:id/tab', handleCustomerStatement);
+
+let pairingTablesEnsured = false;
+async function ensurePairingTablesEdge(db: any) {
+  if (pairingTablesEnsured) return;
+  try {
+    await db.execute(`CREATE TABLE IF NOT EXISTS KhataDeviceBindRequest (
+      id TEXT PRIMARY KEY,
+      shortCode TEXT NOT NULL,
+      customerId TEXT NOT NULL,
+      customerName TEXT,
+      phone TEXT,
+      status TEXT DEFAULT 'PENDING',
+      approvedBy TEXT,
+      deviceId TEXT,
+      deviceLabel TEXT,
+      deviceToken TEXT,
+      expiresAt TEXT NOT NULL,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    await db.execute(`CREATE TABLE IF NOT EXISTS CustomerDevice (
+      id TEXT PRIMARY KEY,
+      customerId TEXT NOT NULL,
+      deviceLabel TEXT,
+      boundVia TEXT,
+      isRevoked INTEGER DEFAULT 0,
+      lastSeenAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    pairingTablesEnsured = true;
+  } catch (e: any) {
+    console.warn('Pairing table ensure notice:', e?.message);
+  }
+}
+
+const MAX_CUSTOMER_DEVICES = 2;
+
+async function registerCustomerDeviceEdge(
+  db: any,
+  { customerId, deviceId, deviceLabel, boundVia }: { customerId: string; deviceId?: string; deviceLabel?: string; boundVia: string }
+): Promise<{ allowed: boolean; activeCount: number; error?: string }> {
+  await ensurePairingTablesEdge(db);
+  const cleanDeviceId = (deviceId || `dev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).trim();
+  const cleanLabel = (deviceLabel || 'Customer Mobile').slice(0, 80);
+
+  const existing = await db.execute({
+    sql: `SELECT id FROM CustomerDevice WHERE id = ? AND customerId = ? AND isRevoked = 0 LIMIT 1`,
+    args: [cleanDeviceId, customerId]
+  });
+
+  if (existing.rows && existing.rows.length > 0) {
+    await db.execute({
+      sql: `UPDATE CustomerDevice SET lastSeenAt = CURRENT_TIMESTAMP, deviceLabel = ?, boundVia = ? WHERE id = ?`,
+      args: [cleanLabel, boundVia, cleanDeviceId]
+    });
+    const cntRes = await db.execute({
+      sql: `SELECT COUNT(*) as cnt FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0`,
+      args: [customerId]
+    });
+    return { allowed: true, activeCount: Number(cntRes.rows?.[0]?.cnt || 1) };
+  }
+
+  const activeRes = await db.execute({
+    sql: `SELECT id FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0 ORDER BY lastSeenAt ASC`,
+    args: [customerId]
+  });
+  const activeCount = activeRes.rows?.length || 0;
+
+  if (activeCount >= MAX_CUSTOMER_DEVICES) {
+    return {
+      allowed: false,
+      activeCount,
+      error: `This Khata card is already connected to ${MAX_CUSTOMER_DEVICES} phones. Please ask the Layali cashier to reset old phones.`
+    };
+  }
+
+  await db.execute({
+    sql: `INSERT OR REPLACE INTO CustomerDevice (id, customerId, deviceLabel, boundVia, isRevoked, lastSeenAt, createdAt)
+          VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    args: [cleanDeviceId, customerId, cleanLabel, boundVia]
+  });
+
+  return { allowed: true, activeCount: activeCount + 1 };
+}
+
+function maskPhoneNumber(rawPhone: string): string {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length < 4) return '***';
+  return `+*** ***${digits.slice(-4)}`;
+}
+
+/**
+ * Verified Zero-PIN Customer Bind Request
+ * Creates a pending confirmation approved via 1-tap WhatsApp button OR Sunmi POS cashier approval.
+ */
+const handleBindPhone = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const body = await c.req.json().catch(() => ({}));
+    const phoneInput = body.phone || body.mobile || body.targetId;
+    const explicitCustomerId = body.customerId ? String(body.customerId).trim() : '';
+    const deviceId = body.deviceId ? String(body.deviceId).trim() : '';
+    const deviceLabel = body.deviceLabel ? String(body.deviceLabel).trim() : 'Layali Khata Phone';
+
+    if (!phoneInput && !explicitCustomerId) {
+      return c.json({ success: false, error: 'Mobile phone number or customer ID is required' }, 400);
+    }
+
+    let customerRow: any = null;
+    if (explicitCustomerId) {
+      const cRes = await db.execute({
+        sql: `SELECT id, name, phone, COALESCE(khataPin, khata_pin, pin) as pinCode, balance
+              FROM Customer WHERE id = ? LIMIT 1`,
+        args: [explicitCustomerId]
+      });
+      customerRow = cRes.rows?.[0] || null;
+    } else {
+      const rawTarget = String(phoneInput).trim();
+      const cleanDigits = rawTarget.replace(/[^0-9]/g, '');
+      const nationalDigits = cleanDigits.startsWith('973') && cleanDigits.length === 11
+        ? cleanDigits.slice(3)
+        : cleanDigits;
+      const internationalDigits = cleanDigits.length === 8 ? '973' + cleanDigits : cleanDigits;
+      const formattedPlus = cleanDigits.length === 8
+        ? '+973' + cleanDigits
+        : (cleanDigits.startsWith('973') ? '+' + cleanDigits : rawTarget);
+
+      if (cleanDigits.length < 8) {
+        return c.json({ success: false, error: 'Please enter a valid 8-digit Bahrain mobile number' }, 400);
+      }
+
+      const tRes = await db.execute({
+        sql: `SELECT id, name, phone, COALESCE(khataPin, khata_pin, pin) as pinCode, balance
+              FROM Customer
+              WHERE id = ?
+                 OR phone = ?
+                 OR phone = ?
+                 OR phone = ?
+                 OR phone = ?
+                 OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') = ?
+                 OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') = ?
+                 OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') LIKE ?
+              ORDER BY
+                CASE WHEN LOWER(COALESCE(name, '')) LIKE '%verification%' THEN 1 ELSE 0 END ASC,
+                ABS(COALESCE(balance, 0)) DESC,
+                updatedAt DESC
+              LIMIT 1`,
+        args: [rawTarget, rawTarget, formattedPlus, nationalDigits, internationalDigits, internationalDigits, nationalDigits, '%' + nationalDigits]
+      });
+      customerRow = tRes.rows?.[0] || null;
+    }
+
+    if (!customerRow) {
+      return c.json({
+        success: false,
+        error: 'No registered customer found matching this phone number. Please check with the cashier or scan your receipt.'
+      }, 404);
+    }
+
+    const realCustomerId = String(customerRow.id);
+    const requestId = `bind_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const shortCode = String(Math.floor(1000 + Math.random() * 9000));
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    const custPhone = String(customerRow.phone || phoneInput || '').trim();
+
+    await db.execute({
+      sql: `INSERT INTO KhataDeviceBindRequest (
+        id, shortCode, customerId, customerName, phone, status, deviceId, deviceLabel, expiresAt, createdAt, updatedAt
+      ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      args: [requestId, shortCode, realCustomerId, customerRow.name, custPhone, deviceId || null, deviceLabel, expiresAt]
+    });
+
+    // Attempt WhatsApp 1-tap Interactive Button prompt (reaches customers with open 24h window)
+    let whatsappSent = false;
+    if (custPhone && custPhone.replace(/\D/g, '').length >= 8) {
+      try {
+        const promptText =
+          `🛡️ *Layali Khata Security Check*\n\n` +
+          `Hello *${customerRow.name}*,\n` +
+          `A phone (${deviceLabel}) is asking to open your Khata card.\n\n` +
+          `Tap *Yes, Connect* below if this is you:`;
+        const waRes = await sendWhatsAppInteractiveButtons(
+          c.env,
+          custPhone,
+          promptText,
+          [
+            { id: `BIND_APPROVE:${requestId}`, title: '✅ Yes, Connect' },
+            { id: `BIND_DENY:${requestId}`, title: '❌ Not Me' }
+          ]
+        );
+        whatsappSent = Boolean(waRes?.success && !waRes?.simulated);
+      } catch {}
+    }
+
+    const cfg = getWhatsAppConfig(c.env);
+    const senderDigits = normalizeBahrainPhone((c.env as any).WHATSAPP_SENDER_PHONE || '97333419252');
+    const whatsappConfirmUrl = `https://wa.me/${senderDigits}?text=${encodeURIComponent(`APPROVE ${shortCode}`)}`;
+
+    return c.json({
+      success: true,
+      pendingVerification: true,
+      requestId,
+      shortCode,
+      customerId: realCustomerId,
+      customerName: customerRow.name,
+      maskedPhone: maskPhoneNumber(custPhone),
+      whatsappSent,
+      whatsappConfirmUrl,
+      pwaBaseUrl: cfg.pwaBaseUrl,
+      expiresAt
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'Bind request failed', details: err?.message }, 500);
+  }
+};
+
+khataRouter.post('/bind-phone', handleBindPhone);
+khataRouter.post('/khata/bind-phone', handleBindPhone);
+
+/**
+ * Poll Status of Pending Device Bind Request
+ */
+const handleBindStatus = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const requestId = c.req.param('requestId') || '';
+    const res = await db.execute({
+      sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? LIMIT 1`,
+      args: [requestId]
+    });
+    const reqRow: any = res.rows?.[0];
+    if (!reqRow) {
+      return c.json({ success: false, status: 'NOT_FOUND', error: 'Request not found' }, 404);
+    }
+
+    if (reqRow.status === 'PENDING' && new Date(reqRow.expiresAt).getTime() < Date.now()) {
+      await db.execute({
+        sql: `UPDATE KhataDeviceBindRequest SET status = 'EXPIRED', updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        args: [requestId]
+      });
+      return c.json({ success: false, status: 'EXPIRED', error: 'Verification request timed out. Please tap Retry.' });
+    }
+
+    if (reqRow.status === 'APPROVED') {
+      const devCheck = await registerCustomerDeviceEdge(db, {
+        customerId: String(reqRow.customerId),
+        deviceId: reqRow.deviceId || undefined,
+        deviceLabel: reqRow.deviceLabel || 'Layali Khata Phone',
+        boundVia: reqRow.approvedBy || 'VERIFIED_APPROVAL'
+      });
+      if (!devCheck.allowed) {
+        return c.json({ success: false, status: 'DEVICE_LIMIT_REACHED', error: devCheck.error }, 403);
+      }
+
+      let deviceToken = reqRow.deviceToken;
+      if (!deviceToken) {
+        const custRes = await db.execute({
+          sql: `SELECT COALESCE(khataPin, khata_pin, pin) as pinCode FROM Customer WHERE id = ? LIMIT 1`,
+          args: [reqRow.customerId]
+        });
+        const pinCode = String(custRes.rows?.[0]?.pinCode || '1234').trim();
+        deviceToken = await generateKhataDeviceTokenEdge(String(reqRow.customerId), pinCode, c.env.DEVICE_TOKEN_SECRET);
+      }
+
+      return c.json({
+        success: true,
+        status: 'APPROVED',
+        approvedBy: reqRow.approvedBy,
+        customerId: reqRow.customerId,
+        customerName: reqRow.customerName,
+        phone: reqRow.phone,
+        deviceToken,
+        expiresIn: '90d'
+      });
+    }
+
+    if (reqRow.status === 'DENIED') {
+      return c.json({ success: false, status: 'DENIED', error: 'Connection request was declined for account safety.' }, 403);
+    }
+
+    return c.json({
+      success: true,
+      status: 'PENDING',
+      shortCode: reqRow.shortCode,
+      expiresAt: reqRow.expiresAt
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+khataRouter.get('/bind-status/:requestId', handleBindStatus);
+khataRouter.get('/khata/bind-status/:requestId', handleBindStatus);
+
+/**
+ * Verify a Signed Pairing Token (?pair=kpair....) from WhatsApp Link or Counter QR
+ */
+const handleVerifyPairToken = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const body = await c.req.json().catch(() => ({}));
+    const rawToken = String(body.pairToken || body.token || '').trim();
+    const deviceId = body.deviceId ? String(body.deviceId).trim() : '';
+    const deviceLabel = body.deviceLabel ? String(body.deviceLabel).trim() : 'Layali Khata Phone';
+
+    const verified = await verifyKhataPairTokenEdge(rawToken, c.env.DEVICE_TOKEN_SECRET);
+    if (!verified) {
+      return c.json({ success: false, error: 'Pairing link expired or invalid. Request a new link on WhatsApp.' }, 401);
+    }
+
+    const custRes = await db.execute({
+      sql: `SELECT id, name, phone, COALESCE(khataPin, khata_pin, pin) as pinCode FROM Customer WHERE id = ? LIMIT 1`,
+      args: [verified.customerId]
+    });
+    const customer: any = custRes.rows?.[0];
+    if (!customer) {
+      return c.json({ success: false, error: 'Customer not found' }, 404);
+    }
+
+    const devCheck = await registerCustomerDeviceEdge(db, {
+      customerId: String(customer.id),
+      deviceId: deviceId || undefined,
+      deviceLabel,
+      boundVia: 'SIGNED_PAIR_LINK'
+    });
+    if (!devCheck.allowed) {
+      return c.json({ success: false, code: 'DEVICE_LIMIT_REACHED', error: devCheck.error }, 403);
+    }
+
+    const pinCode = String(customer.pinCode || '1234').trim();
+    const deviceToken = await generateKhataDeviceTokenEdge(String(customer.id), pinCode, c.env.DEVICE_TOKEN_SECRET);
+
+    return c.json({
+      success: true,
+      customerId: customer.id,
+      customerName: customer.name,
+      phone: customer.phone,
+      deviceToken,
+      activeDevices: devCheck.activeCount,
+      expiresIn: '90d'
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+khataRouter.post('/verify-pair-token', handleVerifyPairToken);
+khataRouter.post('/khata/verify-pair-token', handleVerifyPairToken);
+
+/**
+ * POS / Manager: Generate Signed 15-Minute Counter Pairing QR Link
+ */
+const handleCreatePairToken = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    const customerId = c.req.param('customerId') || '';
+    const custRes = await db.execute({
+      sql: `SELECT id, name, phone FROM Customer WHERE id = ? LIMIT 1`,
+      args: [customerId]
+    });
+    const cust: any = custRes.rows?.[0];
+    if (!cust) return c.json({ success: false, error: 'Customer not found' }, 404);
+
+    const ttlMs = 15 * 60 * 1000;
+    const pairToken = await generateKhataPairTokenEdge(String(cust.id), c.env.DEVICE_TOKEN_SECRET, ttlMs);
+    const cfg = getWhatsAppConfig(c.env);
+    const pairUrl = `${cfg.pwaBaseUrl}/tab/${encodeURIComponent(String(cust.id))}?pair=${encodeURIComponent(pairToken)}`;
+
+    return c.json({
+      success: true,
+      customerId: cust.id,
+      customerName: cust.name,
+      pairToken,
+      pairUrl,
+      expiresAt: new Date(Date.now() + ttlMs).toISOString()
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+khataRouter.post('/create-pair-token/:customerId', requirePosOrManagerAuth, handleCreatePairToken);
+khataRouter.post('/khata/create-pair-token/:customerId', requirePosOrManagerAuth, handleCreatePairToken);
+
+/**
+ * POS / Manager: List Pending Counter Device Approval Requests
+ */
+const handleListPendingBindRequests = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const nowIso = new Date().toISOString();
+    const res = await db.execute({
+      sql: `SELECT id, shortCode, customerId, customerName, phone, deviceLabel, expiresAt, createdAt
+            FROM KhataDeviceBindRequest
+            WHERE status = 'PENDING' AND expiresAt > ?
+            ORDER BY createdAt DESC
+            LIMIT 10`,
+      args: [nowIso]
+    });
+    return c.json({ success: true, requests: res.rows || [] });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message, requests: [] }, 500);
+  }
+};
+
+khataRouter.get('/bind-requests/pending', requirePosOrManagerAuth, handleListPendingBindRequests);
+khataRouter.get('/khata/bind-requests/pending', requirePosOrManagerAuth, handleListPendingBindRequests);
+
+/**
+ * POS / Manager: Approve or Deny Pending Phone Bind Request
+ */
+const handleApproveBindRequest = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const requestId = c.req.param('requestId') || '';
+    const res = await db.execute({
+      sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? LIMIT 1`,
+      args: [requestId]
+    });
+    const reqRow: any = res.rows?.[0];
+    if (!reqRow) return c.json({ success: false, error: 'Request not found' }, 404);
+
+    const custRes = await db.execute({
+      sql: `SELECT COALESCE(khataPin, khata_pin, pin) as pinCode FROM Customer WHERE id = ? LIMIT 1`,
+      args: [reqRow.customerId]
+    });
+    const pinCode = String(custRes.rows?.[0]?.pinCode || '1234').trim();
+    const deviceToken = await generateKhataDeviceTokenEdge(String(reqRow.customerId), pinCode, c.env.DEVICE_TOKEN_SECRET);
+
+    await db.execute({
+      sql: `UPDATE KhataDeviceBindRequest SET status = 'APPROVED', approvedBy = 'POS_CASHIER', deviceToken = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+      args: [deviceToken, requestId]
+    });
+
+    if (reqRow.phone) {
+      sendWhatsAppMessage(
+        c.env,
+        String(reqRow.phone),
+        `✅ *Connected by Layali Counter*\n\nHello *${reqRow.customerName || 'Customer'}*,\nThe Layali cashier approved your phone connection. Your Khata card is now ready on your phone!`
+      ).catch(() => {});
+    }
+
+    return c.json({ success: true, status: 'APPROVED', customerId: reqRow.customerId, customerName: reqRow.customerName });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+const handleDenyBindRequest = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const requestId = c.req.param('requestId') || '';
+    await db.execute({
+      sql: `UPDATE KhataDeviceBindRequest SET status = 'DENIED', approvedBy = 'POS_CASHIER', updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+      args: [requestId]
+    });
+    return c.json({ success: true, status: 'DENIED' });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+khataRouter.post('/bind-requests/:requestId/approve', requirePosOrManagerAuth, handleApproveBindRequest);
+khataRouter.post('/khata/bind-requests/:requestId/approve', requirePosOrManagerAuth, handleApproveBindRequest);
+khataRouter.post('/bind-requests/:requestId/deny', requirePosOrManagerAuth, handleDenyBindRequest);
+khataRouter.post('/khata/bind-requests/:requestId/deny', requirePosOrManagerAuth, handleDenyBindRequest);
+
+/**
+ * POS / Manager: List & Revoke Connected Customer Devices (Lost Phone Protection)
+ */
+const handleListCustomerDevices = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const customerId = c.req.param('customerId') || '';
+    const res = await db.execute({
+      sql: `SELECT id, customerId, deviceLabel, boundVia, isRevoked, lastSeenAt, createdAt
+            FROM CustomerDevice
+            WHERE customerId = ? AND isRevoked = 0
+            ORDER BY lastSeenAt DESC`,
+      args: [customerId]
+    });
+    return c.json({ success: true, devices: res.rows || [], maxDevices: MAX_CUSTOMER_DEVICES });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message, devices: [] }, 500);
+  }
+};
+
+const handleRevokeCustomerDevices = async (c: any) => {
+  const db = getDb(c.env);
+  try {
+    await ensurePairingTablesEdge(db);
+    const customerId = c.req.param('customerId') || '';
+    const body = await c.req.json().catch(() => ({}));
+    const deviceId = body.deviceId ? String(body.deviceId).trim() : '';
+    if (deviceId) {
+      await db.execute({
+        sql: `UPDATE CustomerDevice SET isRevoked = 1 WHERE customerId = ? AND id = ?`,
+        args: [customerId, deviceId]
+      });
+    } else {
+      await db.execute({
+        sql: `UPDATE CustomerDevice SET isRevoked = 1 WHERE customerId = ?`,
+        args: [customerId]
+      });
+    }
+    return c.json({ success: true, revoked: true });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+};
+
+khataRouter.get('/customers/:customerId/devices', requirePosOrManagerAuth, handleListCustomerDevices);
+khataRouter.post('/customers/:customerId/devices/revoke', requirePosOrManagerAuth, handleRevokeCustomerDevices);
 
 /**
  * Verify Customer Khata PIN (with automatic fallback to Manager PIN)
@@ -3212,7 +3771,7 @@ khataRouter.get('/nfc/mess-groups', async (c) => {
 /**
  * Create a new Mess Group (/api/nfc/mess-groups)
  */
-khataRouter.post('/nfc/mess-groups', requireManagerAuth, async (c) => {
+khataRouter.post('/nfc/mess-groups', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
 
@@ -3335,7 +3894,7 @@ khataRouter.post('/nfc/mess-groups', requireManagerAuth, async (c) => {
 /**
  * Update an existing Mess Group (/api/nfc/mess-groups/:id)
  */
-khataRouter.put('/nfc/mess-groups/:id', requireManagerAuth, async (c) => {
+khataRouter.put('/nfc/mess-groups/:id', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   const groupId = c.req.param('id');
 
@@ -3439,7 +3998,7 @@ khataRouter.put('/nfc/mess-groups/:id', requireManagerAuth, async (c) => {
 /**
  * Add / Post Previous Book Balance to an existing Mess Group (/api/nfc/mess-groups/:id/balance)
  */
-khataRouter.post('/nfc/mess-groups/:id/balance', requireManagerAuth, async (c) => {
+khataRouter.post('/nfc/mess-groups/:id/balance', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   const groupId = String(c.req.param('id') || '');
   const tenantId = (c as any).tenantId || 'tenant_askar_01';
@@ -3654,7 +4213,7 @@ khataRouter.post('/customers/:id/book-balance', async (c) => {
 /**
  * Disband / Delete a Mess Group (/api/nfc/mess-groups/:id)
  */
-khataRouter.delete('/nfc/mess-groups/:id', requireManagerAuth, async (c) => {
+khataRouter.delete('/nfc/mess-groups/:id', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   const groupId = String(c.req.param('id') || '');
 
@@ -3728,7 +4287,7 @@ khataRouter.post('/nfc/unlink', requireManagerAuth, async (c) => {
 /**
  * Assign NFC Card (/api/nfc/assign)
  */
-khataRouter.post('/nfc/assign', requireManagerAuth, async (c) => {
+khataRouter.post('/nfc/assign', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   try {
     const body = await c.req.json();

@@ -2,15 +2,32 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { db, dataDir } from '../db.js';
-import { managerAuth, customerEnrollmentAuth, isManagerAuthorized, isStaffAuthorized, generateKhataDeviceToken, verifyKhataDeviceToken } from '../middleware/auth.js';
+import { db, tursoCloudClient, dataDir } from '../db.js';
+import {
+  managerAuth,
+  customerEnrollmentAuth,
+  isManagerAuthorized,
+  isStaffAuthorized,
+  generateKhataDeviceToken,
+  verifyKhataDeviceToken,
+  generateKhataPairToken,
+  verifyKhataPairToken
+} from '../middleware/auth.js';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalPeriodRange, REGIONAL_TIMEZONE } from '../utils/time.js';
 import { mirrorCustomerToCloud, mirrorCustomerDeleteToCloud, mirrorLedgerEntryToCloud, mirrorCustomerMessMembershipsToCloud, mirrorSaleToCloud, recordOutboxEvent } from '../services/cloudSync.js';
 import { generatePaydayBatch } from '../src/automation/paydayJob.js';
 import { broadcastTransactionEvent } from '../services/pushNotificationService.js';
 import { calculateProportionalMessAllocation } from '../services/khataAllocationService.js';
 import { KhataService, KhataRepository } from '../modules/khata/index.js';
-import { sendOnboardingMessage, sendPrePaydayStatementMessage, runPrePaydayBatch, getWhatsAppConfig } from '../services/whatsappService.js';
+import {
+  sendOnboardingMessage,
+  sendPrePaydayStatementMessage,
+  runPrePaydayBatch,
+  getWhatsAppConfig,
+  sendWhatsAppInteractiveButtons,
+  sendWhatsAppMessage,
+  normalizeBahrainPhone
+} from '../services/whatsappService.js';
 import { FifoEngine } from '../services/fifoEngine.js';
 
 const KHATA_CONFIG_FILE = path.join(dataDir, 'khata_config.json');
@@ -1413,11 +1430,25 @@ export default async function khataRoutes(fastify, options) {
       let currentMonthPayments = 0;
 
       for (const entry of history) {
+        const isVoided = entry.type === 'VOIDED' || (entry.reference && entry.reference.startsWith('VOIDED-'));
+        if (isVoided) continue;
+
+        const isDepositEntry = entry.subledger_type === 'DEPOSIT' || 
+                               entry.subledger_type === 'DEPOSIT_DEFERRED' || 
+                               entry.type === 'CARD_DEPOSIT' || 
+                               entry.type === 'CARD_DEPOSIT_VOID' ||
+                               entry.type === 'CARD_REFUND' ||
+                               entry.type === 'CARD_DEPOSIT_REFUND' ||
+                               entry.type === 'DEPOSIT_DEFERRED' ||
+                               (entry.reference && entry.reference.toLowerCase().includes('card security deposit')) ||
+                               (entry.reference && entry.reference.toLowerCase().includes('deposit cleared')) ||
+                               (entry.reference && entry.reference.toLowerCase().includes('card deposit'));
+        if (isDepositEntry) continue;
+
         const amt = Number(entry.amount || 0);
-        const isDepositEntry = entry.type === 'DEPOSIT_DEFERRED' || entry.type === 'CARD_DEPOSIT' || entry.subledger_type === 'DEPOSIT' || (entry.reference && entry.reference.includes('DEP-'));
         if (entry.mess_id && messBalances[entry.mess_id] !== undefined) {
           messBalances[entry.mess_id] += amt;
-        } else if (!entry.mess_id && !isDepositEntry) {
+        } else if (!entry.mess_id) {
           personalBalance += amt;
         }
 
@@ -1508,6 +1539,7 @@ export default async function khataRoutes(fastify, options) {
           messName: messGroup?.group_name || enrichedCust?.messName || null,
           mess_name: messGroup?.group_name || enrichedCust?.mess_name || null,
           currentBalance: enrichedCust?.currentBalance !== undefined ? enrichedCust.currentBalance : Math.max(0, Number(runningBalance.toFixed(3))),
+          balance: enrichedCust?.currentBalance !== undefined ? enrichedCust.currentBalance : Math.max(0, Number(runningBalance.toFixed(3))),
           personalBalance: purePersonal,
           depositInCredit: depInCredit,
           card_deposit_amount: Number(customer.card_deposit_amount || 0),
@@ -1956,10 +1988,10 @@ export default async function khataRoutes(fastify, options) {
 
   fastify.post('/api/khata/verify-pin', async (request, reply) => {
     try {
-      const { uuid, customerId, id, pin } = request.body || {};
-      const targetId = uuid || customerId || id;
+      const { uuid, customerId, id, phone, pin } = request.body || {};
+      const targetId = uuid || customerId || id || phone;
       if (!targetId) {
-        return reply.status(400).send({ success: false, error: 'Customer ID is required' });
+        return reply.status(400).send({ success: false, error: 'Customer ID or phone number is required' });
       }
       if (!pin || String(pin).trim().length !== 4) {
         return reply.status(400).send({ success: false, error: 'Please enter a valid 4-digit PIN' });
@@ -1976,11 +2008,26 @@ export default async function khataRoutes(fastify, options) {
       // Enforce artificial delay against timing attacks
       await new Promise(r => setTimeout(r, 200));
 
+      const rawTarget = String(targetId).trim();
+      const cleanDigits = rawTarget.replace(/[^0-9]/g, '');
+      const nationalDigits = cleanDigits.startsWith('973') && cleanDigits.length === 11 
+        ? cleanDigits.slice(3) 
+        : cleanDigits;
+      const internationalDigits = cleanDigits.length === 8 ? '973' + cleanDigits : cleanDigits;
+
       let customerRow = null;
       try {
         const tRes = await db.execute({
-          sql: 'SELECT id, name, khata_pin, khataPin, pin FROM Customer WHERE id = ?',
-          args: [targetId]
+          sql: `SELECT id, name, phone, khata_pin, khataPin, pin 
+                FROM Customer 
+                WHERE id = ? 
+                   OR phone = ? 
+                   OR phone = ? 
+                   OR phone = ? 
+                   OR REPLACE(REPLACE(phone, '+', ''), ' ', '') = ?
+                   OR nfcCardId = ?
+                LIMIT 1`,
+          args: [rawTarget, rawTarget, nationalDigits, internationalDigits, cleanDigits, rawTarget]
         });
         if (tRes.rows.length > 0) customerRow = tRes.rows[0];
       } catch { }
@@ -2003,7 +2050,7 @@ export default async function khataRoutes(fastify, options) {
             const hashed = await bcrypt.hash(inputPin, 10);
             await db.execute({
               sql: 'UPDATE Customer SET khata_pin = ?, khataPin = ?, pin = ? WHERE id = ?',
-              args: [hashed, hashed, hashed, targetId]
+              args: [hashed, hashed, hashed, customerRow.id]
             });
           } catch { }
         }
@@ -2022,18 +2069,354 @@ export default async function khataRoutes(fastify, options) {
       khataPinAttempts.delete(targetId);
 
       // Issue a cryptographically signed, tamper-proof 90-day trusted device token bound to PIN hash
-      const deviceToken = generateKhataDeviceToken(targetId, storedPin);
+      const realCustomerId = customerRow.id || targetId;
+      const deviceToken = generateKhataDeviceToken(realCustomerId, storedPin);
 
       return {
         success: true,
         deviceToken,
-        customerId: targetId,
+        customerId: realCustomerId,
         customerName: customerRow.name,
         expiresIn: '90d'
       };
     } catch (err) {
       fastify.log.error(err);
       return reply.status(500).send({ success: false, error: 'Authentication failed' });
+    }
+  });
+
+  const getPairingDb = () => tursoCloudClient || db;
+  const MAX_CUSTOMER_DEVICES = 2;
+
+  async function ensurePairingTablesLocal(targetDb) {
+    await targetDb.execute(`CREATE TABLE IF NOT EXISTS KhataDeviceBindRequest (
+      id TEXT PRIMARY KEY,
+      shortCode TEXT NOT NULL,
+      customerId TEXT NOT NULL,
+      customerName TEXT,
+      phone TEXT,
+      status TEXT DEFAULT 'PENDING',
+      approvedBy TEXT,
+      deviceId TEXT,
+      deviceLabel TEXT,
+      deviceToken TEXT,
+      expiresAt TEXT NOT NULL,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    await targetDb.execute(`CREATE TABLE IF NOT EXISTS CustomerDevice (
+      id TEXT PRIMARY KEY,
+      customerId TEXT NOT NULL,
+      deviceLabel TEXT,
+      boundVia TEXT,
+      isRevoked INTEGER DEFAULT 0,
+      lastSeenAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+  }
+
+  async function registerCustomerDeviceLocal(targetDb, { customerId, deviceId, deviceLabel, boundVia }) {
+    await ensurePairingTablesLocal(targetDb);
+    const cleanDeviceId = (deviceId || `dev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).trim();
+    const cleanLabel = (deviceLabel || 'Customer Mobile').slice(0, 80);
+
+    const existing = await targetDb.execute({
+      sql: `SELECT id FROM CustomerDevice WHERE id = ? AND customerId = ? AND isRevoked = 0 LIMIT 1`,
+      args: [cleanDeviceId, customerId]
+    });
+    if (existing.rows && existing.rows.length > 0) {
+      await targetDb.execute({
+        sql: `UPDATE CustomerDevice SET lastSeenAt = CURRENT_TIMESTAMP, deviceLabel = ?, boundVia = ? WHERE id = ?`,
+        args: [cleanLabel, boundVia, cleanDeviceId]
+      });
+      return { allowed: true };
+    }
+
+    const activeRes = await targetDb.execute({
+      sql: `SELECT id FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0`,
+      args: [customerId]
+    });
+    if ((activeRes.rows?.length || 0) >= MAX_CUSTOMER_DEVICES) {
+      return { allowed: false, error: `This Khata card is already connected to ${MAX_CUSTOMER_DEVICES} phones. Ask cashier at counter to reset old phones.` };
+    }
+
+    await targetDb.execute({
+      sql: `INSERT OR REPLACE INTO CustomerDevice (id, customerId, deviceLabel, boundVia, isRevoked, lastSeenAt, createdAt)
+            VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+      args: [cleanDeviceId, customerId, cleanLabel, boundVia]
+    });
+    return { allowed: true };
+  }
+
+  // Verified Zero-PIN Customer Bind Request (WhatsApp 1-tap OR POS Cashier Approval)
+  fastify.post('/api/khata/bind-phone', async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { phone, mobile, targetId, customerId: explicitCustId, deviceId, deviceLabel } = request.body || {};
+      const phoneInput = phone || mobile || targetId;
+      if (!phoneInput && !explicitCustId) {
+        return reply.status(400).send({ success: false, error: 'Mobile phone number or customer ID is required' });
+      }
+
+      let customerRow = null;
+      if (explicitCustId) {
+        const res = await db.execute({ sql: `SELECT id, name, phone, khata_pin, khataPin, pin, balance FROM Customer WHERE id = ? LIMIT 1`, args: [explicitCustId] });
+        customerRow = res.rows?.[0] || null;
+      } else {
+        const rawTarget = String(phoneInput).trim();
+        const cleanDigits = rawTarget.replace(/[^0-9]/g, '');
+        const nationalDigits = cleanDigits.startsWith('973') && cleanDigits.length === 11 ? cleanDigits.slice(3) : cleanDigits;
+        const internationalDigits = cleanDigits.length === 8 ? '973' + cleanDigits : cleanDigits;
+        const formattedPlus = cleanDigits.length === 8 ? '+973' + cleanDigits : (cleanDigits.startsWith('973') ? '+' + cleanDigits : rawTarget);
+        if (cleanDigits.length < 8) {
+          return reply.status(400).send({ success: false, error: 'Please enter a valid 8-digit Bahrain mobile number' });
+        }
+        const tRes = await db.execute({
+          sql: `SELECT id, name, phone, khata_pin, khataPin, pin, balance
+                FROM Customer
+                WHERE id = ? OR phone = ? OR phone = ? OR phone = ? OR phone = ?
+                   OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') = ?
+                   OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') = ?
+                   OR REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', '') LIKE ?
+                ORDER BY CASE WHEN LOWER(COALESCE(name, '')) LIKE '%verification%' THEN 1 ELSE 0 END ASC, ABS(COALESCE(balance, 0)) DESC, updatedAt DESC
+                LIMIT 1`,
+          args: [rawTarget, rawTarget, formattedPlus, nationalDigits, internationalDigits, internationalDigits, nationalDigits, '%' + nationalDigits]
+        });
+        customerRow = tRes.rows?.[0] || null;
+      }
+
+      if (!customerRow) {
+        return reply.status(404).send({
+          success: false,
+          error: 'No registered customer found matching this phone number. Please check with the cashier or scan your receipt.'
+        });
+      }
+
+      const realCustomerId = String(customerRow.id);
+      const requestId = `bind_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const shortCode = String(Math.floor(1000 + Math.random() * 9000));
+      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      const custPhone = String(customerRow.phone || phoneInput || '').trim();
+      const label = String(deviceLabel || 'Layali Khata Phone').slice(0, 80);
+
+      await pairingDb.execute({
+        sql: `INSERT INTO KhataDeviceBindRequest (
+          id, shortCode, customerId, customerName, phone, status, deviceId, deviceLabel, expiresAt, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+        args: [requestId, shortCode, realCustomerId, customerRow.name, custPhone, deviceId || null, label, expiresAt]
+      });
+
+      let whatsappSent = false;
+      if (custPhone && custPhone.replace(/\D/g, '').length >= 8) {
+        try {
+          const waRes = await sendWhatsAppInteractiveButtons(
+            custPhone,
+            `🛡️ *Layali Khata Security Check*\n\nHello *${customerRow.name}*,\nA phone (${label}) is asking to open your Khata card.\n\nTap *Yes, Connect* below if this is you:`,
+            [
+              { id: `BIND_APPROVE:${requestId}`, title: '✅ Yes, Connect' },
+              { id: `BIND_DENY:${requestId}`, title: '❌ Not Me' }
+            ]
+          );
+          whatsappSent = Boolean(waRes?.success && !waRes?.simulated);
+        } catch {}
+      }
+
+      const cfg = getWhatsAppConfig();
+      const senderDigits = normalizeBahrainPhone(process.env.WHATSAPP_SENDER_PHONE || '97333419252');
+      const whatsappConfirmUrl = `https://wa.me/${senderDigits}?text=${encodeURIComponent(`APPROVE ${shortCode}`)}`;
+
+      return {
+        success: true,
+        pendingVerification: true,
+        requestId,
+        shortCode,
+        customerId: realCustomerId,
+        customerName: customerRow.name,
+        maskedPhone: custPhone ? `+*** ***${custPhone.replace(/\D/g, '').slice(-4)}` : '***',
+        whatsappSent,
+        whatsappConfirmUrl,
+        pwaBaseUrl: cfg.pwaBaseUrl,
+        expiresAt
+      };
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: 'Bind request failed' });
+    }
+  });
+
+  fastify.get('/api/khata/bind-status/:requestId', async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { requestId } = request.params;
+      const res = await pairingDb.execute({ sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? LIMIT 1`, args: [requestId] });
+      const reqRow = res.rows?.[0];
+      if (!reqRow) return reply.status(404).send({ success: false, status: 'NOT_FOUND', error: 'Request not found' });
+
+      if (reqRow.status === 'PENDING' && new Date(reqRow.expiresAt).getTime() < Date.now()) {
+        await pairingDb.execute({ sql: `UPDATE KhataDeviceBindRequest SET status = 'EXPIRED', updatedAt = CURRENT_TIMESTAMP WHERE id = ?`, args: [requestId] });
+        return { success: false, status: 'EXPIRED', error: 'Verification timed out. Please retry.' };
+      }
+
+      if (reqRow.status === 'APPROVED') {
+        const devCheck = await registerCustomerDeviceLocal(pairingDb, {
+          customerId: String(reqRow.customerId),
+          deviceId: reqRow.deviceId || undefined,
+          deviceLabel: reqRow.deviceLabel || 'Layali Khata Phone',
+          boundVia: reqRow.approvedBy || 'VERIFIED_APPROVAL'
+        });
+        if (!devCheck.allowed) return reply.status(403).send({ success: false, status: 'DEVICE_LIMIT_REACHED', error: devCheck.error });
+
+        let deviceToken = reqRow.deviceToken;
+        if (!deviceToken) {
+          const cRes = await db.execute({ sql: `SELECT khata_pin, khataPin, pin FROM Customer WHERE id = ? LIMIT 1`, args: [reqRow.customerId] });
+          const c = cRes.rows?.[0] || {};
+          const storedPin = String(c.khataPin || c.khata_pin || c.pin || '1234').trim();
+          deviceToken = generateKhataDeviceToken(String(reqRow.customerId), storedPin);
+        }
+        return { success: true, status: 'APPROVED', approvedBy: reqRow.approvedBy, customerId: reqRow.customerId, customerName: reqRow.customerName, phone: reqRow.phone, deviceToken, expiresIn: '90d' };
+      }
+
+      if (reqRow.status === 'DENIED') return reply.status(403).send({ success: false, status: 'DENIED', error: 'Connection request was declined.' });
+      return { success: true, status: 'PENDING', shortCode: reqRow.shortCode, expiresAt: reqRow.expiresAt };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.post('/api/khata/verify-pair-token', async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { pairToken, token, deviceId, deviceLabel } = request.body || {};
+      const verified = verifyKhataPairToken(String(pairToken || token || '').trim());
+      if (!verified) return reply.status(401).send({ success: false, error: 'Pairing link expired or invalid.' });
+
+      const cRes = await db.execute({ sql: `SELECT id, name, phone, khata_pin, khataPin, pin FROM Customer WHERE id = ? LIMIT 1`, args: [verified.customerId] });
+      const cust = cRes.rows?.[0];
+      if (!cust) return reply.status(404).send({ success: false, error: 'Customer not found' });
+
+      const devCheck = await registerCustomerDeviceLocal(pairingDb, {
+        customerId: String(cust.id),
+        deviceId,
+        deviceLabel: deviceLabel || 'Layali Khata Phone',
+        boundVia: 'SIGNED_PAIR_LINK'
+      });
+      if (!devCheck.allowed) return reply.status(403).send({ success: false, code: 'DEVICE_LIMIT_REACHED', error: devCheck.error });
+
+      const storedPin = String(cust.khataPin || cust.khata_pin || cust.pin || '1234').trim();
+      const deviceToken = generateKhataDeviceToken(String(cust.id), storedPin);
+      return { success: true, customerId: cust.id, customerName: cust.name, phone: cust.phone, deviceToken, expiresIn: '90d' };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.post('/api/khata/create-pair-token/:customerId', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const { customerId } = request.params;
+      const cRes = await db.execute({ sql: `SELECT id, name, phone FROM Customer WHERE id = ? LIMIT 1`, args: [customerId] });
+      const cust = cRes.rows?.[0];
+      if (!cust) return reply.status(404).send({ success: false, error: 'Customer not found' });
+
+      const ttlMs = 15 * 60 * 1000;
+      const pairToken = generateKhataPairToken(String(cust.id), ttlMs);
+      const cfg = getWhatsAppConfig();
+      const pairUrl = `${cfg.pwaBaseUrl}/tab/${encodeURIComponent(String(cust.id))}?pair=${encodeURIComponent(pairToken)}`;
+      return { success: true, customerId: cust.id, customerName: cust.name, pairToken, pairUrl, expiresAt: new Date(Date.now() + ttlMs).toISOString() };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.get('/api/khata/bind-requests/pending', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const res = await pairingDb.execute({
+        sql: `SELECT id, shortCode, customerId, customerName, phone, deviceLabel, expiresAt, createdAt
+              FROM KhataDeviceBindRequest WHERE status = 'PENDING' AND expiresAt > ? ORDER BY createdAt DESC LIMIT 10`,
+        args: [new Date().toISOString()]
+      });
+      return { success: true, requests: res.rows || [] };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message, requests: [] });
+    }
+  });
+
+  fastify.post('/api/khata/bind-requests/:requestId/approve', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { requestId } = request.params;
+      const res = await pairingDb.execute({ sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? LIMIT 1`, args: [requestId] });
+      const reqRow = res.rows?.[0];
+      if (!reqRow) return reply.status(404).send({ success: false, error: 'Request not found' });
+
+      const cRes = await db.execute({ sql: `SELECT khata_pin, khataPin, pin FROM Customer WHERE id = ? LIMIT 1`, args: [reqRow.customerId] });
+      const c = cRes.rows?.[0] || {};
+      const storedPin = String(c.khataPin || c.khata_pin || c.pin || '1234').trim();
+      const deviceToken = generateKhataDeviceToken(String(reqRow.customerId), storedPin);
+
+      await pairingDb.execute({
+        sql: `UPDATE KhataDeviceBindRequest SET status = 'APPROVED', approvedBy = 'POS_CASHIER', deviceToken = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        args: [deviceToken, requestId]
+      });
+
+      if (reqRow.phone) {
+        sendWhatsAppMessage(reqRow.phone, `✅ *Connected by Layali Counter*\n\nHello *${reqRow.customerName || 'Customer'}*,\nThe Layali cashier approved your phone connection!`).catch(() => {});
+      }
+      return { success: true, status: 'APPROVED', customerId: reqRow.customerId, customerName: reqRow.customerName };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.post('/api/khata/bind-requests/:requestId/deny', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { requestId } = request.params;
+      await pairingDb.execute({
+        sql: `UPDATE KhataDeviceBindRequest SET status = 'DENIED', approvedBy = 'POS_CASHIER', updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        args: [requestId]
+      });
+      return { success: true, status: 'DENIED' };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.get('/api/customers/:customerId/devices', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { customerId } = request.params;
+      const res = await pairingDb.execute({
+        sql: `SELECT id, customerId, deviceLabel, boundVia, isRevoked, lastSeenAt, createdAt FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0 ORDER BY lastSeenAt DESC`,
+        args: [customerId]
+      });
+      return { success: true, devices: res.rows || [], maxDevices: MAX_CUSTOMER_DEVICES };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message, devices: [] });
+    }
+  });
+
+  fastify.post('/api/customers/:customerId/devices/revoke', { preHandler: customerEnrollmentAuth }, async (request, reply) => {
+    try {
+      const pairingDb = getPairingDb();
+      await ensurePairingTablesLocal(pairingDb);
+      const { customerId } = request.params;
+      const { deviceId } = request.body || {};
+      if (deviceId) {
+        await pairingDb.execute({ sql: `UPDATE CustomerDevice SET isRevoked = 1 WHERE customerId = ? AND id = ?`, args: [customerId, deviceId] });
+      } else {
+        await pairingDb.execute({ sql: `UPDATE CustomerDevice SET isRevoked = 1 WHERE customerId = ?`, args: [customerId] });
+      }
+      return { success: true, revoked: true };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
     }
   });
 
@@ -2117,8 +2500,8 @@ export default async function khataRoutes(fastify, options) {
       const depositDate = cleanDeposit > 0 ? nowIso : null;
       const resolvedPayday = parseInt(payday_day_of_month || paydayDay, 10) || 28;
 
-      // Total starting customer balance: book balance + deferred card deposit (if charged to credit tab)
-      const totalStartingBalance = Number((cleanPrevBalance + (isDeferredDeposit ? cleanDeposit : 0)).toFixed(3));
+      // Total starting customer balance: pure book balance (card deposit is collateral, decoupled from grocery debt)
+      const totalStartingBalance = Number(cleanPrevBalance.toFixed(3));
 
       const customerRecord = {
         id,
@@ -2260,8 +2643,8 @@ export default async function khataRoutes(fastify, options) {
         });
       }
 
-      // Mirror to Turso Cloud (Zero-SPOF)
-      mirrorCustomerToCloud({ ...customerRecord, balance: cleanPrevBalance }).catch(() => { });
+      // Mirror to Turso Cloud (Zero-SPOF): await customer insert first so KhataLedger FK succeeds
+      await mirrorCustomerToCloud({ ...customerRecord, balance: cleanPrevBalance }).catch(() => { });
       if (openingLedgerEntry) {
         await mirrorLedgerEntryToCloud(openingLedgerEntry).catch((mErr) => {
           console.warn('Initial cloud mirror notice for opening balance:', mErr.message);
@@ -5263,9 +5646,16 @@ export default async function khataRoutes(fastify, options) {
           created_at: nowIso
         }).catch(() => { });
 
-        // Reconcile and calculate exact new sum
+        // Reconcile and calculate exact new sum (strictly isolating grocery balance from card deposits)
         const sumResult = await tx.execute({
-          sql: 'SELECT ROUND(COALESCE(SUM(amount), 0), 3) AS balance FROM KhataLedger WHERE customerId = ?',
+          sql: `SELECT ROUND(COALESCE(SUM(
+            CASE 
+              WHEN type NOT IN ('CARD_DEPOSIT', 'CARD_REFUND', 'CARD_DEPOSIT_REFUND', 'CARD_DEPOSIT_VOID', 'VOIDED') 
+                   AND COALESCE(subledger_type, 'PERSONAL') NOT IN ('DEPOSIT', 'DEPOSIT_DEFERRED', 'CASH_ADVANCE')
+              THEN amount 
+              ELSE 0 
+            END
+          ), 0), 3) AS balance FROM KhataLedger WHERE customerId = ?`,
           args: [id]
         });
         finalCalculatedBal = Number(sumResult.rows[0]?.balance || targetBalance).toFixed(3);
@@ -5343,11 +5733,20 @@ export default async function khataRoutes(fastify, options) {
         return reply.status(400).send({ success: false, error: 'This transaction is already a reversal entry' });
       }
 
-      const revAmt = -Number(entry.amount || 0);
+      const isDepositTx = (
+        entry.subledger_type === 'DEPOSIT' ||
+        entry.subledger_type === 'DEPOSIT_DEFERRED' ||
+        entry.type === 'CARD_DEPOSIT' ||
+        entry.type === 'CARD_DEPOSIT_REFUND' ||
+        String(entry.reference || '').toLowerCase().includes('deposit')
+      );
+
+      const rawAmt = Number(entry.amount || 0);
+      const revAmt = isDepositTx ? 0 : -rawAmt;
       const nowIso = getRegionalIsoString();
       const revId = `void_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`;
       const revRef = `VOID Reversal: ${entry.reference || entry.id}`;
-      const revType = Number(entry.amount) > 0 ? 'PAYMENT_IN' : 'CHARGE';
+      const revType = isDepositTx ? 'CARD_DEPOSIT_VOID' : (rawAmt > 0 ? 'PAYMENT_IN' : 'CHARGE');
       let finalBal = '0.000';
 
       await db.transaction(async (tx) => {
@@ -5387,23 +5786,45 @@ export default async function khataRoutes(fastify, options) {
         });
 
         await tx.execute({
-          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
-                VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, 'tenant_askar_01', ?, ?)`,
-          args: [revId, entry.customerId, revAmt, revType, revRef, nowIso, nowIso, entry.mess_id || null, entry.subledger_type || 'PERSONAL']
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type, notes)
+                VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, 'tenant_askar_01', ?, ?, ?)`,
+          args: [revId, entry.customerId, revAmt, revType, revRef, nowIso, nowIso, entry.mess_id || null, isDepositTx ? 'DEPOSIT' : (entry.subledger_type || 'PERSONAL'), `Reversal for voided entry: ${entry.reference || entry.id}`]
         });
 
         await recordOutboxEvent(tx, 'KHATA_PAYMENT', revId, {
           customerId: entry.customerId,
           amount: revAmt,
           type: revType,
-          subledger_type: entry.subledger_type || 'PERSONAL',
+          subledger_type: isDepositTx ? 'DEPOSIT' : (entry.subledger_type || 'PERSONAL'),
           mess_id: entry.mess_id || null,
           reference: revRef,
           created_at: nowIso
         }).catch(() => { });
 
+        // If deposit transaction, update card_deposit_status on Customer without altering grocery debt
+        if (isDepositTx) {
+          if (rawAmt < 0 || entry.type === 'PAYMENT') {
+            await tx.execute({
+              sql: "UPDATE Customer SET card_deposit_status = 'DEFERRED_PAYDAY', updatedAt = datetime('now') WHERE id = ?",
+              args: [entry.customerId]
+            });
+          } else if (rawAmt > 0 || entry.type === 'CHARGE') {
+            await tx.execute({
+              sql: "UPDATE Customer SET card_deposit_status = 'NONE', card_deposit_amount = 0, cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL, updatedAt = datetime('now') WHERE id = ?",
+              args: [entry.customerId]
+            });
+          }
+        }
+
         const sumResult = await tx.execute({
-          sql: 'SELECT ROUND(COALESCE(SUM(amount), 0), 3) AS balance FROM KhataLedger WHERE customerId = ?',
+          sql: `SELECT ROUND(COALESCE(SUM(
+            CASE 
+              WHEN type NOT IN ('CARD_DEPOSIT', 'CARD_REFUND', 'CARD_DEPOSIT_REFUND', 'CARD_DEPOSIT_VOID', 'VOIDED') 
+                   AND COALESCE(subledger_type, 'PERSONAL') NOT IN ('DEPOSIT', 'DEPOSIT_DEFERRED', 'CASH_ADVANCE')
+              THEN amount 
+              ELSE 0 
+            END
+          ), 0), 3) AS balance FROM KhataLedger WHERE customerId = ?`,
           args: [entry.customerId]
         });
         finalBal = Number(sumResult.rows[0]?.balance || 0).toFixed(3);

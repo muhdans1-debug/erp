@@ -214,6 +214,9 @@ export async function mirrorSaleToCloud(saleId) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           syncStatus = 'SYNCED',
+          amount = excluded.amount,
+          type = excluded.type,
+          reference = excluded.reference,
           running_balance = excluded.running_balance,
           mess_id = excluded.mess_id,
           sale_id = excluded.sale_id,
@@ -247,7 +250,7 @@ export async function mirrorSaleToCloud(saleId) {
     for (const custId of affectedCustomerIds) {
       statements.push({
         sql: `UPDATE Customer SET
-          balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?),
+          balance = (SELECT ROUND(COALESCE(SUM(CASE WHEN type != 'VOIDED' THEN amount ELSE 0 END), 0), 3) FROM KhataLedger WHERE customerId = ?),
           updatedAt = datetime('now')
         WHERE id = ?`,
         args: [custId, custId]
@@ -666,6 +669,9 @@ export async function mirrorLedgerEntryToCloud(entry) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           syncStatus = 'SYNCED',
+          amount = excluded.amount,
+          type = excluded.type,
+          reference = excluded.reference,
           running_balance = excluded.running_balance,
           mess_id = excluded.mess_id,
           sale_id = excluded.sale_id,
@@ -695,7 +701,7 @@ export async function mirrorLedgerEntryToCloud(entry) {
     if (customerId) {
       statements.push({
         sql: `UPDATE Customer SET
-          balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?),
+          balance = (SELECT ROUND(COALESCE(SUM(CASE WHEN type != 'VOIDED' THEN amount ELSE 0 END), 0), 3) FROM KhataLedger WHERE customerId = ?),
           updatedAt = datetime('now')
         WHERE id = ?`,
         args: [customerId, customerId]
@@ -703,7 +709,34 @@ export async function mirrorLedgerEntryToCloud(entry) {
     }
 
     const tSync0 = Date.now();
-    await tursoCloudClient.batch(statements, 'write');
+    try {
+      await tursoCloudClient.batch(statements, 'write');
+    } catch (batchErr) {
+      const msg = String(batchErr?.message || '');
+      if (msg.includes('FOREIGN KEY') || msg.includes('SQLITE_CONSTRAINT_FOREIGNKEY')) {
+        // Attempt self-heal: ensure parent Customer row exists in Turso first, then retry once
+        let healed = false;
+        if (customerId) {
+          try {
+            const custRes = await db.execute({ sql: `SELECT * FROM Customer WHERE id = ? LIMIT 1`, args: [customerId] });
+            if (custRes.rows && custRes.rows[0]) {
+              const custSynced = await mirrorCustomerToCloud(custRes.rows[0]);
+              if (custSynced) {
+                await tursoCloudClient.batch(statements, 'write');
+                healed = true;
+              }
+            }
+          } catch {}
+        }
+        if (!healed) {
+          console.warn(`⚠️ [CloudSync] Quarantining orphaned ledger entry ${entry.id} (missing parent FK in cloud): ${msg}`);
+          await db.execute({ sql: `UPDATE KhataLedger SET syncStatus = 'QUARANTINED_FK' WHERE id = ?`, args: [entry.id] }).catch(() => {});
+          return false; // Do NOT trip global circuit breaker for a single orphaned row
+        }
+      } else {
+        throw batchErr;
+      }
+    }
     congestionGovernor.updateWanRtt(Date.now() - tSync0);
 
     // Mark local ledger as SYNCED
@@ -1428,11 +1461,11 @@ export async function reconcileCloudKhataIntegrity() {
 
     // 2. Anti-Entropy Balance Invariant Check: Verify Customer balances match ledger sum
     const driftingRes = await tursoCloudClient.execute(`
-      SELECT c.id, c.balance as current_bal, ROUND(COALESCE(SUM(kl.amount), 0), 3) as true_bal
+      SELECT c.id, c.balance as current_bal, ROUND(COALESCE(SUM(CASE WHEN kl.type != 'VOIDED' THEN kl.amount ELSE 0 END), 0), 3) as true_bal
       FROM Customer c
       LEFT JOIN KhataLedger kl ON c.id = kl.customerId
       GROUP BY c.id
-      HAVING ABS(COALESCE(c.balance, 0) - ROUND(COALESCE(SUM(kl.amount), 0), 3)) > 0.0005
+      HAVING ABS(COALESCE(c.balance, 0) - ROUND(COALESCE(SUM(CASE WHEN kl.type != 'VOIDED' THEN kl.amount ELSE 0 END), 0), 3)) > 0.0005
       LIMIT 20
     `);
 

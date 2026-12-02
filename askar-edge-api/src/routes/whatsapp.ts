@@ -334,6 +334,7 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
               WHERE customerId = ? 
                 AND messageType = 'ONBOARDING' 
                 AND status IN ('SENT', 'DELIVERED', 'READ') 
+                AND body LIKE 'Template %'
               LIMIT 1`,
         args: [customerId]
       });
@@ -464,7 +465,22 @@ You can pay at the counter or via BenefitPay.
 Thank you!
 *Layali Askar Coldstore, Bahrain*`;
 
-  const sendRes = await sendWhatsAppMessage(env, phone, messageText);
+  let sendRes = await sendWhatsAppTemplateMessage(
+    env,
+    phone,
+    'layali_pre_payday_statement',
+    [custName, `BD ${formattedBal}`, pwaStatementLink],
+    'en'
+  );
+  let finalBody = `Template layali_pre_payday_statement [${custName}, BD ${formattedBal}, ${pwaStatementLink}]`;
+
+  if (!sendRes.success) {
+    sendRes = await sendWhatsAppMessage(env, phone, messageText);
+    finalBody = messageText;
+  } else {
+    try { await sendWhatsAppMessage(env, phone, messageText); } catch {}
+  }
+
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
 
   await logWhatsAppMessage(db, {
@@ -477,7 +493,7 @@ Thank you!
     errorMessage: sendRes.error || null,
     pwaLink: pwaStatementLink,
     balanceSnapshot: balNum,
-    body: messageText,
+    body: finalBody,
     direction: 'OUTBOUND'
   });
 
@@ -570,8 +586,11 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
              (SELECT COUNT(*) FROM WhatsAppMessageLog l 
               WHERE l.customerId = c.id 
                 AND l.messageType = 'ONBOARDING' 
-                AND l.status IN ('SENT', 'DELIVERED', 'READ')) AS onboardedCount
+                AND l.status IN ('SENT', 'DELIVERED', 'READ')
+                AND l.body LIKE 'Template %') AS onboardedCount
       FROM Customer c
+      WHERE (c.is_active = 1 OR c.is_active IS NULL)
+        AND LOWER(COALESCE(c.name, '')) NOT LIKE '%verification%'
       ORDER BY c.name ASC
     `;
     const res = await db.execute(query);

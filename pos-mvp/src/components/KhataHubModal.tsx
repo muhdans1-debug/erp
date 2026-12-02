@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { X, User, UserPlus, Banknote, Smartphone, CheckCircle2, ChevronRight, ArrowLeft, Save, IdCard, Phone, Wifi, Printer, FileClock, FileText, Settings, Trash2, ShieldAlert, ShieldCheck, MessageCircle, ArrowUpDown, Check, ShoppingCart, CreditCard, Users, Scale, Bell, BookOpen, Sparkles } from 'lucide-react';
+import { X, User, UserPlus, Banknote, Smartphone, CheckCircle2, ChevronRight, ArrowLeft, Save, IdCard, Phone, Wifi, Printer, FileClock, FileText, Settings, Trash2, ShieldAlert, ShieldCheck, MessageCircle, ArrowUpDown, Check, ShoppingCart, CreditCard, Users, Scale, Bell, BookOpen, Sparkles, Send } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { printKhataStatement, printKhataPaymentReceipt, printCardDepositReceipt, printCardDepositRefundVoucher, printCashAdvanceReceipt } from '../utils/printer';
 import { kickCashDrawer } from '../services/cashDrawerService';
@@ -491,6 +491,54 @@ function SettleBalanceView({
   const [customerDevices, setCustomerDevices] = useState<any[]>([]);
   const [customerPendingBinds, setCustomerPendingBinds] = useState<any[]>([]);
   const [loadingPairQr, setLoadingPairQr] = useState(false);
+  const [sendingOnboardingId, setSendingOnboardingId] = useState<string | null>(null);
+
+  const handleSendCustomerOnboarding = async (cust: Customer) => {
+    if (!cust?.id) return;
+    if (!cust.phone || String(cust.phone).trim().length < 7) {
+      if (showToast) showToast(`⚠️ ${cust.name} has no phone number registered.`, 'error');
+      else alert(`⚠️ ${cust.name} has no phone number registered.`);
+      return;
+    }
+    if (sendingOnboardingId) return;
+    setSendingOnboardingId(cust.id);
+
+    const pin = getManagerPin();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
+    if (pin) headers['x-manager-pin'] = pin;
+
+    const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    let sentOk = false;
+    let errMsg = 'Failed to send onboarding message';
+
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/api/whatsapp/send-onboarding/${encodeURIComponent(cust.id)}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ force: true }),
+          signal: AbortSignal.timeout(8000)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success) {
+          sentOk = true;
+          break;
+        }
+        if (data?.error) errMsg = data.error;
+      } catch (e: any) {
+        if (e?.message) errMsg = e.message;
+      }
+    }
+
+    setSendingOnboardingId(null);
+    if (sentOk) {
+      if (showToast) showToast(`📲 Onboarding WhatsApp sent to ${cust.name}!`, 'success');
+      else alert(`📲 Onboarding WhatsApp sent to ${cust.name}!`);
+    } else {
+      if (showToast) showToast(`❌ ${errMsg}`, 'error');
+      else alert(`❌ ${errMsg}`);
+    }
+  };
 
   useEffect(() => {
     if (!alertSetupCustomer) {
@@ -3663,6 +3711,21 @@ function SettleBalanceView({
                         <MessageCircle size={16} className="fill-emerald-600/20" />
                       </a>
                     )}
+                    {/* Manual Send Official WhatsApp Onboarding Button */}
+                    {customer.phone && (
+                      <button
+                        type="button"
+                        disabled={sendingOnboardingId === customer.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSendCustomerOnboarding(customer);
+                        }}
+                        title="Send Official WhatsApp Onboarding Message (Template)"
+                        className="p-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-300 active:scale-90 transition-transform cursor-pointer shadow-2xs disabled:opacity-50"
+                      >
+                        <Send size={16} />
+                      </button>
+                    )}
                     {/* Setup Customer Phone Alerts & QR Button */}
                     <button
                       type="button"
@@ -4045,6 +4108,22 @@ function SettleBalanceView({
 
             {/* Direct Actions */}
             <div className="space-y-2 pt-1">
+              {alertSetupCustomer.phone && (
+                <button
+                  type="button"
+                  disabled={sendingOnboardingId === alertSetupCustomer.id}
+                  onClick={() => handleSendCustomerOnboarding(alertSetupCustomer)}
+                  className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 active:scale-95 transition-all shadow-md cursor-pointer disabled:opacity-50"
+                >
+                  <Send size={16} />
+                  <span>
+                    {sendingOnboardingId === alertSetupCustomer.id
+                      ? 'Sending Onboarding WhatsApp...'
+                      : 'Send Official WhatsApp Onboarding (1-Tap)'}
+                  </span>
+                </button>
+              )}
+
               <a
                 href={`https://wa.me/${(() => {
                   const d = (alertSetupCustomer.phone || '').replace(/[^0-9]/g, '');

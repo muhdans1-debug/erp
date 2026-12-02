@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { getDb, type Env, type DbClient } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
-import { requireManagerAuth, generateKhataDeviceTokenEdge, generateKhataPairTokenEdge } from '../middleware/auth.ts';
+import { requireManagerAuth, requirePosOrManagerAuth, generateKhataDeviceTokenEdge, generateKhataPairTokenEdge } from '../middleware/auth.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
 import { ensurePairingTablesEdge, registerCustomerDeviceEdge } from '../services/devicePairing.ts';
 
@@ -1083,9 +1083,11 @@ whatsappRouter.post('/retry/:logId', requireManagerAuth, async (c) => {
 });
 
 // 7. Manual Trigger: Send Onboarding Message (Message 1)
-whatsappRouter.post('/send-onboarding/:customerId', requireManagerAuth, async (c) => {
+whatsappRouter.post('/send-onboarding/:customerId', requirePosOrManagerAuth, async (c) => {
   const db = getDb(c.env);
   const customerId = c.req.param('customerId') || '';
+  const body: any = await c.req.json().catch(() => ({}));
+  const force = body?.force !== false;
 
   const custRes = await db.execute({
     sql: `SELECT id, name, phone, COALESCE(balance, 0.0) AS balance FROM Customer WHERE id = ? LIMIT 1`,
@@ -1096,7 +1098,7 @@ whatsappRouter.post('/send-onboarding/:customerId', requireManagerAuth, async (c
     return c.json({ success: false, error: 'Customer not found' }, 404);
   }
 
-  const res = await sendOnboardingMessage(c.env, db, customer);
+  const res = await sendOnboardingMessage(c.env, db, customer, { force });
   return c.json(res);
 });
 

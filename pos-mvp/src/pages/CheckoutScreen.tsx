@@ -1799,8 +1799,16 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       cleanTarget = match ? match[1].trim() : cleanTarget.split(/\/tab\//i)[1].split(/[\/?#]/)[0].trim();
     } else if (cleanTarget.toUpperCase().startsWith('KHATA:')) {
       cleanTarget = cleanTarget.slice(6).trim();
+    } else if (cleanTarget.toUpperCase().startsWith('KHATA-')) {
+      cleanTarget = cleanTarget.slice(6).trim();
+    } else if (cleanTarget.toUpperCase().startsWith('KHATA')) {
+      cleanTarget = cleanTarget.slice(5).trim();
     } else if (cleanTarget.toUpperCase().startsWith('CUST-')) {
       cleanTarget = cleanTarget.slice(5).trim();
+    } else if (cleanTarget.toUpperCase().startsWith('CUST:')) {
+      cleanTarget = cleanTarget.slice(5).trim();
+    } else if (cleanTarget.toUpperCase().startsWith('CUST')) {
+      cleanTarget = cleanTarget.slice(4).trim();
     } else if (cleanTarget.length === 13 && cleanTarget.startsWith('29')) {
       cleanTarget = String(parseInt(cleanTarget.slice(2, 12), 10));
     }
@@ -1812,12 +1820,31 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       const targetNoColon = targetLower.replace(/[:\-]/g, '');
       const rawLower = rawTarget.toLowerCase();
       const rawNoColon = rawLower.replace(/[:\-]/g, '');
+      const targetDigits = cleanTarget.replace(/\D/g, '');
+
       const localMatch = customersList.find((c: any) => {
         const cId = String(c.id || '').toLowerCase();
         const cCardUid = String(c.cardUid || '').toLowerCase();
         const cCardUidNoColon = cCardUid.replace(/[:\-]/g, '');
         const cNfc = String(c.nfcCardId || '').toLowerCase();
         const cNfcNoColon = cNfc.replace(/[:\-]/g, '');
+        const cPhoneDigits = String(c.phone || '').replace(/\D/g, '');
+        const cCprDigits = String(c.cpr || '').replace(/\D/g, '');
+
+        // Resilient phone matching: handles +973, 973, spaces, and 8-digit local numbers
+        if (targetDigits.length >= 8 && cPhoneDigits.length >= 8) {
+          if (cPhoneDigits === targetDigits || cPhoneDigits.endsWith(targetDigits) || targetDigits.endsWith(cPhoneDigits)) {
+            return true;
+          }
+        }
+
+        // Resilient CPR matching (7 to 9 digits)
+        if (targetDigits.length >= 7 && cCprDigits.length >= 7) {
+          if (cCprDigits === targetDigits || cCprDigits.endsWith(targetDigits) || targetDigits.endsWith(cCprDigits)) {
+            return true;
+          }
+        }
+
         return (
           cId === targetLower ||
           cId === rawLower ||
@@ -2111,18 +2138,36 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     if (cleanCode.includes('/tab/')) {
       possibleCustomerId = cleanCode.split('/tab/')[1].split('?')[0].split('/')[0];
       isCustomerPass = true;
-    } else if (cleanCode.toUpperCase().startsWith('KHATA:')) {
+    } else if (cleanCode.toUpperCase().startsWith('KHATA:') || cleanCode.toUpperCase().startsWith('KHATA-')) {
       possibleCustomerId = cleanCode.slice(6).trim();
       isCustomerPass = true;
-    } else if (cleanCode.toUpperCase().startsWith('CUST-')) {
+    } else if (cleanCode.toUpperCase().startsWith('KHATA')) {
+      possibleCustomerId = cleanCode.slice(5).trim();
       isCustomerPass = true;
-    } else if (customersList && customersList.some((c: any) =>
-      c.id === cleanCode ||
-      (c.cardUid && c.cardUid.toLowerCase() === cleanCode.toLowerCase()) ||
-      (c.nfcCardId && c.nfcCardId.toLowerCase() === cleanCode.toLowerCase()) ||
-      c.phone === cleanCode ||
-      c.cpr === cleanCode
-    )) {
+    } else if (cleanCode.toUpperCase().startsWith('CUST-') || cleanCode.toUpperCase().startsWith('CUST:')) {
+      possibleCustomerId = cleanCode.slice(5).trim();
+      isCustomerPass = true;
+    } else if (cleanCode.toUpperCase().startsWith('CUST')) {
+      possibleCustomerId = cleanCode.slice(4).trim();
+      isCustomerPass = true;
+    } else if (customersList && customersList.some((c: any) => {
+      const codeDigits = cleanCode.replace(/\D/g, '');
+      const cPhoneDigits = String(c.phone || '').replace(/\D/g, '');
+      const cCprDigits = String(c.cpr || '').replace(/\D/g, '');
+      if (codeDigits.length >= 8 && cPhoneDigits.length >= 8) {
+        if (cPhoneDigits === codeDigits || cPhoneDigits.endsWith(codeDigits) || codeDigits.endsWith(cPhoneDigits)) return true;
+      }
+      if (codeDigits.length >= 7 && cCprDigits.length >= 7) {
+        if (cCprDigits === codeDigits || cCprDigits.endsWith(codeDigits)) return true;
+      }
+      return (
+        c.id === cleanCode ||
+        (c.cardUid && c.cardUid.toLowerCase() === cleanCode.toLowerCase()) ||
+        (c.nfcCardId && c.nfcCardId.toLowerCase() === cleanCode.toLowerCase()) ||
+        c.phone === cleanCode ||
+        c.cpr === cleanCode
+      );
+    })) {
       isCustomerPass = true;
     }
 
@@ -2233,31 +2278,23 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         showToast(`🏷️ Scanned: ${product.name} (BD ${(product.price ?? (product as any).sellingPrice).toFixed(3)})`, 'success');
       }
     } else {
-      // Instant Retail Merchandise Classifier (< 0.1ms):
-      // Pure numeric barcodes (6 to 18 digits) are standard retail merchandise, NEVER customer cards.
-      const isPureRetailBarcode = /^\d{6,18}$/.test(cleanCode);
-      if (isPureRetailBarcode) {
-        setUnassignedBarcode(cleanCode);
-        showToast(`⚠️ Unassigned Barcode: [${cleanCode}]. Quick Add triggered.`, 'info');
-        setShowPosAddModal(true);
-        return;
-      }
-
-      // Fast single-shot customer card check (200ms timeout) only for non-numeric barcodes
+      // Barcode not in local product catalog:
+      // First check if it matches a Customer Khata Pass / Phone number before prompting Quick Add!
       fetch(`${apiBase}/api/customers/by-card/${encodeURIComponent(cleanCode)}`, {
         headers: { 'x-pos-client': 'store-pos' },
-        signal: AbortSignal.timeout(200)
+        signal: AbortSignal.timeout(500)
       })
         .then(async (res) => {
           if (res.ok) {
             const custData = await res.json();
-            const activeCust = custData.customer || custData;
+            const activeCust = custData.customer || custData.data || custData;
             if (activeCust && (activeCust.id || activeCust.name)) {
-              setCustomer(activeCust);
-              showToast(`💳 Linked ${activeCust.name} to active cart!`, 'success');
+              console.log("💳 [Barcode Scan Matched Customer]:", activeCust.name);
+              fetchCustomerByCard(activeCust.id || cleanCode);
               return;
             }
           }
+          // Not a customer -> Truly an unassigned retail barcode
           setUnassignedBarcode(cleanCode);
           showToast(`⚠️ Unassigned Barcode: [${cleanCode}]. Quick Add triggered.`, 'info');
           setShowPosAddModal(true);
@@ -2304,21 +2341,49 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       if (cleanCode.toLowerCase().includes('/tab/')) {
         const match = cleanCode.match(/\/tab\/([^\/\?\#]+)/i);
         cleanCode = match ? match[1].trim() : cleanCode.split(/\/tab\//i)[1].split(/[\/?#]/)[0].trim();
-      } else if (cleanCode.toUpperCase().startsWith('KHATA:')) {
+      } else if (cleanCode.toUpperCase().startsWith('KHATA:') || cleanCode.toUpperCase().startsWith('KHATA-')) {
         cleanCode = cleanCode.slice(6).trim();
-      } else if (cleanCode.toUpperCase().startsWith('CUST-')) {
+      } else if (cleanCode.toUpperCase().startsWith('KHATA')) {
         cleanCode = cleanCode.slice(5).trim();
+      } else if (cleanCode.toUpperCase().startsWith('CUST-') || cleanCode.toUpperCase().startsWith('CUST:')) {
+        cleanCode = cleanCode.slice(5).trim();
+      } else if (cleanCode.toUpperCase().startsWith('CUST')) {
+        cleanCode = cleanCode.slice(4).trim();
       }
       cleanCode = cleanCode.replace(/^#+|#+$/g, '');
 
-      // Instant Retail Merchandise Classifier (< 0.1ms):
-      // Standard retail product barcodes (EAN-13, EAN-8, UPC, pure numeric 6 to 18 digits)
-      // are 100% merchandise items, NEVER customer cards.
-      const isPureRetailBarcode = /^\d{6,18}$/.test(cleanCode);
-      if (isPureRetailBarcode) {
-        setUnassignedBarcode(code);
-        showToast(`⚠️ Unassigned Barcode: [${code}]. Quick Add triggered.`, 'info');
-        setShowPosAddModal(true);
+      // Check if scanned code matches an existing customer in memory (phone digits, CPR, cardUid, or ID)
+      // This ensures customer phone numbers/passes NEVER trigger Quick Add Product!
+      const targetDigits = cleanCode.replace(/\D/g, '');
+      const matchedCust = customersList && customersList.find((c: any) => {
+        const cPhoneDigits = String(c.phone || '').replace(/\D/g, '');
+        const cCprDigits = String(c.cpr || '').replace(/\D/g, '');
+        const cCard = String(c.cardUid || '').toLowerCase().replace(/[:\-]/g, '');
+        const cId = String(c.id || '').toLowerCase();
+        const codeLower = cleanCode.toLowerCase().replace(/[:\-]/g, '');
+
+        if (targetDigits.length >= 8 && cPhoneDigits.length >= 8) {
+          if (cPhoneDigits === targetDigits || cPhoneDigits.endsWith(targetDigits) || targetDigits.endsWith(cPhoneDigits)) {
+            return true;
+          }
+        }
+        if (targetDigits.length >= 7 && cCprDigits.length >= 7) {
+          if (cCprDigits === targetDigits || cCprDigits.endsWith(targetDigits) || targetDigits.endsWith(cCprDigits)) {
+            return true;
+          }
+        }
+        if (cCard && cCard === codeLower) {
+          return true;
+        }
+        if (cId === cleanCode.toLowerCase()) {
+          return true;
+        }
+        return false;
+      });
+
+      if (matchedCust) {
+        console.log("💳 [Barcode Scan Matched Customer in Memory]:", matchedCust.name);
+        fetchCustomerByCard(matchedCust.id);
         return;
       }
 
@@ -2331,18 +2396,19 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         return;
       }
 
-      // Fast single-shot customer check only for non-numeric barcodes (200ms timeout)
+      // Check server API for customer match before showing Quick Add!
+      // This checks customer phone, CPR, card UID, or Khata pass against SQL/Cloudflare
       try {
         const res = await fetch(`${apiBase}/api/customers/by-card/${encodeURIComponent(cleanCode)}`, {
           headers: { 'x-pos-client': 'store-pos' },
-          signal: AbortSignal.timeout(200)
+          signal: AbortSignal.timeout(600)
         });
         if (res.ok) {
           const custData = await res.json();
           const activeCust = custData.customer || custData.data || custData;
           if (activeCust && (activeCust.id || activeCust.name)) {
-            console.log("💳 [USB Reader / Scanner Intercepted Customer]:", cleanCode, activeCust.name);
-            fetchCustomerByCard(cleanCode);
+            console.log("💳 [Server Confirmed Customer on Scan Miss]:", cleanCode, activeCust.name);
+            fetchCustomerByCard(activeCust.id || cleanCode);
             return;
           }
         }
@@ -2350,7 +2416,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         console.warn("Card check on scan miss error:", err);
       }
 
-      // 2. Real product scan miss -> open Quick Add instantly
+      // Truly an unassigned retail merchandise product -> open Quick Add
       setUnassignedBarcode(code);
       showToast(`⚠️ Unassigned Barcode: [${code}]. Quick Add triggered.`, 'info');
       setShowPosAddModal(true);

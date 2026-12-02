@@ -489,12 +489,14 @@ function SettleBalanceView({
   const [alertSetupCustomer, setAlertSetupCustomer] = useState<Customer | null>(null);
   const [signedPairUrl, setSignedPairUrl] = useState<string>('');
   const [customerDevices, setCustomerDevices] = useState<any[]>([]);
+  const [customerPendingBinds, setCustomerPendingBinds] = useState<any[]>([]);
   const [loadingPairQr, setLoadingPairQr] = useState(false);
 
   useEffect(() => {
     if (!alertSetupCustomer) {
       setSignedPairUrl('');
       setCustomerDevices([]);
+      setCustomerPendingBinds([]);
       return;
     }
     let active = true;
@@ -507,14 +509,14 @@ function SettleBalanceView({
       const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
       if (pin) headers['x-manager-pin'] = pin;
 
-      const candidates = [apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
-      if (!candidates.includes(DEFAULT_EDGE_API_URL)) candidates.unshift(DEFAULT_EDGE_API_URL);
+      const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 
       for (const base of candidates) {
         try {
-          const [pairRes, devRes] = await Promise.all([
+          const [pairRes, devRes, pendRes] = await Promise.all([
             fetch(`${base}/api/khata/create-pair-token/${encodeURIComponent(custId)}`, { method: 'POST', headers }),
-            fetch(`${base}/api/customers/${encodeURIComponent(custId)}/devices`, { headers })
+            fetch(`${base}/api/customers/${encodeURIComponent(custId)}/devices`, { headers }),
+            fetch(`${base}/api/khata/bind-requests/pending?t=${Date.now()}`, { headers })
           ]);
           if (pairRes.ok) {
             const pData = await pairRes.json();
@@ -524,6 +526,12 @@ function SettleBalanceView({
             const dData = await devRes.json();
             if (active && Array.isArray(dData?.devices)) setCustomerDevices(dData.devices);
           }
+          if (pendRes.ok) {
+            const bData = await pendRes.json();
+            if (active && Array.isArray(bData?.requests)) {
+              setCustomerPendingBinds(bData.requests.filter((r: any) => r.customerId === custId));
+            }
+          }
           if (pairRes.ok) break;
         } catch { }
       }
@@ -532,6 +540,32 @@ function SettleBalanceView({
     loadPairAndDevices();
     return () => { active = false; };
   }, [alertSetupCustomer, apiBase]);
+
+  const handleModalBindDecision = async (reqId: string, action: 'approve' | 'deny') => {
+    if (!alertSetupCustomer) return;
+    const pin = getManagerPin();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
+    if (pin) headers['x-manager-pin'] = pin;
+
+    const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    setCustomerPendingBinds((prev) => prev.filter((r) => r.id !== reqId));
+
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/api/khata/bind-requests/${encodeURIComponent(reqId)}/${action}`, {
+          method: 'POST',
+          headers
+        });
+        if (res.ok) {
+          if (showToast) {
+            showToast(action === 'approve' ? `✅ Approved phone pairing for ${alertSetupCustomer.name}` : `🛡️ Denied phone pairing`, action === 'approve' ? 'success' : 'info');
+          }
+          window.dispatchEvent(new CustomEvent('khata:bind-updated', { detail: { customerId: alertSetupCustomer.id, action } }));
+          break;
+        }
+      } catch { }
+    }
+  };
 
   const handleRevokeCustomerDevices = async (custId: string) => {
     const pin = getManagerPin();
@@ -3957,6 +3991,34 @@ function SettleBalanceView({
                 15-min signed counter pairing link • Locks permanently to customer phone
               </p>
             </div>
+
+            {/* Pending Counter Pairing Request for this customer */}
+            {customerPendingBinds.map((reqItem) => (
+              <div key={reqItem.id} className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-2xl space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black text-emerald-300">📱 Waiting at Counter</span>
+                  <span className="px-2 py-0.5 rounded bg-slate-950 text-emerald-300 font-mono font-black border border-emerald-500/30">
+                    #{reqItem.shortCode}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleModalBindDecision(reqItem.id, 'approve')}
+                    className="py-2 px-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs cursor-pointer"
+                  >
+                    ✅ Approve Phone
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleModalBindDecision(reqItem.id, 'deny')}
+                    className="py-2 px-3 bg-rose-600/80 hover:bg-rose-500 text-white font-bold rounded-xl text-xs cursor-pointer"
+                  >
+                    ✕ Deny
+                  </button>
+                </div>
+              </div>
+            ))}
 
             {/* Connected Devices Registry & Lost-Phone Revoke */}
             <div className="p-3 bg-slate-950 border border-slate-800 rounded-2xl flex items-center justify-between gap-2 text-xs">

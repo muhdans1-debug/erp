@@ -20,7 +20,9 @@ import {
   Menu
 } from 'lucide-react';
 import HamburgerDrawer from '../components/HamburgerDrawer';
+import CustomerLoginView from '../components/CustomerLoginView';
 import { persistCustomerSession, resolveCustomerSession } from '../utils/persistentVault';
+import { isApk } from '../utils/platform';
 
 const TRANSLATIONS = {
   en: {
@@ -146,7 +148,7 @@ const TRANSLATIONS = {
 };
 
 const STORE_PHONE = '+97317000000';
-const STORE_WHATSAPP = '97339000000';
+const STORE_WHATSAPP = '97333419252';
 
 // Arabic-Indic Numeral Normalizer for Bahrain & GCC Accessibility (Resolved PWA-ACC-02)
 function normalizeArabicNumerals(str) {
@@ -157,6 +159,13 @@ function normalizeArabicNumerals(str) {
 export default function HomeLookup() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+
+  const [viewMode, setViewMode] = useState(() => {
+    const qView = searchParams.get('view');
+    if (qView === 'login') return 'login';
+    if (qView === 'lookup') return 'lookup';
+    return isApk() ? 'login' : 'lookup';
+  });
 
   const [lang, setLang] = useState('en');
   const [loading, setLoading] = useState(false);
@@ -174,13 +183,15 @@ export default function HomeLookup() {
     return () => { isMounted = false; };
   }, [navigate]);
 
-  // Permanent Device Binding: locks phone directly to customer tab
-  const bindAndNavigate = useCallback((targetCustomerId, targetPath = null) => {
+  // Navigate to customer route without blindly granting unverified device tokens
+  const bindAndNavigate = useCallback((targetCustomerId, targetPath = null, verifiedDeviceToken = null) => {
     if (!targetCustomerId) return;
-    try {
-      persistCustomerSession(targetCustomerId);
-    } catch (e) {
-      console.warn('Binding error:', e);
+    if (verifiedDeviceToken) {
+      try {
+        persistCustomerSession(targetCustomerId, verifiedDeviceToken);
+      } catch (e) {
+        console.warn('Binding error:', e);
+      }
     }
     navigate(targetPath || `/tab/${encodeURIComponent(targetCustomerId)}`);
   }, [navigate]);
@@ -523,6 +534,110 @@ export default function HomeLookup() {
     }
   };
 
+  if (viewMode === 'login') {
+    return (
+      <div dir={isRtl ? 'rtl' : 'ltr'} className="min-h-screen bg-slate-950 text-white relative">
+        <CustomerLoginView
+          onScanQrClick={() => setIsScannerOpen(true)}
+          onLoginSuccess={(targetId) => bindAndNavigate(targetId)}
+        />
+        {!isApk() && (
+          <div className="fixed bottom-12 left-0 right-0 z-20 flex justify-center pointer-events-auto px-4 no-print">
+            <button
+              type="button"
+              onClick={() => setViewMode('lookup')}
+              className="text-xs text-slate-400 hover:text-emerald-400 font-semibold py-1.5 px-4 bg-slate-900/90 rounded-full border border-slate-800 shadow-lg backdrop-blur-md transition flex items-center gap-1.5"
+            >
+              <span>← {t.scanReceiptBtn}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Embedded Barcode & QR Camera Scanner Modal (ADV-11) */}
+        {isScannerOpen && (
+          <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-between p-4 pt-safe pb-safe animate-in fade-in duration-200 no-print">
+            {/* Header */}
+            <div className="w-full max-w-md flex items-center justify-between pt-2">
+              <div className="flex items-center gap-2">
+                <Camera className="w-5 h-5 text-emerald-400" />
+                <h2 className="text-sm font-bold text-white">{t.scanModalTitle}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeScanner}
+                className="w-10 h-10 rounded-full bg-slate-800/90 text-slate-300 hover:text-white flex items-center justify-center"
+                aria-label={t.closeBtn}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scanner Viewfinder */}
+            <div className="relative w-full max-w-sm aspect-square bg-slate-950 rounded-3xl overflow-hidden border-2 border-emerald-500/60 shadow-2xl flex items-center justify-center my-auto">
+              <video
+                ref={videoRef}
+                playsInline
+                autoPlay
+                muted
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-8 border-2 border-emerald-400/80 rounded-2xl pointer-events-none flex items-center justify-center">
+                <div className="w-full h-0.5 bg-emerald-400/80 shadow-[0_0_8px_rgba(52,211,153,0.8)] animate-pulse" />
+              </div>
+
+              {cameraError && (
+                <div className="absolute inset-4 bg-slate-950/95 p-4 rounded-2xl flex flex-col items-center justify-center text-center">
+                  <AlertCircle className="w-8 h-8 text-amber-400 mb-2" />
+                  <p className="text-xs text-slate-300 font-medium mb-3">{cameraError}</p>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="py-2 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>{t.orUploadPhoto}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="w-full max-w-sm space-y-3 pb-4">
+              <p className="text-[11px] text-slate-400 text-center">{t.pointCameraHint}</p>
+              
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={handleFileUpload}
+              />
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[46px] py-2.5 px-3 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-2xl flex items-center justify-center gap-1.5 transition"
+                >
+                  <Upload className="w-4 h-4 text-emerald-400" />
+                  <span>{t.orUploadPhoto}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closeScanner}
+                  className="min-h-[46px] py-2.5 px-3 bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-300 text-xs font-bold rounded-2xl transition"
+                >
+                  {t.closeBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div 
       dir={isRtl ? 'rtl' : 'ltr'} 
@@ -637,6 +752,15 @@ export default function HomeLookup() {
             >
               <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
               <span>{t.orUploadPhoto}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode('login')}
+              className="w-full min-h-[46px] py-3 px-4 bg-emerald-950/60 hover:bg-emerald-900/60 active:scale-[0.98] text-emerald-300 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-2 cursor-pointer border border-emerald-800/60"
+            >
+              <Phone className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Log in with Phone & PIN • الدخول برقم الهاتف</span>
             </button>
           </div>
 

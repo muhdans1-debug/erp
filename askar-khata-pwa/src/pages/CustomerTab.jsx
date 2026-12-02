@@ -52,11 +52,11 @@ import {
 } from '../utils/phoneLockAuth';
 import BenefitPayModal from '../components/BenefitPayModal';
 import { generateBenefitPayPayload } from '../utils/benefitPay';
-import { persistCustomerSession } from '../utils/persistentVault';
+import { persistCustomerSession, getOrCreateDeviceId, getDeviceLabel } from '../utils/persistentVault';
 import { apiUrl, resilientApiFetch } from '../utils/apiConfig';
 
 const STORE_PHONE = '+97317000000';
-const STORE_WHATSAPP = '97336000000';
+const STORE_WHATSAPP = '97333419252';
 
 const TAB_TEXTS = {
   en: {
@@ -386,80 +386,20 @@ export function buildWalletCardsFromLedger(ledger, lang = 'en') {
 }
 
 const DEMO_FALLBACK = {
-  id: 'CUST-8492',
-  name: 'Mohammed Al-Doseri',
-  cpr: '880419201',
-  phone: '+973 3920 1842',
-  balance: 87.925,
-  personalBalance: 45.200,
-  messShare: 42.725,
+  id: 'DEMO-001',
+  name: 'Demo Account',
+  cpr: '—',
+  phone: '+973 3900 0000',
+  balance: 0.000,
+  personalBalance: 0.000,
+  messShare: 0.000,
   credit_limit: 100.000,
   is_active: 1,
-  card_deposit_amount: 3.000,
-  card_deposit_status: 'DEFERRED_PAYDAY',
+  card_deposit_amount: 0.000,
+  card_deposit_status: 'NONE',
   payday_day_of_month: 28,
-  messes: [
-    {
-      id: 'mess_villa_12',
-      name: 'Villa 12 Camp Mess (Room 4)',
-      group_name: 'Villa 12 Camp Mess (Room 4)',
-      memberShare: 42.725,
-      groupTotal: 256.350,
-      memberCount: 6,
-      equalSplitShare: 42.725
-    }
-  ],
-  transactions: [
-    {
-      id: 'tx_p01',
-      invoiceNo: 'INV-84922',
-      timestamp: '2026-11-24T18:30:00Z',
-      type: 'PURCHASE',
-      amount: 2.500,
-      runningBalance: 87.925,
-      reference: 'INV-84922',
-      items: [
-        { name: 'Almarai Fresh Milk 2L', qty: 1, unitPrice: 1.050, total: 1.050 },
-        { name: 'Fresh White Eggs 30s', qty: 1, unitPrice: 1.450, total: 1.450 }
-      ]
-    },
-    {
-      id: 'tx_p02',
-      invoiceNo: 'PAY-40192',
-      timestamp: '2026-11-23T15:20:00Z',
-      type: 'PAYMENT',
-      amount: 20.000,
-      runningBalance: 85.425,
-      reference: 'Fawri+ BenefitPay Payment',
-      channel: 'BenefitPay Fawri+'
-    },
-    {
-      id: 'tx_p03',
-      invoiceNo: 'INV-84882',
-      timestamp: '2026-11-22T18:20:00Z',
-      type: 'PURCHASE',
-      amount: 1.450,
-      runningBalance: 105.425,
-      reference: 'INV-84882',
-      items: [
-        { name: "Lay's Salt & Vinegar Chips", qty: 1, unitPrice: 0.450, total: 0.450 },
-        { name: 'Coca Cola 1.25L Bottle', qty: 1, unitPrice: 0.400, total: 0.400 }
-      ]
-    },
-    {
-      id: 'tx_dep01',
-      invoiceNo: 'DEP-84920',
-      timestamp: '2026-11-01T09:00:00Z',
-      type: 'CHARGE',
-      subledger_type: 'DEPOSIT_DEFERRED',
-      amount: 3.000,
-      runningBalance: 3.000,
-      reference: 'Physical Card Security Deposit (Due on 28th Payday)',
-      items: [
-        { name: 'NFC Card Security Deposit (Payable on First Payday)', qty: 1, unitPrice: 3.000, total: 3.000 }
-      ]
-    }
-  ]
+  messes: [],
+  transactions: []
 };
 
 function computeEan13Checksum(digits12) {
@@ -489,28 +429,34 @@ export default function CustomerTab() {
     sessionStorage.getItem('khata_dev_jwt') || searchParams.get('dev_mode') === '1'
   );
 
-  const boundCustomerId = typeof window !== 'undefined' ? (localStorage.getItem('my_khata_customer_id') || '') : '';
-  const isDeviceBoundToOther = useMemo(() => {
-    if (isDevSession || !boundCustomerId || !customerId || boundCustomerId === customerId) {
-      return false;
-    }
-    // Never lock if the previously stored ID is a demo/sample account
-    if (boundCustomerId === 'CUST-8492' || boundCustomerId === 'demo' || boundCustomerId.startsWith('demo')) {
-      return false;
-    }
+  // Device Binding: Never lock out explicit /tab/:customerId links
+  // When a customer opens their WhatsApp link, it must always display their own account
+  const isDeviceBoundToOther = false;
+
+  const pairParam = searchParams.get('pair');
+  const cleanLookupKey = String(customerId || '').replace(/^KHATA-/i, '').toLowerCase();
+
+  const checkTrustedDevice = useCallback((id) => {
+    if (!id || isDevSession || id === 'demo' || searchParams.get('mock') === '1') return true;
     try {
-      const cached = localStorage.getItem(`khata_tab_cache_${boundCustomerId}`) || localStorage.getItem(`khata_tab_cache_${customerId}`);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        const normTarget = String(customerId).replace(/^(\+973|00973|973)/, '').replace(/\D/g, '');
-        const normPhone = parsed.phone ? String(parsed.phone).replace(/^(\+973|00973|973)/, '').replace(/\D/g, '') : '';
-        if (parsed.id === customerId || parsed.access_token === customerId || (normPhone && normPhone === normTarget)) {
-          return false;
-        }
+      if (localStorage.getItem(`khata_device_token_${id}`)) return true;
+      const savedBound = localStorage.getItem('my_khata_customer_id') || '';
+      if (savedBound && (savedBound === id || (cleanLookupKey.length >= 6 && savedBound.toLowerCase().startsWith(cleanLookupKey)))) {
+        return true;
       }
     } catch { }
-    return true;
-  }, [boundCustomerId, customerId, isDevSession]);
+    return false;
+  }, [isDevSession, searchParams, cleanLookupKey]);
+
+  const [isVerifyingPair, setIsVerifyingPair] = useState(Boolean(pairParam));
+  const [needsPairVerification, setNeedsPairVerification] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    if (pairParam) return true;
+    return !checkTrustedDevice(customerId);
+  });
+  const [pairError, setPairError] = useState('');
+  const [counterBindReq, setCounterBindReq] = useState(null);
+  const [requestingCounterApprove, setRequestingCounterApprove] = useState(false);
 
   const [phoneLockRequired, setPhoneLockRequired] = useState(() => {
     if (typeof window === 'undefined' || isDevSession) return false;
@@ -594,30 +540,42 @@ export default function CustomerTab() {
   // Modal States
   const [isDrawerOpen, setIsDrawerOpen] = useState(() => searchParams.get('drawer') === 'open');
   const [showCounterPass, setShowCounterPass] = useState(() => searchParams.get('counter_pass') === 'open');
-  const [passFormat, setPassFormat] = useState(() => {
-    const p = searchParams.get('format');
-    if (p === 'qr') return 'QR';
-    if (p === 'code128') return 'CODE128';
-    return 'EAN13';
-  }); // 'EAN13' | 'CODE128' | 'QR'
   const [showStatementModal, setShowStatementModal] = useState(() => searchParams.get('statement') === 'open');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
   const [showBenefitModal, setShowBenefitModal] = useState(false);
   const [benefitPayData, setBenefitPayData] = useState(null);
   const [paying, setPaying] = useState(false);
 
-  const customerRawId = ledger?.id || customerId || 'CUST-8492';
-  const customerBarcodeCode = useMemo(() => {
-    const clean = String(customerRawId).trim().toUpperCase();
-    return clean.startsWith('CUST-') ? clean : `CUST-${clean}`;
-  }, [customerRawId]);
+  const customerRawId = ledger?.id || customerId || '';
 
-  const customerEan13Code = useMemo(() => {
-    const numOnly = String(customerRawId).replace(/\D/g, '') || '8492';
-    const padded10 = numOnly.padStart(10, '0').slice(-10);
-    const first12 = `29${padded10}`;
-    const check = computeEan13Checksum(first12);
-    return `${first12}${check}`;
+  // Clean, high-contrast scannable Code 128 barcode value (Bahrain 8-digit phone, CPR, card UID, or short ID)
+  // Code 128 Mode C numeric compression turns 8 digits into 4 ultra-wide symbol pairs that scan in 0.01s on ALL POS laser guns & 2D imagers
+  const customerScanBarcode = useMemo(() => {
+    if (ledger?.barcodeCode) {
+      return String(ledger.barcodeCode).trim();
+    }
+    const phoneDigits = String(ledger?.phone || '').replace(/\D/g, '');
+    if (phoneDigits.length >= 8) {
+      return phoneDigits.slice(-8);
+    }
+    const cprDigits = String(ledger?.cpr || '').replace(/\D/g, '');
+    if (cprDigits.length >= 7) {
+      return cprDigits;
+    }
+    if (ledger?.cardUid) {
+      return String(ledger.cardUid).replace(/[:\-]/g, '').toUpperCase();
+    }
+    return String(customerRawId || '0000').slice(0, 8).toUpperCase();
+  }, [ledger, customerRawId]);
+
+  // Guaranteed collision-proof barcode value with KHATA- prefix:
+  // When scanned by any POS barcode gun, it triggers customer auto-linking in 0ms and NEVER triggers "Add Product"
+  const customerPassBarcodeValue = useMemo(() => {
+    return `KHATA-${customerScanBarcode}`;
+  }, [customerScanBarcode]);
+
+  const customerTabUrl = useMemo(() => {
+    return `https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(customerRawId)}`;
   }, [customerRawId]);
 
   // Counter Beacon State
@@ -643,7 +601,7 @@ export default function CustomerTab() {
     if (searchParams.get('alert') === 'mock') {
       return {
         title: 'Store Purchase Notice',
-        message: 'Mohammed Al-Doseri: 3 items (2.500 BHD) via KHATA. Inv #INV-84922',
+        message: '3 items (2.500 BHD) via KHATA. Inv #INV-84922',
         amount: 2.500,
         formattedAmount: '2.500 BHD',
         invoiceNo: 'INV-84922'
@@ -805,7 +763,7 @@ export default function CustomerTab() {
     setIsDrawerOpen(false);
     triggerLiveTransactionNotification({
       title: lang === 'ar' ? 'تجربة إشعار الشراء المباشر' : 'Live Purchase Alert Test',
-      message: `${ledgerRef.current?.name || 'Mohammed Al-Doseri'}: 3 items (2.500 BHD) via KHATA. Inv #INV-TEST-${Math.floor(Math.random() * 9000 + 1000)}`,
+      message: `${ledgerRef.current?.name || 'Customer'}: 3 items (2.500 BHD) via KHATA. Inv #INV-TEST-${Math.floor(Math.random() * 9000 + 1000)}`,
       amount: 2.500,
       formattedAmount: '2.500 BHD',
       invoiceNo: `TEST-${Date.now().toString().slice(-4)}`
@@ -969,13 +927,132 @@ export default function CustomerTab() {
     }
   }, [fetchLedger, isSyncing]);
 
+  // Verify ?pair= token on mount when arriving from WhatsApp link or Sunmi Counter QR
+  useEffect(() => {
+    if (!pairParam) {
+      setIsVerifyingPair(false);
+      setNeedsPairVerification(!checkTrustedDevice(customerId));
+      return;
+    }
+
+    let active = true;
+    setIsVerifyingPair(true);
+    setPairError('');
+
+    resilientApiFetch('/api/khata/verify-pair-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pairToken: pairParam,
+        deviceId: getOrCreateDeviceId(),
+        deviceLabel: getDeviceLabel()
+      })
+    })
+      .then(r => r.json().catch(() => ({})))
+      .then(data => {
+        if (!active) return;
+        if (data?.success && data?.customerId && data?.deviceToken) {
+          persistCustomerSession(data.customerId, data.deviceToken);
+          try {
+            localStorage.setItem('khata_device_token', data.deviceToken);
+            localStorage.setItem(`khata_device_token_${customerId}`, data.deviceToken);
+          } catch { }
+          setNeedsPairVerification(false);
+          setIsVerifyingPair(false);
+          try {
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch { }
+        } else {
+          setIsVerifyingPair(false);
+          setNeedsPairVerification(true);
+          setPairError(data?.error || 'This pairing link has expired. Please tap WhatsApp below for a new link.');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setIsVerifyingPair(false);
+        setNeedsPairVerification(true);
+        setPairError('Unable to verify link. Please check internet and try again.');
+      });
+
+    return () => { active = false; };
+  }, [pairParam, customerId, checkTrustedDevice]);
+
+  // Poll pending counter/WhatsApp verification when opened from an unverified raw /tab/:id URL
+  useEffect(() => {
+    if (!counterBindReq?.requestId) return;
+    let active = true;
+    const poll = async () => {
+      if (!active) return;
+      try {
+        const res = await resilientApiFetch(`/api/khata/bind-status/${encodeURIComponent(counterBindReq.requestId)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (data?.status === 'APPROVED' && data?.customerId && data?.deviceToken) {
+          persistCustomerSession(data.customerId, data.deviceToken);
+          try {
+            localStorage.setItem('khata_device_token', data.deviceToken);
+            localStorage.setItem(`khata_device_token_${customerId}`, data.deviceToken);
+          } catch { }
+          setCounterBindReq(null);
+          setNeedsPairVerification(false);
+          return;
+        }
+        if (data?.status === 'DENIED' || data?.status === 'EXPIRED' || data?.status === 'DEVICE_LIMIT_REACHED') {
+          setCounterBindReq(null);
+          setPairError(data?.error || 'Verification declined or expired. Please try again.');
+        }
+      } catch { }
+    };
+    const timer = setInterval(poll, 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [counterBindReq, customerId]);
+
+  const requestBindVerification = async (preferredMode = 'COUNTER') => {
+    if (requestingCounterApprove) return;
+    setRequestingCounterApprove(true);
+    setPairError('');
+    try {
+      const res = await resilientApiFetch('/api/khata/bind-phone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerId,
+          deviceId: getOrCreateDeviceId(),
+          deviceLabel: getDeviceLabel()
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.success && data?.pendingVerification) {
+        setCounterBindReq(data);
+        if (preferredMode === 'WHATSAPP' && data.whatsappConfirmUrl) {
+          try {
+            window.open(data.whatsappConfirmUrl, '_blank', 'noopener,noreferrer');
+          } catch { }
+        }
+      } else {
+        setPairError(data?.error || 'Could not send verification request. Please try again.');
+      }
+    } catch {
+      setPairError('Network error. Please check Wi-Fi or mobile data.');
+    } finally {
+      setRequestingCounterApprove(false);
+    }
+  };
+
+  const handleRequestCounterApprove = () => requestBindVerification('COUNTER');
+  const handleVerifyWithWhatsApp = () => requestBindVerification('WHATSAPP');
+
   useEffect(() => {
     const controller = new AbortController();
-    if (!isDeviceBoundToOther && !phoneLockRequired && customerId) {
+    if (!isDeviceBoundToOther && !phoneLockRequired && !needsPairVerification && !isVerifyingPair && customerId) {
       fetchLedger(controller.signal);
     }
     return () => controller.abort();
-  }, [customerId, fetchLedger, isDeviceBoundToOther, phoneLockRequired]);
+  }, [customerId, fetchLedger, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair]);
 
   // Real-Time Counter Checkout Notification via WebSocket Bus
   useEffect(() => {
@@ -1055,12 +1132,12 @@ export default function CustomerTab() {
 
   // Background live sync for instant transaction detection when on cellular 4G/5G
   useEffect(() => {
-    if (!isNotifEnabled || !customerId || isDeviceBoundToOther || phoneLockRequired) return;
+    if (!isNotifEnabled || !customerId || isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
     const pollInterval = setInterval(() => {
       fetchLedger();
     }, 6000);
     return () => clearInterval(pollInterval);
-  }, [isNotifEnabled, customerId, isDeviceBoundToOther, phoneLockRequired, fetchLedger]);
+  }, [isNotifEnabled, customerId, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair, fetchLedger]);
 
   // BenefitPay Return Cleanup
   useEffect(() => {
@@ -1139,16 +1216,19 @@ export default function CustomerTab() {
     setCounterSecondsLeft(90);
   };
 
-  // Instant Card Freeze Toggle
-  const handleToggleFreeze = async () => {
+  const [showFreezeModal, setShowFreezeModal] = useState(false);
+  const [togglingFreeze, setTogglingFreeze] = useState(false);
+
+  // Instant Card Freeze Toggle (Elder-safe in-app modal guard)
+  const handleToggleFreeze = () => {
     if (!ledger) return;
+    setShowFreezeModal(true);
+  };
+
+  const executeToggleFreeze = async () => {
+    if (!ledger || togglingFreeze) return;
     const isCurrentlyActive = ledger.is_active !== 0;
-    const confirmMsg = isCurrentlyActive
-      ? (lang === 'ar' ? 'هل أنت متأكد من تجميد بطاقتك؟ سيتم إيقاف المشتريات الآجلة فوراً.' : 'Are you sure you want to FREEZE your Khata? In-store credit purchases will be blocked immediately.')
-      : (lang === 'ar' ? 'هل أنت متأكد من إلغاء تجميد الحساب؟' : 'Are you sure you want to UNFREEZE your Khata account?');
-
-    if (!window.confirm(confirmMsg)) return;
-
+    setTogglingFreeze(true);
     try {
       const res = await fetch(apiUrl(`/api/khata/${encodeURIComponent(ledger.id || customerId)}/freeze`), {
         method: 'POST',
@@ -1163,11 +1243,14 @@ export default function CustomerTab() {
         try {
           localStorage.setItem(`khata_tab_cache_${customerId}`, JSON.stringify(updated));
         } catch { }
+        setShowFreezeModal(false);
       } else {
         alert(result.error || 'Failed to update account freeze state');
       }
     } catch {
       alert('Connection error updating account lock status');
+    } finally {
+      setTogglingFreeze(false);
     }
   };
 
@@ -1621,6 +1704,143 @@ export default function CustomerTab() {
             className="w-full py-4 px-6 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-black rounded-2xl text-sm transition flex items-center justify-center gap-2 cursor-pointer shadow-lg"
           >
             {verifyingPhoneLock ? 'Verifying...' : 'Unlock with Phone Lock'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Security Gate: Elder-Safe 1-Tap Pairing Gate for Unverified Devices
+  if (isVerifyingPair) {
+    return (
+      <div className="min-h-screen bg-[#000000] text-white flex flex-col items-center justify-center p-6 text-center font-sans">
+        <div className="w-12 h-12 rounded-full border-4 border-emerald-500/30 border-t-emerald-400 animate-spin mb-4" />
+        <p className="text-sm font-bold text-emerald-400">
+          {lang === 'ar' ? 'جارٍ ربط هاتفك بأمان...' : 'Connecting your phone safely...'}
+        </p>
+      </div>
+    );
+  }
+
+  if (needsPairVerification) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-4 font-sans">
+        <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 w-full max-w-md text-center shadow-2xl space-y-5">
+          <div className="w-16 h-16 bg-emerald-500/20 text-emerald-400 rounded-2xl flex items-center justify-center mx-auto border border-emerald-500/40">
+            <ShieldCheck className="w-9 h-9" />
+          </div>
+          <div>
+            <span className="text-[10px] font-mono tracking-widest uppercase px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-bold border border-emerald-500/30">
+              {lang === 'ar' ? 'حماية الخصوصية' : '1-Tap Phone Check'}
+            </span>
+            <h2 className="text-xl font-black text-white mt-3 mb-1.5">
+              {lang === 'ar' ? 'تأكيد فتح حساب الخاتا' : 'Verify Your Phone'}
+            </h2>
+            <p className="text-slate-300 text-xs leading-relaxed">
+              {lang === 'ar'
+                ? 'لحماية حسابك من الغرباء، اضغط الزر الأخضر لتأكيد رقمك عبر واتساب بدون كتابة أي رموز.'
+                : 'To protect your balance from others, tap below to confirm once via WhatsApp or ask the Layali cashier.'}
+            </p>
+          </div>
+
+          {pairError && (
+            <div className="p-3 bg-rose-950/60 border border-rose-500/40 rounded-2xl text-rose-200 text-xs font-medium">
+              {pairError}
+            </div>
+          )}
+
+          {counterBindReq ? (
+            <div className="p-4 bg-emerald-950/40 border border-emerald-500/40 rounded-2xl space-y-3">
+              <p className="text-xs font-bold text-white">
+                {lang === 'ar' ? 'أظهر هذا الرمز للكاشير أو أكّد في واتساب:' : 'Show this code to Layali cashier or tap WhatsApp:'}
+              </p>
+              <div className="inline-block px-5 py-2 rounded-2xl bg-slate-950 border border-emerald-500/40 font-mono text-2xl font-black tracking-[0.3em] text-emerald-400">
+                {counterBindReq.shortCode}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {lang === 'ar' ? 'انتظر هنا بعد الموافقة — سيفتح حسابك تلقائياً' : 'Keep this screen open — unlocks automatically in ~2 seconds after approval'}
+              </p>
+              {counterBindReq.whatsappConfirmUrl && (
+                <a
+                  href={counterBindReq.whatsappConfirmUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black rounded-2xl text-xs flex items-center justify-center gap-2 shadow-lg"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{lang === 'ar' ? '✅ اضغط لإرسال الرمز في واتساب' : '✅ Tap to Send Code in WhatsApp'}</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setCounterBindReq(null);
+                  setPairError('');
+                }}
+                className="w-full py-2.5 px-4 bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-2xl font-bold text-xs cursor-pointer"
+              >
+                {lang === 'ar' ? 'إلغاء / إعادة المحاولة' : 'Cancel / Try Again'}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={handleVerifyWithWhatsApp}
+                disabled={requestingCounterApprove}
+                className="w-full py-4 px-5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
+              >
+                <MessageCircle className="w-5 h-5" />
+                <span>
+                  {requestingCounterApprove
+                    ? (lang === 'ar' ? 'جاري التحضير...' : 'Starting verification...')
+                    : (lang === 'ar' ? '💬 تأكيد بضغطة واحدة عبر واتساب' : '💬 Verify with WhatsApp (1 Tap)')}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRequestCounterApprove}
+                disabled={requestingCounterApprove}
+                className="w-full py-3.5 px-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold rounded-2xl text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <Store className="w-4 h-4 text-blue-400" />
+                <span>
+                  {requestingCounterApprove
+                    ? (lang === 'ar' ? 'جاري إرسال الطلب...' : 'Sending request...')
+                    : (lang === 'ar' ? '🏪 أنا عند الكاشير (طلب موافقة)' : '🏪 I Am at Counter (Ask Cashier to Approve)')}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Error state when ledger failed to load
+  if (!loading && !ledger && error) {
+    return (
+      <div className="min-h-screen bg-[#000000] text-white flex flex-col items-center justify-center p-6 text-center font-sans">
+        <div className="max-w-sm w-full p-6 bg-[#121214] border border-white/10 rounded-3xl shadow-2xl flex flex-col items-center gap-4">
+          <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+            <WifiOff className="w-8 h-8" />
+          </div>
+          <div>
+            <h2 className="text-lg font-black text-white mb-1">
+              {lang === 'ar' ? 'جارٍ إعادة الاتصال بالخاتا...' : 'Connecting to Khata Tab...'}
+            </h2>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              {error}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => fetchLedger()}
+            className="w-full py-3.5 px-4 bg-[#0071E3] hover:bg-[#0077ED] active:scale-95 text-white font-bold rounded-2xl text-sm transition shadow-lg cursor-pointer flex items-center justify-center gap-2"
+          >
+            <RotateCw className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'إعادة المحاولة الآن' : 'Tap to Reconnect'}</span>
           </button>
         </div>
       </div>
@@ -2272,95 +2492,61 @@ export default function CustomerTab() {
                       </div>
                     </div>
 
-                    {/* Format Toggle Pill: EAN-13 vs Code 128 vs 2D QR Code */}
-                    <div className="flex items-center justify-center gap-1 p-1 rounded-xl bg-white/10 backdrop-blur-md mb-2 border border-white/10 max-w-xs mx-auto">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setPassFormat('EAN13'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'EAN13'
-                            ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
-                            : 'text-white/70 hover:text-white'
-                          }`}
-                      >
-                        <BarcodeIcon className="w-3 h-3" />
-                        <span>EAN-13</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setPassFormat('CODE128'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'CODE128'
-                            ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
-                            : 'text-white/70 hover:text-white'
-                          }`}
-                      >
-                        <BarcodeIcon className="w-3 h-3" />
-                        <span>Code 128</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setPassFormat('QR'); }}
-                        className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${passFormat === 'QR'
-                            ? 'bg-[#0071E3] text-white shadow-md shadow-[#0071E3]/50'
-                            : 'text-white/70 hover:text-white'
-                          }`}
-                      >
-                        <QrCode className="w-3 h-3" />
-                        <span>2D QR</span>
-                      </button>
-                    </div>
-
-                    {/* High-Contrast Optical Code Centerpiece - Styled exactly as Layali reference */}
+                    {/* High-Contrast Unified Layali Cashier Scan Pass (Works on 1D Laser Guns & 2D Scanners) */}
                     <div className="flex flex-col items-center justify-center my-auto py-1">
                       {/* Neon Blue Rounded Badge Container matching user reference */}
-                      <div className="w-full max-w-[310px] bg-[#000000] border-[2.5px] border-[#3b82f6] shadow-[0_0_30px_rgba(59,130,246,0.7)] rounded-[22px] p-2.5 flex flex-col items-center">
-                        {passFormat === 'EAN13' ? (
-                          <div className="w-full bg-white rounded-xl p-2 shadow-sm flex flex-col items-center justify-center">
+                      <div className="w-full max-w-[320px] bg-[#000000] border-[2.5px] border-[#3b82f6] shadow-[0_0_30px_rgba(59,130,246,0.7)] rounded-[24px] p-3 flex flex-col items-center">
+                        <div className="w-full bg-white rounded-2xl p-2.5 shadow-sm flex flex-col items-center justify-center">
+                          {/* 1D Linear Code 128 Barcode: 100% compatible with handheld laser scanner guns */}
+                          <div className="w-full flex justify-center overflow-hidden">
                             <BarcodeComponent
-                              value={customerEan13Code}
-                              format="EAN13"
-                              width={1.65}
-                              height={62}
-                              displayValue={true}
-                              font="monospace"
-                              fontSize={13}
-                              margin={8}
-                              background="#ffffff"
-                              lineColor="#000000"
-                            />
-                            <span className="text-[9px] font-bold text-slate-600 uppercase tracking-wider -mt-0.5">
-                              Standard Grocery Scanner Gun Pass
-                            </span>
-                          </div>
-                        ) : passFormat === 'CODE128' ? (
-                          <div className="w-full bg-white rounded-xl p-2 shadow-sm flex flex-col items-center justify-center">
-                            <BarcodeComponent
-                              value={customerBarcodeCode}
+                              value={customerPassBarcodeValue}
                               format="CODE128"
-                              width={1.5}
-                              height={62}
+                              width={1.6}
+                              height={50}
                               displayValue={true}
                               font="monospace"
-                              fontSize={13}
-                              margin={8}
+                              fontSize={12}
+                              margin={4}
                               background="#ffffff"
                               lineColor="#000000"
                             />
-                            <span className="text-[9px] font-bold text-slate-600 uppercase tracking-wider -mt-0.5">
-                              Code 128 Card Pass
-                            </span>
                           </div>
-                        ) : (
-                          <div className="bg-white rounded-xl p-2 shadow-sm">
-                            <QRCodeSVG
-                              value={`https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(ledger?.id || customerId)}`}
-                              size={145}
-                              level="M"
-                              fgColor="#000000"
-                              bgColor="#ffffff"
-                              includeMargin={true}
-                            />
+                          <span className="text-[9px] font-black text-slate-600 uppercase tracking-wider -mt-0.5 mb-1.5">
+                            ⚡ POS Cashier Barcode Scanner Pass
+                          </span>
+
+                          {/* Thin Divider */}
+                          <div className="w-full h-px bg-slate-200 my-1" />
+
+                          {/* 2D QR Code & Customer Credentials Row */}
+                          <div className="w-full flex items-center justify-center gap-3 pt-1">
+                            <div className="p-1 bg-white rounded-lg border border-slate-200 shrink-0">
+                              <QRCodeSVG
+                                value={customerTabUrl}
+                                size={88}
+                                level="L"
+                                fgColor="#000000"
+                                bgColor="#ffffff"
+                                includeMargin={false}
+                              />
+                            </div>
+                            <div className="flex-1 min-w-0 text-left">
+                              <span className="text-[12px] font-black text-slate-900 truncate block">
+                                {ledger?.name || 'Customer Pass'}
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-blue-600 block">
+                                {ledger?.phone || customerScanBarcode}
+                              </span>
+                              <span className="text-[9px] font-mono text-slate-500 uppercase tracking-wider block mt-0.5">
+                                Station #01 Ready
+                              </span>
+                              <span className="text-[9px] text-emerald-600 font-bold block">
+                                ● Auto-Link Active
+                              </span>
+                            </div>
                           </div>
-                        )}
+                        </div>
                       </div>
 
                       {/* LAYALI Bold Modern Typography directly under badge */}
@@ -2445,7 +2631,7 @@ export default function CustomerTab() {
           )}
 
           {/* Monthly Cycle Transparency Card: Eliminates confusion on brought-forward balances */}
-          {ledger?.cycleBreakdown && (ledger.cycleBreakdown.hasPriorCarryOver || (ledger.cycleBreakdown.priorCycleBalance && Math.abs(ledger.cycleBreakdown.priorCycleBalance) > 0.001)) && (
+          {Boolean(ledger?.cycleBreakdown && (ledger.cycleBreakdown.hasPriorCarryOver || Math.abs(Number(ledger.cycleBreakdown.priorCycleBalance || 0)) > 0.001)) && (
             <div className="rounded-3xl bg-[#141414] border border-amber-500/30 p-4 space-y-2.5 shadow-xl">
               <div className="flex items-center justify-between text-xs font-bold text-amber-300">
                 <span className="flex items-center gap-1.5">
@@ -2989,105 +3175,67 @@ export default function CustomerTab() {
               </button>
             </div>
 
-            {/* Format Toggle Pill: EAN-13 vs Code 128 vs QR Code */}
-            <div className="w-full flex items-center justify-center gap-1.5 p-1.5 rounded-2xl bg-slate-900 border border-slate-800 mb-4">
-              <button
-                type="button"
-                onClick={() => setPassFormat('EAN13')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'EAN13'
-                    ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
-                    : 'text-slate-400 hover:text-white'
-                  }`}
-              >
-                <BarcodeIcon className="w-3.5 h-3.5" />
-                <span>EAN-13</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPassFormat('CODE128')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'CODE128'
-                    ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
-                    : 'text-slate-400 hover:text-white'
-                  }`}
-              >
-                <BarcodeIcon className="w-3.5 h-3.5" />
-                <span>Code 128</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPassFormat('QR')}
-                className={`flex-1 flex items-center justify-center gap-1 py-2 px-2 rounded-xl text-xs font-black transition cursor-pointer ${passFormat === 'QR'
-                    ? 'bg-[#0071E3] text-white shadow-lg shadow-[#0071E3]/50'
-                    : 'text-slate-400 hover:text-white'
-                  }`}
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                <span>2D QR</span>
-              </button>
-            </div>
-
-            {/* Styled Layali Badge Container (Matches User Uploaded Reference) */}
-            <div className="w-full bg-[#000000] border-[3px] border-[#3b82f6] shadow-[0_0_45px_rgba(59,130,246,0.65)] rounded-[32px] p-6 flex flex-col items-center">
-              {passFormat === 'EAN13' ? (
-                <div className="w-full bg-white rounded-2xl p-4 flex flex-col items-center justify-center shadow-lg">
+            {/* Styled Layali Badge Container (Unified Cashier Scan Pass - 1D Laser Gun & 2D Imager) */}
+            <div className="w-full bg-[#000000] border-[3px] border-[#3b82f6] shadow-[0_0_45px_rgba(59,130,246,0.65)] rounded-[32px] p-5 flex flex-col items-center">
+              <div className="w-full bg-white rounded-2xl p-4 flex flex-col items-center justify-center shadow-lg">
+                {/* 1D Linear Code 128 Barcode */}
+                <div className="w-full flex justify-center overflow-hidden">
                   <BarcodeComponent
-                    value={customerEan13Code}
-                    format="EAN13"
-                    width={1.8}
-                    height={90}
-                    displayValue={true}
-                    font="monospace"
-                    fontSize={16}
-                    margin={12}
-                    background="#ffffff"
-                    lineColor="#000000"
-                  />
-                  <div className="mt-2 text-center">
-                    <span className="text-[11px] font-bold text-slate-700 tracking-wider uppercase block">
-                      ⚡ Standard Grocery 1D Laser & 2D Scanner Gun Pass
-                    </span>
-                  </div>
-                </div>
-              ) : passFormat === 'CODE128' ? (
-                <div className="w-full bg-white rounded-2xl p-4 flex flex-col items-center justify-center shadow-lg">
-                  <BarcodeComponent
-                    value={customerBarcodeCode}
+                    value={customerPassBarcodeValue}
                     format="CODE128"
-                    width={1.6}
-                    height={90}
+                    width={1.8}
+                    height={75}
                     displayValue={true}
                     font="monospace"
-                    fontSize={16}
-                    margin={12}
+                    fontSize={14}
+                    margin={8}
                     background="#ffffff"
                     lineColor="#000000"
                   />
-                  <div className="mt-2 text-center">
-                    <span className="text-[11px] font-bold text-slate-700 tracking-wider uppercase block">
-                      ⚡ Code 128 Alphanumeric Scanner Pass
+                </div>
+                <span className="text-[10px] font-black text-slate-700 tracking-wider uppercase block -mt-0.5 mb-2">
+                  ⚡ 1D Laser Scanner Gun & 2D Imager Compatible Pass
+                </span>
+
+                {/* Divider */}
+                <div className="w-full h-px bg-slate-200 my-1.5" />
+
+                {/* 2D QR Code & Customer Profile */}
+                <div className="w-full flex items-center justify-center gap-4 pt-1">
+                  <div className="p-1.5 bg-white rounded-xl border border-slate-200 shrink-0">
+                    <QRCodeSVG
+                      value={customerTabUrl}
+                      size={110}
+                      level="L"
+                      fgColor="#000000"
+                      bgColor="#ffffff"
+                      includeMargin={false}
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0 text-left">
+                    <span className="text-sm font-black text-slate-900 truncate block">
+                      {ledger?.name || 'Customer Pass'}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-blue-600 block mt-0.5">
+                      {ledger?.phone || customerScanBarcode}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-500 uppercase tracking-wider block mt-1">
+                      Station #01 Ready
+                    </span>
+                    <span className="text-[10px] text-emerald-600 font-bold block mt-0.5">
+                      ● Instant POS Auto-Link
                     </span>
                   </div>
                 </div>
-              ) : (
-                <div className="w-full aspect-square max-w-[270px] bg-white rounded-2xl p-3 flex items-center justify-center shadow-lg">
-                  <QRCodeSVG
-                    value={`https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(ledger?.id || customerId)}`}
-                    size={240}
-                    level="M"
-                    fgColor="#000000"
-                    bgColor="#ffffff"
-                    includeMargin={true}
-                  />
-                </div>
-              )}
+              </div>
 
               {/* Bold LAYALI Modern Typography */}
-              <div className="mt-5 text-center">
-                <h2 className="text-3xl sm:text-4xl font-black text-white tracking-[0.25em] font-sans">
+              <div className="mt-4 text-center">
+                <h2 className="text-3xl font-black text-white tracking-[0.25em] font-sans">
                   LAYALI
                 </h2>
                 <span className="text-[11px] text-blue-400 font-mono tracking-widest uppercase block mt-1 font-semibold">
-                  {passFormat === 'EAN13' ? 'EAN-13 Supermarket Gun Pass' : passFormat === 'CODE128' ? 'Code 128 Alphanumeric Pass' : 'Official Counter Pass • Pay Without Card'}
+                  Official Digital Khata Pass • Scanner Gun & Phone Compatible
                 </span>
               </div>
             </div>
@@ -3382,6 +3530,53 @@ export default function CustomerTab() {
           targetName={benefitPayData.targetName}
           lang={lang}
         />
+      )}
+
+      {/* Elder-Safe Freeze Confirmation Dialog */}
+      {showFreezeModal && ledger && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#141414] border border-white/15 rounded-3xl max-w-sm w-full p-6 text-white shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
+              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center ${ledger.is_active !== 0 ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'}`}>
+                {ledger.is_active !== 0 ? <Lock className="w-6 h-6" /> : <Unlock className="w-6 h-6" />}
+              </div>
+              <div>
+                <h3 className="text-base font-black text-white">
+                  {ledger.is_active !== 0
+                    ? (lang === 'ar' ? 'تجميد البطاقة؟' : 'Freeze Your Card?')
+                    : (lang === 'ar' ? 'إلغاء تجميد البطاقة؟' : 'Unlock Your Card?')}
+                </h3>
+                <p className="text-xs text-neutral-400">
+                  {ledger.is_active !== 0
+                    ? (lang === 'ar' ? 'لن تتمكن من الشراء بالدين حتى تفتح البطاقة.' : 'Purchases on Khata will pause until you unlock it.')
+                    : (lang === 'ar' ? 'سيتم تفعيل بطاقتك للشراء من جديد.' : 'Your card will be active again at Layali checkout.')}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowFreezeModal(false)}
+                disabled={togglingFreeze}
+                className="py-3.5 px-4 rounded-2xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs cursor-pointer"
+              >
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={executeToggleFreeze}
+                disabled={togglingFreeze}
+                className={`py-3.5 px-4 rounded-2xl font-black text-xs text-white cursor-pointer ${ledger.is_active !== 0 ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'}`}
+              >
+                {togglingFreeze
+                  ? '...'
+                  : (ledger.is_active !== 0
+                    ? (lang === 'ar' ? 'نعم، جمّد البطاقة' : 'Yes, Freeze')
+                    : (lang === 'ar' ? 'نعم، افتح البطاقة' : 'Yes, Unlock'))}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

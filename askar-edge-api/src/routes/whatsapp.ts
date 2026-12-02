@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { getDb, type Env, type DbClient } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
-import { requireManagerAuth } from '../middleware/auth.ts';
+import { requireManagerAuth, generateKhataDeviceTokenEdge, generateKhataPairTokenEdge } from '../middleware/auth.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
+import { ensurePairingTablesEdge, registerCustomerDeviceEdge } from '../services/devicePairing.ts';
 
 export const whatsappRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -58,9 +59,9 @@ export function getWhatsAppConfig(env: Env) {
 }
 
 /**
- * Sends a raw text message via Meta WhatsApp Cloud API
+ * Shared Meta Graph API v21.0 message dispatcher
  */
-export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody: string) {
+async function dispatchMetaPayload(env: Env, toPhone: string, payloadBuilder: (normalizedTo: string) => Record<string, any>) {
   const config = getWhatsAppConfig(env);
   const normalizedTo = normalizeBahrainPhone(toPhone);
 
@@ -68,9 +69,10 @@ export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody
     return { success: false, error: 'Invalid or missing recipient phone number', to: '' };
   }
 
-  // Fallback to Simulation Mode if credentials are not configured
+  const payload = payloadBuilder(normalizedTo);
+
   if (!config.isConfigured) {
-    console.log(`📱 [WhatsApp SIMULATOR] To: +${normalizedTo}\n${messageBody}\n-----------------------------------`);
+    console.log(`📱 [WhatsApp SIMULATOR] To: +${normalizedTo} (${payload.type})`);
     return {
       success: true,
       simulated: true,
@@ -80,17 +82,6 @@ export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody
   }
 
   const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
-  const payload = {
-    messaging_product: 'whatsapp',
-    recipient_type: 'individual',
-    to: normalizedTo,
-    type: 'text',
-    text: {
-      preview_url: true,
-      body: messageBody
-    }
-  };
-
   try {
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -102,11 +93,10 @@ export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody
     });
 
     const data: any = await res.json().catch(() => ({}));
-
     if (!res.ok) {
       const metaError = data?.error || null;
       const errorMsg = metaError?.message || `HTTP ${res.status} ${res.statusText}`;
-      console.warn(`⚠️ [WhatsApp API Warning] Could not dispatch to +${normalizedTo}: ${errorMsg}`, metaError || '');
+      console.warn(`⚠️ [WhatsApp API Warning] Could not dispatch (${payload.type}) to +${normalizedTo}: ${errorMsg}`, metaError || '');
       return {
         success: false,
         simulated: false,
@@ -117,101 +107,7 @@ export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody
     }
 
     const msgId = data?.messages?.[0]?.id || `wamid.${Date.now()}`;
-    console.log(`✅ [WhatsApp LIVE SENT] Message dispatched to +${normalizedTo} (ID: ${msgId})`);
-    return {
-      success: true,
-      simulated: false,
-      messageId: msgId,
-      to: normalizedTo
-    };
-  } catch (err: any) {
-    const errorMsg = err?.message || 'Network error';
-    console.warn(`⚠️ [WhatsApp Network Warning] Failed to reach Meta Graph API: ${errorMsg}`);
-    return {
-      success: false,
-      simulated: false,
-      error: errorMsg,
-      to: normalizedTo
-    };
-  }
-}
-
-/**
- * Sends an approved template message via Meta WhatsApp Cloud API (Bypasses 24h window)
- */
-export async function sendWhatsAppTemplateMessage(
-  env: Env,
-  toPhone: string,
-  templateName: string,
-  parameters: string[],
-  languageCode = 'en'
-) {
-  const config = getWhatsAppConfig(env);
-  const normalizedTo = normalizeBahrainPhone(toPhone);
-
-  if (!normalizedTo) {
-    return { success: false, error: 'Invalid or missing recipient phone number', to: '' };
-  }
-
-  if (!config.isConfigured) {
-    return {
-      success: true,
-      simulated: true,
-      messageId: `wamid.sim_tmpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      to: normalizedTo
-    };
-  }
-
-  const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
-  const payload = {
-    messaging_product: 'whatsapp',
-    recipient_type: 'individual',
-    to: normalizedTo,
-    type: 'template',
-    template: {
-      name: templateName,
-      language: {
-        code: languageCode
-      },
-      components: [
-        {
-          type: 'body',
-          parameters: parameters.map(p => ({
-            type: 'text',
-            text: String(p || '')
-          }))
-        }
-      ]
-    }
-  };
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(payload)
-    });
-
-    const data: any = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      const metaError = data?.error || null;
-      const errorMsg = metaError?.message || `HTTP ${res.status} ${res.statusText}`;
-      console.warn(`⚠️ [WhatsApp Template Error] Could not dispatch template to +${normalizedTo}: ${errorMsg}`, metaError || '');
-      return {
-        success: false,
-        simulated: false,
-        error: errorMsg,
-        metaError,
-        to: normalizedTo
-      };
-    }
-
-    const msgId = data?.messages?.[0]?.id || `wamid.${Date.now()}`;
-    console.log(`✅ [WhatsApp LIVE TEMPLATE SENT] Dispatched to +${normalizedTo} (ID: ${msgId})`);
+    console.log(`✅ [WhatsApp LIVE SENT] (${payload.type}) dispatched to +${normalizedTo} (ID: ${msgId})`);
     return {
       success: true,
       simulated: false,
@@ -226,6 +122,83 @@ export async function sendWhatsAppTemplateMessage(
       to: normalizedTo
     };
   }
+}
+
+/**
+ * Sends a raw text message via Meta WhatsApp Cloud API
+ */
+export async function sendWhatsAppMessage(env: Env, toPhone: string, messageBody: string) {
+  return dispatchMetaPayload(env, toPhone, (normalizedTo) => ({
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'text',
+    text: {
+      preview_url: true,
+      body: messageBody
+    }
+  }));
+}
+
+/**
+ * Sends an interactive 1-tap button prompt via Meta WhatsApp Cloud API (inside 24h window)
+ */
+export async function sendWhatsAppInteractiveButtons(
+  env: Env,
+  toPhone: string,
+  bodyText: string,
+  buttons: Array<{ id: string; title: string }>
+) {
+  return dispatchMetaPayload(env, toPhone, (normalizedTo) => ({
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: bodyText },
+      action: {
+        buttons: buttons.slice(0, 3).map((b) => ({
+          type: 'reply',
+          reply: {
+            id: b.id,
+            title: String(b.title).slice(0, 20)
+          }
+        }))
+      }
+    }
+  }));
+}
+
+/**
+ * Sends an approved template message via Meta WhatsApp Cloud API (Bypasses 24h window)
+ */
+export async function sendWhatsAppTemplateMessage(
+  env: Env,
+  toPhone: string,
+  templateName: string,
+  parameters: string[],
+  languageCode = 'en'
+) {
+  return dispatchMetaPayload(env, toPhone, (normalizedTo) => ({
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: languageCode },
+      components: [
+        {
+          type: 'body',
+          parameters: parameters.map(p => ({
+            type: 'text',
+            text: String(p || '')
+          }))
+        }
+      ]
+    }
+  }));
 }
 
 /**
@@ -347,7 +320,8 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig(env);
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const pairToken = await generateKhataPairTokenEdge(customerId, env.DEVICE_TOKEN_SECRET, 7 * 24 * 60 * 60 * 1000);
+  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`;
   const apkDownloadLink = `${config.pwaBaseUrl}/layali-khata.apk`;
   const balance = Number(customer.balance || 0);
   const force = Boolean(options?.force);
@@ -447,7 +421,8 @@ export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, cust
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig(env);
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const pairToken = await generateKhataPairTokenEdge(customerId, env.DEVICE_TOKEN_SECRET, 7 * 24 * 60 * 60 * 1000);
+  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`;
   const pwaStatementLink = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
   const balNum = Number(balanceAmount !== undefined ? balanceAmount : (customer.balance || 0));
   const formattedBal = balNum.toFixed(3);
@@ -871,16 +846,22 @@ whatsappRouter.post('/webhook', async (c) => {
         if (val.messages && Array.isArray(val.messages)) {
           for (const msg of val.messages) {
             const fromPhone = normalizeBahrainPhone(msg.from);
-            const msgText = msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
+            const buttonReplyId = msg.interactive?.button_reply?.id || '';
+            const buttonReplyTitle = msg.interactive?.button_reply?.title || '';
+            const msgText = buttonReplyTitle || msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
             const msgId = msg.id || `inbound_${Date.now()}`;
-            console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText);
+            console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText, buttonReplyId || '');
 
             try {
               const nationalDigits = fromPhone.replace(/^973/, '');
               const custRes = await db.execute({
-                sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer 
+                sql: `SELECT id, name, COALESCE(balance, 0) as balance, COALESCE(khataPin, khata_pin, pin) as pinCode FROM Customer 
                       WHERE REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
                          OR REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                      ORDER BY
+                        CASE WHEN LOWER(COALESCE(name, '')) LIKE '%verification%' THEN 1 ELSE 0 END ASC,
+                        ABS(COALESCE(balance, 0)) DESC,
+                        updatedAt DESC
                       LIMIT 1`,
                 args: [`%${fromPhone}%`, `%${nationalDigits}%`]
               });
@@ -898,10 +879,101 @@ whatsappRouter.post('/webhook', async (c) => {
               });
               processedCount++;
 
-              // Auto-reply with permanent Meta-approved template layali_onboarding + rich session details
+              // Handle 1-Tap Bind Confirmation (Interactive Button OR "APPROVE <CODE>" text)
+              const approveTextMatch = String(msg.text?.body || '').trim().match(/^APPROVE\s+([A-Z0-9]{4,8})$/i);
+              const denyTextMatch = String(msg.text?.body || '').trim().match(/^DENY\s+([A-Z0-9]{4,8})$/i);
+              const isButtonApprove = buttonReplyId.startsWith('BIND_APPROVE:');
+              const isButtonDeny = buttonReplyId.startsWith('BIND_DENY:');
+
+              if (isButtonApprove || isButtonDeny || approveTextMatch || denyTextMatch) {
+                try {
+                  const reqId = isButtonApprove
+                    ? buttonReplyId.slice('BIND_APPROVE:'.length)
+                    : isButtonDeny
+                      ? buttonReplyId.slice('BIND_DENY:'.length)
+                      : null;
+                  const shortCode = approveTextMatch?.[1]?.toUpperCase() || denyTextMatch?.[1]?.toUpperCase() || null;
+                  const isApprove = isButtonApprove || Boolean(approveTextMatch);
+
+                  await ensurePairingTablesEdge(db);
+                  const pendingRes = reqId
+                    ? await db.execute({
+                        sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? AND status = 'PENDING' LIMIT 1`,
+                        args: [reqId]
+                      })
+                    : await db.execute({
+                        sql: `SELECT * FROM KhataDeviceBindRequest WHERE shortCode = ? AND status = 'PENDING' ORDER BY createdAt DESC LIMIT 1`,
+                        args: [shortCode]
+                      });
+
+                  const bindReq: any = pendingRes.rows?.[0];
+                  if (bindReq) {
+                    const reqDigits = normalizeBahrainPhone(bindReq.phone || '');
+                    const phoneMatches = !reqDigits || reqDigits === fromPhone || reqDigits.endsWith(nationalDigits);
+                    if (phoneMatches) {
+                      const reqCustId = String(bindReq.customerId);
+                      if (isApprove) {
+                        const approvedVia = isButtonApprove ? 'WA_BUTTON' : 'WA_TEXT';
+                        const devCheck = await registerCustomerDeviceEdge(db, {
+                          customerId: reqCustId,
+                          deviceId: bindReq.deviceId || undefined,
+                          deviceLabel: bindReq.deviceLabel || 'Layali Khata Phone',
+                          boundVia: approvedVia
+                        });
+                        if (!devCheck.allowed) {
+                          await db.execute({
+                            sql: `UPDATE KhataDeviceBindRequest SET status = 'DEVICE_LIMIT_REACHED', approvedBy = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+                            args: [approvedVia, bindReq.id]
+                          });
+                          await sendWhatsAppMessage(
+                            c.env,
+                            fromPhone,
+                            `⚠️ *Device Limit Reached*\n\n${devCheck.error || 'This Khata card is already connected to 2 phones. Please ask the Layali cashier to reset old phones.'}`
+                          );
+                          continue;
+                        }
+                        const pinCode = String(cust?.pinCode || '1234').trim();
+                        const deviceToken = await generateKhataDeviceTokenEdge(reqCustId, pinCode, c.env.DEVICE_TOKEN_SECRET);
+                        await db.execute({
+                          sql: `UPDATE KhataDeviceBindRequest SET status = 'APPROVED', approvedBy = ?, deviceToken = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+                          args: [approvedVia, deviceToken, bindReq.id]
+                        });
+                        const config = getWhatsAppConfig(c.env);
+                        const pairTok = await generateKhataPairTokenEdge(reqCustId, c.env.DEVICE_TOKEN_SECRET, 24 * 60 * 60 * 1000);
+                        const pairUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(reqCustId)}?pair=${encodeURIComponent(pairTok)}`;
+                        await sendWhatsAppMessage(
+                          c.env,
+                          fromPhone,
+                          `✅ *Verified! / تم التحقق بنجاح*\n\nHello *${bindReq.customerName || customerName}*,\nYour Layali Khata app is now connected to this phone.\n\nReturn to the **Layali** app, or tap below to open your card:\n${pairUrl}`
+                        );
+                      } else {
+                        await db.execute({
+                          sql: `UPDATE KhataDeviceBindRequest SET status = 'DENIED', approvedBy = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+                          args: [isButtonDeny ? 'WA_BUTTON' : 'WA_TEXT', bindReq.id]
+                        });
+                        await sendWhatsAppMessage(
+                          c.env,
+                          fromPhone,
+                          `🛡️ *Blocked for Your Safety*\nThe login request for *${bindReq.customerName || customerName}* was denied. Your Khata account remains protected.`
+                        );
+                      }
+                      continue;
+                    }
+                  }
+                } catch (bindErr: any) {
+                  console.warn('⚠️ [WhatsApp Bind Webhook Error]:', bindErr?.message);
+                }
+              }
+
+              // Auto-reply with permanent Meta-approved template layali_onboarding + signed 1-tap pairing link
               try {
                 const config = getWhatsAppConfig(c.env);
-                const tabUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+                const pairToken = cust?.id
+                  ? await generateKhataPairTokenEdge(customerId, c.env.DEVICE_TOKEN_SECRET, 7 * 24 * 60 * 60 * 1000)
+                  : '';
+                const tabUrl = pairToken
+                  ? `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`
+                  : `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
                 const statementUrl = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
                 const apkUrl = `${config.pwaBaseUrl}/layali-khata.apk`;
                 const formattedBal = balance.toFixed(3);
@@ -922,9 +994,9 @@ whatsappRouter.post('/webhook', async (c) => {
                 const replyText =
                   `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
                   `Hello *${customerName}*,\n` +
-                  `Here is your private Khata grocery ledger access:\n\n` +
+                  `Here is your private verified Khata access link:\n\n` +
                   `💰 *Current Balance:* *BD ${formattedBal}*\n\n` +
-                  `📱 *Open Your Digital Khata Tab Directly:*\n${tabUrl}\n\n` +
+                  `📱 *Tap to Open & Connect Your Card (1 Tap):*\n${tabUrl}\n\n` +
                   `📄 *View Itemized Bill & Download PDF:*\n${statementUrl}\n\n` +
                   `📲 *Download Layali Android App (Never logs out):*\n${apkUrl}\n\n` +
                   `✨ *No passwords or PINs required.*\n\n` +

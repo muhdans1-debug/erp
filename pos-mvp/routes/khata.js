@@ -2196,7 +2196,7 @@ export default async function khataRoutes(fastify, options) {
       const realCustomerId = String(customerRow.id);
       const requestId = `bind_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const shortCode = String(Math.floor(1000 + Math.random() * 9000));
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       const custPhone = String(customerRow.phone || phoneInput || '').trim();
       const label = String(deviceLabel || 'Layali Khata Phone').slice(0, 80);
 

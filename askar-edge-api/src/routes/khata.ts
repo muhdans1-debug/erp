@@ -15,6 +15,11 @@ import { ensureRegionalIso, getRegionalIsoString, getRegionalPeriodRange } from 
 import { normalizeNfcUid, stripNfcSeparators, calculateNewBalance, checkCreditLimit } from '../shared/domainRules.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
 import {
+  ensurePairingTablesEdge,
+  registerCustomerDeviceEdge,
+  MAX_CUSTOMER_DEVICES
+} from '../services/devicePairing.ts';
+import {
   sendOnboardingMessage,
   sendWhatsAppInteractiveButtons,
   sendWhatsAppMessage,
@@ -2537,90 +2542,6 @@ khataRouter.get('/customers/:id/tab', handleCustomerStatement);
 khataRouter.get('/:id/tab', handleCustomerStatement);
 khataRouter.get('/khata/:id/tab', handleCustomerStatement);
 
-let pairingTablesEnsured = false;
-async function ensurePairingTablesEdge(db: any) {
-  if (pairingTablesEnsured) return;
-  try {
-    await db.execute(`CREATE TABLE IF NOT EXISTS KhataDeviceBindRequest (
-      id TEXT PRIMARY KEY,
-      shortCode TEXT NOT NULL,
-      customerId TEXT NOT NULL,
-      customerName TEXT,
-      phone TEXT,
-      status TEXT DEFAULT 'PENDING',
-      approvedBy TEXT,
-      deviceId TEXT,
-      deviceLabel TEXT,
-      deviceToken TEXT,
-      expiresAt TEXT NOT NULL,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-    )`);
-    await db.execute(`CREATE TABLE IF NOT EXISTS CustomerDevice (
-      id TEXT PRIMARY KEY,
-      customerId TEXT NOT NULL,
-      deviceLabel TEXT,
-      boundVia TEXT,
-      isRevoked INTEGER DEFAULT 0,
-      lastSeenAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
-    )`);
-    pairingTablesEnsured = true;
-  } catch (e: any) {
-    console.warn('Pairing table ensure notice:', e?.message);
-  }
-}
-
-const MAX_CUSTOMER_DEVICES = 2;
-
-async function registerCustomerDeviceEdge(
-  db: any,
-  { customerId, deviceId, deviceLabel, boundVia }: { customerId: string; deviceId?: string; deviceLabel?: string; boundVia: string }
-): Promise<{ allowed: boolean; activeCount: number; error?: string }> {
-  await ensurePairingTablesEdge(db);
-  const cleanDeviceId = (deviceId || `dev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).trim();
-  const cleanLabel = (deviceLabel || 'Customer Mobile').slice(0, 80);
-
-  const existing = await db.execute({
-    sql: `SELECT id FROM CustomerDevice WHERE id = ? AND customerId = ? AND isRevoked = 0 LIMIT 1`,
-    args: [cleanDeviceId, customerId]
-  });
-
-  if (existing.rows && existing.rows.length > 0) {
-    await db.execute({
-      sql: `UPDATE CustomerDevice SET lastSeenAt = CURRENT_TIMESTAMP, deviceLabel = ?, boundVia = ? WHERE id = ?`,
-      args: [cleanLabel, boundVia, cleanDeviceId]
-    });
-    const cntRes = await db.execute({
-      sql: `SELECT COUNT(*) as cnt FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0`,
-      args: [customerId]
-    });
-    return { allowed: true, activeCount: Number(cntRes.rows?.[0]?.cnt || 1) };
-  }
-
-  const activeRes = await db.execute({
-    sql: `SELECT id FROM CustomerDevice WHERE customerId = ? AND isRevoked = 0 ORDER BY lastSeenAt ASC`,
-    args: [customerId]
-  });
-  const activeCount = activeRes.rows?.length || 0;
-
-  if (activeCount >= MAX_CUSTOMER_DEVICES) {
-    return {
-      allowed: false,
-      activeCount,
-      error: `This Khata card is already connected to ${MAX_CUSTOMER_DEVICES} phones. Please ask the Layali cashier to reset old phones.`
-    };
-  }
-
-  await db.execute({
-    sql: `INSERT OR REPLACE INTO CustomerDevice (id, customerId, deviceLabel, boundVia, isRevoked, lastSeenAt, createdAt)
-          VALUES (?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-    args: [cleanDeviceId, customerId, cleanLabel, boundVia]
-  });
-
-  return { allowed: true, activeCount: activeCount + 1 };
-}
-
 function maskPhoneNumber(rawPhone: string): string {
   const digits = String(rawPhone || '').replace(/\D/g, '');
   if (digits.length < 4) return '***';
@@ -2647,10 +2568,11 @@ const handleBindPhone = async (c: any) => {
 
     let customerRow: any = null;
     if (explicitCustomerId) {
+      const strippedId = explicitCustomerId.replace(/^KHATA-/i, '');
       const cRes = await db.execute({
         sql: `SELECT id, name, phone, COALESCE(khataPin, khata_pin, pin) as pinCode, balance
-              FROM Customer WHERE id = ? LIMIT 1`,
-        args: [explicitCustomerId]
+              FROM Customer WHERE id = ? OR access_token = ? OR LOWER(id) LIKE ? LIMIT 1`,
+        args: [explicitCustomerId, explicitCustomerId, `${strippedId.toLowerCase()}%`]
       });
       customerRow = cRes.rows?.[0] || null;
     } else {
@@ -2699,7 +2621,7 @@ const handleBindPhone = async (c: any) => {
     const realCustomerId = String(customerRow.id);
     const requestId = `bind_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const shortCode = String(Math.floor(1000 + Math.random() * 9000));
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
     const custPhone = String(customerRow.phone || phoneInput || '').trim();
 
     await db.execute({
@@ -2812,6 +2734,14 @@ const handleBindStatus = async (c: any) => {
         deviceToken,
         expiresIn: '90d'
       });
+    }
+
+    if (reqRow.status === 'DEVICE_LIMIT_REACHED') {
+      return c.json({
+        success: false,
+        status: 'DEVICE_LIMIT_REACHED',
+        error: `This Khata card is already connected to ${MAX_CUSTOMER_DEVICES} phones. Please ask the Layali cashier to reset old phones.`
+      }, 403);
     }
 
     if (reqRow.status === 'DENIED') {

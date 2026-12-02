@@ -3,6 +3,7 @@ import { registerPlugin } from '@capacitor/core';
 import LoginScreen from './pages/LoginScreen';
 import CheckoutScreen from './pages/CheckoutScreen';
 import StartShiftModal from './components/StartShiftModal';
+import CounterBindApprovalBanner from './components/CounterBindApprovalBanner';
 
 // --- LAZY LOAD NON-CHECKOUT SPECIALIZED FLEET PORTALS ---
 const CustomerDisplayPage = lazy(() => import('./pages/CustomerDisplayPage'));
@@ -12,6 +13,7 @@ const F100Pim = lazy(() => import('./F100Pim'));
 const MobileKhataScreen = lazy(() => import('./pages/MobileKhataScreen'));
 const MobileTapPad = lazy(() => import('./pages/MobileTapPad'));
 const ProducePriceCommander = lazy(() => import('./pages/ProducePriceCommander'));
+const KhataLedger = lazy(() => import('./pages/KhataLedger'));
 import { useDisasterRecovery } from './hooks/useDisasterRecovery';
 import { useNetworkSync } from './hooks/useNetworkSync';
 import { initOTA } from './utils/otaUpdater';
@@ -111,6 +113,14 @@ export default function App() {
     new URLSearchParams(window.location.search).get('tab') === 'price_change' ||
     new URLSearchParams(window.location.search).get('view') === '60s' ||
     new URLSearchParams(window.location.search).get('tab') === '60s'
+  );
+
+  // Target Store-Wide Khata Ledger Aging Radar (/khata-ledger, ?view=khata-ledger, ?view=radar)
+  const isKhataLedgerRoute = typeof window !== 'undefined' && (
+    window.location.pathname === '/khata-ledger' ||
+    window.location.pathname.startsWith('/khata-ledger/') ||
+    new URLSearchParams(window.location.search).get('view') === 'khata-ledger' ||
+    new URLSearchParams(window.location.search).get('view') === 'radar'
   );
 
   // Feitian F100 Handheld Terminal Detection (Terminal 02 Profile)
@@ -541,6 +551,9 @@ export default function App() {
   const renderGlobalNotifBanner = () => {
     return (
       <>
+        {!isCustomerDisplayRoute && !isStatementRoute && (
+          <CounterBindApprovalBanner apiBase={apiBase} />
+        )}
         {renderLiveTransactionAlertModal()}
         {!showGlobalNotifBanner ? (
           <button
@@ -1183,6 +1196,16 @@ export default function App() {
       <Suspense fallback={<div className="min-h-screen bg-slate-900 text-white flex items-center justify-center font-bold">Loading B2B Portal...</div>}>
         {renderGlobalNotifBanner()}
         <CorporateSponsorDashboard apiBase={apiBase} />
+      </Suspense>
+    );
+  }
+
+  // --- VIEW 0C: WHOLE-STORE DEBT AGING RADAR & KHATA LEDGER (/khata-ledger) ---
+  if (isKhataLedgerRoute) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-slate-900 text-white flex items-center justify-center font-bold">Loading Debt Aging Radar...</div>}>
+        {renderGlobalNotifBanner()}
+        <KhataLedger apiBase={apiBase} />
       </Suspense>
     );
   }

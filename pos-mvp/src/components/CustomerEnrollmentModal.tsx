@@ -106,7 +106,8 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(15,23,42,0.75)',
+        backgroundColor: 'rgba(0,0,0,0.78)',
+        backdropFilter: 'blur(4px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -115,33 +116,36 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
     >
       <div
         style={{
-          backgroundColor: '#ffffff',
-          borderRadius: '16px',
-          width: '600px',
-          maxHeight: '80vh',
+          backgroundColor: '#0b090a',
+          color: '#f8f9fa',
+          borderRadius: '22px',
+          width: '620px',
+          maxHeight: '85vh',
           display: 'flex',
           flexDirection: 'column',
-          boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)',
+          border: '1px solid #2b272a',
+          boxShadow: '0 24px 60px rgba(0,0,0,0.85)',
+          overflow: 'hidden',
         }}
       >
         {/* Modal Header */}
-        <div style={{ padding: '20px 24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ fontSize: '20px', fontWeight: 'bold', margin: 0, color: '#111827' }}>
-            Customer Enrollment & Khata Cards
+        <div style={{ padding: '18px 24px', backgroundColor: '#161416', borderBottom: '1px solid #2b272a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <h3 style={{ fontSize: '18px', fontWeight: '800', margin: 0, color: '#f8f9fa' }}>
+            Customer Enrollment &amp; Khata Cards
           </h3>
           <button
             onClick={() => {
               onClose();
               setBindingCustomerId(null);
             }}
-            style={{ background: 'none', border: 'none', fontSize: '20px', cursor: 'pointer', color: '#6b7280' }}
+            style={{ width: '32px', height: '32px', borderRadius: '9999px', background: '#221f21', border: '1px solid #383336', fontSize: '16px', cursor: 'pointer', color: '#adb5bd', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
           >
             ✕
           </button>
         </div>
 
         {/* Modal Content */}
-        <div style={{ padding: '24px', flex: 1, overflowY: 'auto' }}>
+        <div style={{ padding: '20px 24px', flex: 1, overflowY: 'auto' }}>
           {/* Add New Customer Form */}
           <div style={{ marginBottom: '20px' }}>
             {/* Card Type Selector */}
@@ -154,11 +158,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                 }}
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  border: cardType === 'PHYSICAL_NFC' ? '2px solid #2563eb' : '1px solid #d1d5db',
-                  backgroundColor: cardType === 'PHYSICAL_NFC' ? '#eff6ff' : '#ffffff',
-                  color: cardType === 'PHYSICAL_NFC' ? '#1e40af' : '#4b5563',
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  border: cardType === 'PHYSICAL_NFC' ? '2px solid #4f46e5' : '1px solid #2b272a',
+                  backgroundColor: cardType === 'PHYSICAL_NFC' ? 'rgba(79,70,229,0.16)' : '#161416',
+                  color: cardType === 'PHYSICAL_NFC' ? '#f8f9fa' : '#adb5bd',
                   fontWeight: 'bold',
                   fontSize: '12px',
                   cursor: 'pointer',
@@ -179,11 +183,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                 }}
                 style={{
                   flex: 1,
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  border: cardType === 'DIGITAL_PASS' ? '2px solid #059669' : '1px solid #d1d5db',
-                  backgroundColor: cardType === 'DIGITAL_PASS' ? '#ecfdf5' : '#ffffff',
-                  color: cardType === 'DIGITAL_PASS' ? '#065f46' : '#4b5563',
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  border: cardType === 'DIGITAL_PASS' ? '2px solid #10b981' : '1px solid #2b272a',
+                  backgroundColor: cardType === 'DIGITAL_PASS' ? 'rgba(16,185,129,0.15)' : '#161416',
+                  color: cardType === 'DIGITAL_PASS' ? '#34d399' : '#adb5bd',
                   fontWeight: 'bold',
                   fontSize: '12px',
                   cursor: 'pointer',
@@ -200,11 +204,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
             {/* Editable Deposit & Payday Selector */}
             <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
               <div style={{ flex: 1 }}>
-                <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#475569', marginBottom: '4px' }}>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#adb5bd', marginBottom: '4px' }}>
                   Card Deposit (BHD - Custodial Trust):
                 </label>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                  <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#64748b' }}>BD</span>
+                  <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#adb5bd' }}>BD</span>
                   <input
                     type="number"
                     step="0.500"
@@ -217,18 +221,18 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                       width: '100%',
                       padding: '8px 12px 8px 32px',
                       borderRadius: '8px',
-                      border: '1px solid #d1d5db',
+                      border: '1px solid #383336',
                       fontSize: '13px',
                       fontWeight: 'bold',
-                      color: cardType === 'DIGITAL_PASS' ? '#94a3b8' : '#047857',
-                      backgroundColor: cardType === 'DIGITAL_PASS' ? '#f1f5f9' : '#ffffff'
+                      color: cardType === 'DIGITAL_PASS' ? '#6c757d' : '#10b981',
+                      backgroundColor: '#161416'
                     }}
                   />
                 </div>
               </div>
 
               <div style={{ flex: 1 }}>
-                <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#475569', marginBottom: '4px' }}>
+                <label style={{ display: 'block', fontSize: '11px', fontWeight: 'bold', color: '#adb5bd', marginBottom: '4px' }}>
                   Salary Payday (Day of Month):
                 </label>
                 <select
@@ -238,11 +242,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     width: '100%',
                     padding: '8px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #d1d5db',
+                    border: '1px solid #383336',
                     fontSize: '13px',
                     fontWeight: 'bold',
-                    color: '#334155',
-                    backgroundColor: '#ffffff'
+                    color: '#f8f9fa',
+                    backgroundColor: '#161416'
                   }}
                 >
                   <option value="25">25th of month</option>
@@ -260,12 +264,12 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
 
             {/* Deposit Payment Timing: Deferred Payday vs Cash Upfront */}
             {cardType === 'PHYSICAL_NFC' && (
-              <div style={{ marginBottom: '10px', backgroundColor: '#f8fafc', padding: '10px 12px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+              <div style={{ marginBottom: '10px', backgroundColor: '#161416', padding: '10px 12px', borderRadius: '10px', border: '1px solid #2b272a' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#334155' }}>
+                  <label style={{ fontSize: '11px', fontWeight: 'bold', color: '#ced4da' }}>
                     Card Deposit Payment Mode:
                   </label>
-                  <span style={{ fontSize: '10px', color: '#64748b', fontStyle: 'italic' }}>
+                  <span style={{ fontSize: '10px', color: '#adb5bd', fontStyle: 'italic' }}>
                     {depositPaymentMode === 'DEFERRED_PAYDAY' ? 'Billed on First Payday' : 'Paid at Counter'}
                   </span>
                 </div>
@@ -277,9 +281,9 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                       flex: 1,
                       padding: '8px 10px',
                       borderRadius: '8px',
-                      border: depositPaymentMode === 'DEFERRED_PAYDAY' ? '2px solid #2563eb' : '1px solid #cbd5e1',
-                      backgroundColor: depositPaymentMode === 'DEFERRED_PAYDAY' ? '#eff6ff' : '#ffffff',
-                      color: depositPaymentMode === 'DEFERRED_PAYDAY' ? '#1e40af' : '#475569',
+                      border: depositPaymentMode === 'DEFERRED_PAYDAY' ? '2px solid #4f46e5' : '1px solid #2b272a',
+                      backgroundColor: depositPaymentMode === 'DEFERRED_PAYDAY' ? 'rgba(79,70,229,0.16)' : '#0b090a',
+                      color: depositPaymentMode === 'DEFERRED_PAYDAY' ? '#f8f9fa' : '#adb5bd',
                       fontWeight: 'bold',
                       fontSize: '11px',
                       cursor: 'pointer',
@@ -291,7 +295,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                       <span>🗓️</span>
                       <span>Charge to Tab (Pay on Payday)</span>
                     </div>
-                    <div style={{ fontSize: '10px', fontWeight: 'normal', color: '#64748b', marginTop: '2px', paddingLeft: '18px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 'normal', color: '#adb5bd', marginTop: '2px', paddingLeft: '18px' }}>
                       Adds BD {(parseFloat(depositAmount) || 3.000).toFixed(3)} to starting balance
                     </div>
                   </button>
@@ -303,9 +307,9 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                       flex: 1,
                       padding: '8px 10px',
                       borderRadius: '8px',
-                      border: depositPaymentMode === 'CASH_UPFRONT' ? '2px solid #059669' : '1px solid #cbd5e1',
-                      backgroundColor: depositPaymentMode === 'CASH_UPFRONT' ? '#ecfdf5' : '#ffffff',
-                      color: depositPaymentMode === 'CASH_UPFRONT' ? '#065f46' : '#475569',
+                      border: depositPaymentMode === 'CASH_UPFRONT' ? '2px solid #10b981' : '1px solid #2b272a',
+                      backgroundColor: depositPaymentMode === 'CASH_UPFRONT' ? 'rgba(16,185,129,0.14)' : '#0b090a',
+                      color: depositPaymentMode === 'CASH_UPFRONT' ? '#34d399' : '#adb5bd',
                       fontWeight: 'bold',
                       fontSize: '11px',
                       cursor: 'pointer',
@@ -317,7 +321,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                       <span>💵</span>
                       <span>Cash Paid Now at Counter</span>
                     </div>
-                    <div style={{ fontSize: '10px', fontWeight: 'normal', color: '#64748b', marginTop: '2px', paddingLeft: '18px' }}>
+                    <div style={{ fontSize: '10px', fontWeight: 'normal', color: '#adb5bd', marginTop: '2px', paddingLeft: '18px' }}>
                       Held in trust; tab starts at BD 0.000
                     </div>
                   </button>
@@ -328,24 +332,24 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
             {cardType === 'PHYSICAL_NFC' && (
               <>
                 {newCustCardUid ? (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '8px 12px', marginBottom: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.35)', borderRadius: '8px', padding: '8px 12px', marginBottom: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <span style={{ fontSize: '16px' }}>💳</span>
                       <div>
-                        <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#065f46' }}>NFC Card Attached (Ready to Link)</div>
-                        <div style={{ fontSize: '13px', fontFamily: 'monospace', fontWeight: 'bold', color: '#047857' }}>{newCustCardUid}</div>
+                        <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#34d399' }}>NFC Card Attached (Ready to Link)</div>
+                        <div style={{ fontSize: '13px', fontFamily: 'monospace', fontWeight: 'bold', color: '#f8f9fa' }}>{newCustCardUid}</div>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => setNewCustCardUid('')}
-                      style={{ fontSize: '11px', color: '#dc2626', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 'bold' }}
+                      style={{ fontSize: '11px', color: '#f87171', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 'bold' }}
                     >
                       Clear Card
                     </button>
                   </div>
                 ) : (
-                  <div style={{ backgroundColor: '#eff6ff', border: '1px dashed #93c5fd', borderRadius: '8px', padding: '6px 12px', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#1e40af' }}>
+                  <div style={{ backgroundColor: '#161416', border: '1px dashed #383336', borderRadius: '8px', padding: '6px 12px', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#ced4da' }}>
                     <span>📶</span>
                     <span><strong>NFC Ready:</strong> Tap card on terminal to auto-attach to this new customer</span>
                   </div>
@@ -356,13 +360,13 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     placeholder="Card UID (auto-filled on tap, or type manually)"
                     value={newCustCardUid}
                     onChange={(e) => setNewCustCardUid(e.target.value.toUpperCase())}
-                    style={{ flex: 1, padding: '8px 12px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '13px', fontFamily: 'monospace' }}
+                    style={{ flex: 1, padding: '8px 12px', borderRadius: '8px', border: '1px solid #383336', backgroundColor: '#161416', color: '#f8f9fa', fontSize: '13px', fontFamily: 'monospace' }}
                   />
                   {lastDetectedUid && newCustCardUid !== lastDetectedUid && (
                     <button
                       type="button"
                       onClick={() => setNewCustCardUid(lastDetectedUid)}
-                      style={{ backgroundColor: '#10b981', color: '#fff', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                      style={{ backgroundColor: '#10b981', color: '#0b090a', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer', whiteSpace: 'nowrap' }}
                     >
                       Use Last Tap ({lastDetectedUid})
                     </button>
@@ -379,10 +383,10 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleCreate();
                 }}
-                style={{ flex: 1.3, padding: '10px 14px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', fontWeight: '500' }}
+                style={{ flex: 1.3, padding: '10px 14px', borderRadius: '8px', border: '1px solid #383336', backgroundColor: '#161416', color: '#f8f9fa', fontSize: '14px', fontWeight: '500' }}
               />
               <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
-                <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#059669', userSelect: 'none' }}>🇧🇭 +973</span>
+                <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#10b981', userSelect: 'none' }}>🇧🇭 +973</span>
                 <input
                   type="tel"
                   placeholder="3341XXXX (WhatsApp)"
@@ -392,13 +396,13 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     if (e.key === 'Enter') handleCreate();
                   }}
                   title="Customer WhatsApp mobile for digital Khata card link"
-                  style={{ width: '100%', padding: '10px 14px 10px 65px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '13px', fontFamily: 'monospace', fontWeight: 'bold', color: '#047857' }}
+                  style={{ width: '100%', padding: '10px 14px 10px 65px', borderRadius: '8px', border: '1px solid #383336', backgroundColor: '#161416', fontSize: '13px', fontFamily: 'monospace', fontWeight: 'bold', color: '#34d399' }}
                 />
               </div>
             </div>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
               <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
-                <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#64748b' }}>BD</span>
+                <span style={{ position: 'absolute', left: '10px', fontSize: '11px', fontWeight: 'bold', color: '#adb5bd' }}>BD</span>
                 <input
                   type="number"
                   step="0.005"
@@ -410,18 +414,18 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     if (e.key === 'Enter') handleCreate();
                   }}
                   title="Previous balance owed from physical paper notebook"
-                  style={{ width: '100%', padding: '10px 14px 10px 32px', borderRadius: '8px', border: '1px solid #d1d5db', fontSize: '14px', fontWeight: 'bold', color: '#dc2626' }}
+                  style={{ width: '100%', padding: '10px 14px 10px 32px', borderRadius: '8px', border: '1px solid #383336', backgroundColor: '#161416', fontSize: '14px', fontWeight: 'bold', color: '#f87171' }}
                 />
               </div>
               <button
                 onClick={handleCreate}
                 disabled={!newCustName.trim()}
                 style={{
-                  backgroundColor: newCustName.trim() ? '#2563eb' : '#94a3b8',
-                  color: '#ffffff',
+                  backgroundColor: newCustName.trim() ? '#4f46e5' : '#221f21',
+                  color: newCustName.trim() ? '#ffffff' : '#6c757d',
                   padding: '10px 20px',
                   borderRadius: '8px',
-                  border: 'none',
+                  border: newCustName.trim() ? 'none' : '1px solid #383336',
                   fontWeight: 'bold',
                   fontSize: '13px',
                   cursor: newCustName.trim() ? 'pointer' : 'not-allowed',
@@ -433,19 +437,19 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
               >
                 <span>Add Customer</span>
                 {newCustPhone.trim() && (
-                  <span style={{ fontSize: '10px', background: '#059669', color: '#fff', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
+                  <span style={{ fontSize: '10px', background: '#10b981', color: '#0b090a', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
                     📲 Auto-WhatsApp
                   </span>
                 )}
               </button>
             </div>
             {cardType === 'PHYSICAL_NFC' && depositPaymentMode === 'DEFERRED_PAYDAY' && (parseFloat(depositAmount) || 0) > 0 && (
-              <div style={{ fontSize: '11px', color: '#1e40af', backgroundColor: '#eff6ff', padding: '6px 10px', borderRadius: '6px', border: '1px solid #bfdbfe', marginBottom: '8px' }}>
+              <div style={{ fontSize: '11px', color: '#a5b4fc', backgroundColor: 'rgba(79,70,229,0.12)', padding: '6px 10px', borderRadius: '6px', border: '1px solid rgba(79,70,229,0.35)', marginBottom: '8px' }}>
                 🗓️ <strong>Payday Deposit Note:</strong> Card deposit of BD {(parseFloat(depositAmount) || 3.000).toFixed(3)} will be charged to the customer's tab and settled on their first payday ({paydayDay}th).
               </div>
             )}
             {newCustPrevBalance && parseFloat(newCustPrevBalance) > 0 && (
-              <div style={{ fontSize: '11px', color: '#b91c1c', backgroundColor: '#fef2f2', padding: '4px 8px', borderRadius: '6px', border: '1px solid #fecaca', marginBottom: '8px' }}>
+              <div style={{ fontSize: '11px', color: '#fca5a5', backgroundColor: 'rgba(239,68,68,0.12)', padding: '4px 8px', borderRadius: '6px', border: '1px solid rgba(239,68,68,0.35)', marginBottom: '8px' }}>
                 📖 <strong>Opening Balance:</strong> BD {parseFloat(newCustPrevBalance).toFixed(3)} will be posted immediately as an initial debit to this customer's Khata ledger.
               </div>
             )}
@@ -453,11 +457,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
 
           {/* Binding in Progress Banner */}
           {bindingCustomerId && (
-            <div style={{ padding: '12px 16px', backgroundColor: '#fef3c7', border: '1px solid #fde68a', borderRadius: '8px', marginBottom: '16px', color: '#92400e' }}>
+            <div style={{ padding: '12px 16px', backgroundColor: '#161416', border: '1px solid #4f46e5', borderRadius: '8px', marginBottom: '16px', color: '#f8f9fa' }}>
               ⏳ <strong>Tap customer card or phone now</strong> on the SUNMI reader to link it!
               <button
                 onClick={() => setBindingCustomerId(null)}
-                style={{ marginLeft: '12px', textDecoration: 'underline', background: 'none', border: 'none', color: '#92400e', cursor: 'pointer' }}
+                style={{ marginLeft: '12px', textDecoration: 'underline', background: 'none', border: 'none', color: '#adb5bd', cursor: 'pointer' }}
               >
                 Cancel
               </button>
@@ -475,16 +479,17 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                 width: '100%',
                 padding: '9px 12px',
                 borderRadius: '8px',
-                border: '1px solid #d1d5db',
+                border: '1px solid #383336',
                 fontSize: '13px',
                 boxSizing: 'border-box',
-                backgroundColor: '#f8fafc'
+                backgroundColor: '#161416',
+                color: '#f8f9fa'
               }}
             />
           </div>
 
           {/* Customer List Table */}
-          <div style={{ border: '1px solid #e5e7eb', borderRadius: '8px', overflow: 'hidden' }}>
+          <div style={{ border: '1px solid #2b272a', borderRadius: '10px', overflow: 'hidden', backgroundColor: '#161416' }}>
             {(() => {
               const q = searchQuery.toLowerCase().trim();
               const filteredList = (customersList || []).filter(c => {
@@ -499,7 +504,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
 
               if (filteredList.length === 0) {
                 return (
-                  <div style={{ padding: '24px', textAlign: 'center', color: '#9ca3af', fontSize: '13px' }}>
+                  <div style={{ padding: '24px', textAlign: 'center', color: '#adb5bd', fontSize: '13px' }}>
                     {searchQuery ? `No customers matching "${searchQuery}"` : 'No customers enrolled yet'}
                   </div>
                 );
@@ -513,19 +518,19 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
-                  borderBottom: '1px solid #f3f4f6',
-                  backgroundColor: bindingCustomerId === c.id ? '#fefce8' : '#ffffff',
+                  borderBottom: '1px solid #2b272a',
+                  backgroundColor: bindingCustomerId === c.id ? '#221f21' : '#161416',
                 }}
               >
                 <div>
-                  <div style={{ fontWeight: '600', fontSize: '16px', color: '#111827' }}>{c.name}</div>
-                  <div style={{ fontSize: '13px', color: '#6b7280' }}>
-                    Card UID: <strong style={{ color: c.cardUid ? '#1d4ed8' : '#9ca3af' }}>{c.cardUid || c.nfcCardId || 'None'}</strong>
+                  <div style={{ fontWeight: '700', fontSize: '15px', color: '#f8f9fa' }}>{c.name}</div>
+                  <div style={{ fontSize: '12px', color: '#adb5bd' }}>
+                    Card UID: <strong style={{ color: c.cardUid ? '#a5b4fc' : '#6c757d' }}>{c.cardUid || c.nfcCardId || 'None'}</strong>
                     {c.card_type === 'DIGITAL_PASS' && (
-                      <span style={{ marginLeft: '6px', fontSize: '11px', color: '#0369a1', backgroundColor: '#e0f2fe', padding: '1px 6px', borderRadius: '4px', fontWeight: 'bold' }}>Digital Pass</span>
+                      <span style={{ marginLeft: '6px', fontSize: '11px', color: '#34d399', backgroundColor: 'rgba(16,185,129,0.14)', padding: '1px 6px', borderRadius: '4px', fontWeight: 'bold' }}>Digital Pass</span>
                     )}
                   </div>
-                  <div style={{ fontSize: '12px', color: '#047857', marginTop: '2px' }}>
+                  <div style={{ fontSize: '12px', color: '#10b981', marginTop: '2px' }}>
                     Deposit: <strong>{
                       (c.card_deposit_status === 'IN_CREDIT' || c.card_deposit_status === 'DEFERRED_CREDIT' || c.card_deposit_status === 'DEFERRED_PAYDAY' || Boolean(c.depositInCredit))
                         ? `BD ${Number(c.card_deposit_amount || 3).toFixed(3)} Credit Deposit`
@@ -534,7 +539,7 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                           : (c.card_type === 'DIGITAL_PASS' ? '0 BD (Free Pass)' : 'No Deposit')
                     }</strong>
                   </div>
-                  <div style={{ fontSize: '13px', color: '#dc2626', fontWeight: 'bold' }}>
+                  <div style={{ fontSize: '13px', color: '#f87171', fontWeight: 'bold' }}>
                     Khata Balance: BD {Number(c.currentBalance ?? c.balance ?? 0).toFixed(3)}
                   </div>
                 </div>
@@ -547,12 +552,12 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     }}
                     style={{
                       backgroundColor: '#10b981',
-                      color: '#ffffff',
+                      color: '#0b090a',
                       padding: '8px 14px',
-                      borderRadius: '6px',
+                      borderRadius: '8px',
                       border: 'none',
                       fontSize: '13px',
-                      fontWeight: 'bold',
+                      fontWeight: '800',
                       cursor: 'pointer',
                     }}
                   >
@@ -563,11 +568,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                     <button
                       onClick={() => onBindCard(c.id, lastDetectedUid, parseFloat(depositAmount) || 3.000)}
                       style={{
-                        backgroundColor: '#059669',
-                        color: '#ffffff',
+                        backgroundColor: '#221f21',
+                        color: '#34d399',
                         padding: '6px 12px',
-                        borderRadius: '6px',
-                        border: 'none',
+                        borderRadius: '8px',
+                        border: '1px solid #383336',
                         fontSize: '12px',
                         fontWeight: 'bold',
                         cursor: 'pointer',
@@ -581,11 +586,11 @@ export const CustomerEnrollmentModal: React.FC<CustomerEnrollmentModalProps> = (
                   <button
                     onClick={() => setBindingCustomerId(c.id)}
                     style={{
-                      backgroundColor: bindingCustomerId === c.id ? '#d97706' : '#1f2937',
-                      color: '#ffffff',
+                      backgroundColor: bindingCustomerId === c.id ? '#4f46e5' : '#221f21',
+                      color: '#f8f9fa',
                       padding: '6px 12px',
-                      borderRadius: '6px',
-                      border: 'none',
+                      borderRadius: '8px',
+                      border: '1px solid #383336',
                       fontSize: '13px',
                       fontWeight: 'bold',
                       cursor: 'pointer',

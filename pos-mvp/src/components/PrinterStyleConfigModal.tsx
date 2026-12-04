@@ -27,11 +27,13 @@ import { generateBarcodeDataUrl } from '../utils/printer';
 export interface PrinterStyleConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenDiagnostics?: () => void;
 }
 
 export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = ({
   isOpen,
-  onClose
+  onClose,
+  onOpenDiagnostics
 }) => {
   const [config, setConfig] = useState<SunmiPrinterStyleConfig>(getPrinterStyleConfig);
   const [activeTab, setActiveTab] = useState<'store' | 'hardware' | 'toggles' | 'footer'>('hardware');
@@ -252,34 +254,48 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
   }).replace(/<<\/?JUMBO_[A-Z]+>>/g, '');
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 flex items-center justify-center z-50 p-2 sm:p-4 select-none">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl h-[92vh] max-h-[820px] flex flex-col shadow-2xl overflow-hidden text-slate-100">
+    <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 select-none">
+      <div className="bg-[#0b090a] border border-[#2b272a] rounded-2xl w-full max-w-5xl h-[92vh] max-h-[820px] flex flex-col shadow-2xl overflow-hidden text-[#f8f9fa]">
 
         {/* HEADER BAR */}
-        <div className="px-5 py-3.5 bg-slate-800/80 border-b border-slate-700/80 flex items-center justify-between shrink-0">
+        <div className="px-5 py-3.5 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-600 to-emerald-500 flex items-center justify-center shadow-lg shadow-sky-500/20 text-white">
-              <Printer size={22} />
+            <div className="w-10 h-10 rounded-xl bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa]">
+              <Printer size={20} />
             </div>
             <div>
-              <h2 className="text-base font-black text-white flex items-center gap-2">
-                Sunmi Innerprinter & Receipt Styling
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
-                  Bahrain NBR Retail Standard
+              <h2 className="text-base font-black text-[#f8f9fa] flex items-center gap-2">
+                Settings — Sunmi Printer &amp; Receipt Style
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-md bg-[#221f21] text-[#ced4da] border border-[#383336] font-mono">
+                  {config.paperWidth?.toUpperCase() || '58MM'} • SUNMI D2
                 </span>
               </h2>
-              <p className="text-xs text-slate-400">
-                Customize thermal layout, bilingual Arabic/English headers, CR/VAT numbers, and paper density
+              <p className="text-xs text-[#adb5bd]">
+                Thermal Receipt Style, Store Tax Info &amp; System Diagnostics
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {onOpenDiagnostics && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenDiagnostics();
+                }}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#f8f9fa] rounded-xl text-xs font-extrabold transition cursor-pointer"
+                title="Open System Diagnostics & Edge Sync Inspector"
+              >
+                <span>System Diagnostics</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleTestPrint}
               disabled={isPrintingTest}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-sm cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#10b981] hover:bg-emerald-500 text-[#052e16] rounded-xl text-xs font-black transition shadow-sm cursor-pointer disabled:opacity-50"
               title="Send a sample receipt to the physical Sunmi thermal printer"
             >
               <Printer size={14} className={isPrintingTest ? 'animate-pulse' : ''} />
@@ -289,39 +305,39 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition cursor-pointer"
+              className="w-9 h-9 bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white rounded-xl flex items-center justify-center transition cursor-pointer"
             >
-              <X size={20} />
+              <X size={18} />
             </button>
           </div>
         </div>
 
         {/* PRESET SELECTOR BAR */}
-        <div className="bg-slate-950/70 border-b border-slate-800 px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
+        <div className="bg-[#161416] border-b border-[#2b272a] px-5 py-2.5 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
-            <Sparkles size={14} className="text-amber-400" />
-            <span className="text-xs font-bold text-slate-200">Length & Paper Style:</span>
+            <Sparkles size={14} className="text-[#adb5bd]" />
+            <span className="text-xs font-bold text-[#f8f9fa]">Length &amp; Paper Style:</span>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={applyCompactPreset}
               className={`px-3 py-1.5 rounded-xl text-xs font-black transition flex items-center gap-1.5 cursor-pointer ${config.receiptTheme === 'compact_quick'
-                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30 ring-1 ring-emerald-400'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                  ? 'bg-[#f8f9fa] text-[#0b090a] border border-white'
+                  : 'bg-[#221f21] text-[#adb5bd] border border-[#383336] hover:text-white'
                 }`}
             >
-              <span>⚡ Compact Professional (Shrunk & Paper Saver)</span>
+              <span>Compact Professional</span>
             </button>
             <button
               type="button"
               onClick={applyClassicPreset}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${config.receiptTheme === 'classic_supermarket'
-                  ? 'bg-sky-600 text-white shadow-md shadow-sky-600/30 ring-1 ring-sky-400'
-                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
+                  ? 'bg-[#f8f9fa] text-[#0b090a] border border-white'
+                  : 'bg-[#221f21] text-[#adb5bd] border border-[#383336] hover:text-white'
                 }`}
             >
-              <span>📋 Classic Full</span>
+              <span>Classic Full</span>
             </button>
           </div>
         </div>
@@ -330,56 +346,56 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
         <div className="flex-1 grid grid-cols-1 md:grid-cols-12 overflow-hidden">
 
           {/* LEFT COLUMN: TABS & SETTINGS (7 COLS) */}
-          <div className="md:col-span-7 flex flex-col border-r border-slate-700/60 bg-slate-900 overflow-hidden">
+          <div className="md:col-span-7 flex flex-col border-r border-[#2b272a] bg-[#0b090a] overflow-hidden">
 
             {/* TABS HEADER */}
-            <div className="flex border-b border-slate-700/70 bg-slate-850 px-2 pt-2 gap-1 shrink-0 overflow-x-auto">
+            <div className="flex border-b border-[#2b272a] bg-[#161416] px-3 pt-2.5 gap-1.5 shrink-0 overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setActiveTab('store')}
                 className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl transition cursor-pointer ${activeTab === 'store'
-                    ? 'bg-slate-900 text-sky-400 border-t-2 border-sky-400'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    ? 'bg-[#0b090a] text-[#f8f9fa] border-t border-x border-[#2b272a]'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#221f21]'
                   }`}
               >
                 <Building2 size={14} />
-                <span>Store & Tax ID</span>
+                <span>Store &amp; Tax ID</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('hardware')}
                 className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl transition cursor-pointer ${activeTab === 'hardware'
-                    ? 'bg-slate-900 text-sky-400 border-t-2 border-sky-400'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    ? 'bg-[#0b090a] text-[#f8f9fa] border-t border-x border-[#2b272a]'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#221f21]'
                   }`}
               >
                 <Sliders size={14} />
-                <span>Paper & Quality</span>
+                <span>Paper &amp; Quality</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('toggles')}
                 className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl transition cursor-pointer ${activeTab === 'toggles'
-                    ? 'bg-slate-900 text-sky-400 border-t-2 border-sky-400'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    ? 'bg-[#0b090a] text-[#f8f9fa] border-t border-x border-[#2b272a]'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#221f21]'
                   }`}
               >
                 <Sparkles size={14} />
-                <span>Layout & Toggles</span>
+                <span>Layout &amp; Toggles</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('footer')}
                 className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-t-xl transition cursor-pointer ${activeTab === 'footer'
-                    ? 'bg-slate-900 text-sky-400 border-t-2 border-sky-400'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    ? 'bg-[#0b090a] text-[#f8f9fa] border-t border-x border-[#2b272a]'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#221f21]'
                   }`}
               >
                 <FileText size={14} />
-                <span>Footer & Policy</span>
+                <span>Footer &amp; Policy</span>
               </button>
             </div>
 
@@ -389,29 +405,29 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               {/* TAB 1: STORE & TAX IDENTITY */}
               {activeTab === 'store' && (
                 <div className="space-y-4">
-                  <div className="bg-sky-500/10 border border-sky-500/20 rounded-xl p-3 text-xs text-sky-200">
-                    <p className="font-semibold mb-0.5">🇧🇭 Bahrain Ministry of Industry and Commerce & NBR Compliance</p>
-                    <p className="text-slate-400 text-[11px]">
+                  <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3 text-xs text-[#ced4da]">
+                    <p className="font-semibold mb-0.5 text-[#f8f9fa]">🇧🇭 Bahrain Ministry of Industry &amp; NBR Compliance</p>
+                    <p className="text-[#adb5bd] text-[11px]">
                       Under Article 53 of the Bahrain VAT Executive Regulations, simplified tax invoices must prominently display the official registered legal name, Commercial Registration (C.R. No.), and 15-digit VAT Account TRN.
                     </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1">
+                      <label className="block text-xs font-bold text-[#ced4da] mb-1">
                         Store Name (English)
                       </label>
                       <input
                         type="text"
                         value={config.shopNameEn}
                         onChange={(e) => handleUpdate('shopNameEn', e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-semibold text-white focus:outline-none focus:border-sky-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm font-semibold text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                         placeholder="ASKAR SUPERMARKET"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1 text-right">
+                      <label className="block text-xs font-bold text-[#ced4da] mb-1 text-right">
                         Store Name (Arabic) / الاسم التجاري بالعربية
                       </label>
                       <input
@@ -419,7 +435,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                         dir="rtl"
                         value={config.shopNameAr}
                         onChange={(e) => handleUpdate('shopNameAr', e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-semibold text-white text-right focus:outline-none focus:border-sky-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm font-semibold text-[#f8f9fa] text-right focus:outline-none focus:border-[#f8f9fa]"
                         placeholder="أسواق عسكر المركزية"
                       />
                     </div>
@@ -427,47 +443,47 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1">
+                      <label className="block text-xs font-bold text-[#ced4da] mb-1">
                         C.R. Number (السجل التجاري)
                       </label>
                       <input
                         type="text"
                         value={config.crNumber}
                         onChange={(e) => handleUpdate('crNumber', e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-mono font-semibold text-white focus:outline-none focus:border-sky-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm font-mono font-semibold text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                         placeholder="790614189"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-300 mb-1">
+                      <label className="block text-xs font-bold text-[#ced4da] mb-1">
                         VAT Registration No (الرقم الضريبي 15-Digit)
                       </label>
                       <input
                         type="text"
                         value={config.vatNumber}
                         onChange={(e) => handleUpdate('vatNumber', e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-mono font-semibold text-white focus:outline-none focus:border-sky-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm font-mono font-semibold text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                         placeholder="200012345678901"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1">
                       Store Address (English)
                     </label>
                     <input
                       type="text"
                       value={config.shopAddressEn}
                       onChange={(e) => handleUpdate('shopAddressEn', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-sky-500"
+                      className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                       placeholder="Building 123, Road 456, Block 951, Askar, Bahrain"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1 text-right">
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1 text-right">
                       Store Address (Arabic) / العنوان بالعربية
                     </label>
                     <input
@@ -475,20 +491,20 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                       dir="rtl"
                       value={config.shopAddressAr}
                       onChange={(e) => handleUpdate('shopAddressAr', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm text-white text-right focus:outline-none focus:border-sky-500"
+                      className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm text-[#f8f9fa] text-right focus:outline-none focus:border-[#f8f9fa]"
                       placeholder="مبنى ١٢٣، طريق ٤٥٦، مجمع ٩٥١، عسكر، البحرين"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1">
                       Store Telephone / WhatsApp Contact
                     </label>
                     <input
                       type="text"
                       value={config.shopPhone}
                       onChange={(e) => handleUpdate('shopPhone', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-mono text-white focus:outline-none focus:border-sky-500"
+                      className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-sm font-mono text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                       placeholder="+973 33843855"
                     />
                   </div>
@@ -499,25 +515,25 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               {activeTab === 'hardware' && (
                 <div className="space-y-4">
                   {/* FEATURED: SENIOR & LABORER HIGH-LEGIBILITY MODE */}
-                  <div className="bg-gradient-to-r from-emerald-950/60 to-slate-800 p-4 rounded-2xl border-2 border-emerald-500/50 shadow-lg flex items-center justify-between gap-4">
+                  <div className="bg-[#161416] p-4 rounded-2xl border border-emerald-500/40 flex items-center justify-between gap-4">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-black text-white">Senior & Laborer High-Legibility Mode</span>
-                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        <span className="text-sm font-black text-[#f8f9fa]">Senior &amp; Laborer High-Legibility Mode</span>
+                        <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
                           Recommended
                         </span>
                       </div>
-                      <p className="text-xs text-slate-300 mt-1">
+                      <p className="text-xs text-[#ced4da] mt-1">
                         نمط الخط العريض والواضح للعمال وكبار السن
                       </p>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-[#adb5bd] mt-0.5">
                         Deep thermal burn, ultra-bold font weights, and giant framed debt totals for older workers reading without glasses.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('seniorHighLegibility', !config.seniorHighLegibility)}
-                      className={`w-14 h-7 rounded-full transition-colors relative cursor-pointer shrink-0 ${config.seniorHighLegibility ? 'bg-emerald-600 shadow-md shadow-emerald-600/30' : 'bg-slate-700'
+                      className={`w-14 h-7 rounded-full transition-colors relative cursor-pointer shrink-0 ${config.seniorHighLegibility ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-5 h-5 rounded-full bg-white absolute top-1 transition-transform ${config.seniorHighLegibility ? 'right-1' : 'left-1'
@@ -527,10 +543,10 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
 
                   {/* GRAND TOTAL PRICE DISPLAY SIZE */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
-                      Grand Total & Debt Amount Scale (حجم المجموع والرصيد)
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1">
+                      Grand Total &amp; Debt Amount Scale (حجم المجموع والرصيد)
                     </label>
-                    <p className="text-[11px] text-slate-400 mb-2">
+                    <p className="text-[11px] text-[#adb5bd] mb-2">
                       Scales the main Total Price and Khata Current Balance on printed thermal slips.
                     </p>
                     <div className="grid grid-cols-3 gap-2">
@@ -540,12 +556,12 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                           type="button"
                           onClick={() => handleUpdate('totalBannerSize', ts)}
                           className={`py-2 px-3 rounded-xl border text-center font-bold text-xs capitalize transition cursor-pointer flex flex-col items-center justify-center ${config.totalBannerSize === ts
-                              ? 'bg-sky-500/20 border-sky-500 text-white'
-                              : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                              ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                              : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                             }`}
                         >
                           <span>{ts === 'standard' ? 'Standard (20pt)' : (ts === 'extra_bold' ? 'Extra Bold (28pt)' : 'Jumbo (36pt)')}</span>
-                          <span className="text-[10px] text-slate-400 font-normal">
+                          <span className="text-[10px] text-[#adb5bd] font-normal">
                             {ts === 'jumbo' ? 'Laborer High Legibility' : (ts === 'extra_bold' ? 'Compact Bold' : 'Standard ESC/POS')}
                           </span>
                         </button>
@@ -555,7 +571,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
 
                   {/* PAPER WIDTH SELECTOR */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-2">
+                    <label className="block text-xs font-bold text-[#ced4da] mb-2">
                       Thermal Paper Roll Width
                     </label>
                     <div className="grid grid-cols-2 gap-3">
@@ -563,15 +579,15 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                         type="button"
                         onClick={() => handleUpdate('paperWidth', '58mm')}
                         className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${config.paperWidth === '58mm'
-                            ? 'bg-sky-500/20 border-sky-500 text-white shadow-md shadow-sky-500/10'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                            ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                            : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                           }`}
                       >
                         <div className="flex items-center justify-between mb-1">
                           <span className="font-black text-sm">58mm Roll (Standard)</span>
-                          {config.paperWidth === '58mm' && <Check size={16} className="text-sky-400" />}
+                          {config.paperWidth === '58mm' && <Check size={16} className="text-emerald-400" />}
                         </div>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-[11px] text-[#adb5bd]">
                           Native internal thermal printer on Sunmi D2mini, V2, and compact POS terminals (32 columns).
                         </p>
                       </button>
@@ -580,15 +596,15 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                         type="button"
                         onClick={() => handleUpdate('paperWidth', '80mm')}
                         className={`p-3 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${config.paperWidth === '80mm'
-                            ? 'bg-sky-500/20 border-sky-500 text-white shadow-md shadow-sky-500/10'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                            ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                            : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                           }`}
                       >
                         <div className="flex items-center justify-between mb-1">
                           <span className="font-black text-sm">80mm Wide Roll</span>
-                          {config.paperWidth === '80mm' && <Check size={16} className="text-sky-400" />}
+                          {config.paperWidth === '80mm' && <Check size={16} className="text-emerald-400" />}
                         </div>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-[11px] text-[#adb5bd]">
                           Wide rolls for external ESC/POS kitchen or checkout stations (48 columns).
                         </p>
                       </button>
@@ -597,7 +613,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
 
                   {/* FONT SIZE SELECTOR */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-2">
+                    <label className="block text-xs font-bold text-[#ced4da] mb-2">
                       Typography Size on Thermal Paper
                     </label>
                     <div className="grid grid-cols-3 gap-2">
@@ -607,8 +623,8 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                           type="button"
                           onClick={() => handleUpdate('fontSize', sz)}
                           className={`py-2 px-3 rounded-xl border text-center font-bold text-xs capitalize transition cursor-pointer ${config.fontSize === sz
-                              ? 'bg-sky-500/20 border-sky-500 text-white'
-                              : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                              ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                              : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                             }`}
                         >
                           {sz === 'compact' && 'Compact (18pt)'}
@@ -621,55 +637,55 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
 
                   {/* PRINT DENSITY (HEAT DARKNESS) */}
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-2">
-                      Print Darkness & Thermal Burn Density
+                    <label className="block text-xs font-bold text-[#ced4da] mb-2">
+                      Print Darkness &amp; Thermal Burn Density
                     </label>
                     <div className="grid grid-cols-3 gap-2">
                       <button
                         type="button"
                         onClick={() => handleUpdate('printDensity', 'normal')}
                         className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${config.printDensity === 'normal'
-                            ? 'bg-sky-500/20 border-sky-500 text-white'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                            ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                            : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                           }`}
                       >
                         <div className="font-bold text-xs">Normal</div>
-                        <div className="text-[10px] text-slate-400">Standard ESC/POS</div>
+                        <div className="text-[10px] text-[#adb5bd]">Standard ESC/POS</div>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleUpdate('printDensity', 'dark')}
                         className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${config.printDensity === 'dark'
-                            ? 'bg-sky-500/20 border-sky-500 text-white'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                            ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                            : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                           }`}
                       >
                         <div className="font-bold text-xs">Dark</div>
-                        <div className="text-[10px] text-slate-400">Emphasized Bold</div>
+                        <div className="text-[10px] text-[#adb5bd]">Emphasized Bold</div>
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleUpdate('printDensity', 'deep_burn')}
                         className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${config.printDensity === 'deep_burn'
-                            ? 'bg-emerald-500/20 border-emerald-500 text-white'
-                            : 'bg-slate-800 border-slate-700 text-slate-400 hover:border-slate-600'
+                            ? 'bg-emerald-500/15 border-emerald-500 text-[#f8f9fa]'
+                            : 'bg-[#161416] border-[#2b272a] text-[#adb5bd] hover:border-[#383336]'
                           }`}
                       >
                         <div className="font-bold text-xs text-emerald-400">Deep Burn (A+)</div>
-                        <div className="text-[10px] text-slate-400">High Contrast Bold</div>
+                        <div className="text-[10px] text-[#adb5bd]">High Contrast Bold</div>
                       </button>
                     </div>
                   </div>
 
                   {/* FEED LINES & AUTO-CUT */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                    <div className="bg-slate-800 p-3 rounded-xl border border-slate-700">
-                      <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a]">
+                      <label className="block text-xs font-bold text-[#ced4da] mb-1">
                         Trailing Feed Lines: {config.feedLines}L
                       </label>
-                      <p className="text-[11px] text-slate-400 mb-2">
+                      <p className="text-[11px] text-[#adb5bd] mb-2">
                         Pushes footer completely past cutter blade (prevents footer printing on next bill).
                       </p>
                       <div className="flex gap-2">
@@ -679,8 +695,8 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                             type="button"
                             onClick={() => handleUpdate('feedLines', lines)}
                             className={`flex-1 py-1 rounded text-xs font-bold cursor-pointer ${config.feedLines === lines
-                                ? 'bg-sky-600 text-white'
-                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                                ? 'bg-[#f8f9fa] text-[#0b090a]'
+                                : 'bg-[#221f21] text-[#adb5bd] hover:bg-[#2b272a]'
                               }`}
                           >
                             {lines}L {lines === 4 ? '★' : ''}
@@ -689,17 +705,17 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                       </div>
                     </div>
 
-                    <div className="bg-slate-800 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                    <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                       <div>
-                        <span className="block text-xs font-bold text-slate-300">Auto Paper Cut</span>
-                        <span className="text-[11px] text-slate-400">
+                        <span className="block text-xs font-bold text-[#f8f9fa]">Auto Paper Cut</span>
+                        <span className="text-[11px] text-[#adb5bd]">
                           Trigger mechanical cutter if terminal has one
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleUpdate('autoCut', !config.autoCut)}
-                        className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.autoCut ? 'bg-emerald-600' : 'bg-slate-700'
+                        className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.autoCut ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                           }`}
                       >
                         <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.autoCut ? 'right-1' : 'left-1'
@@ -713,23 +729,23 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               {/* TAB 3: LAYOUT & TOGGLES */}
               {activeTab === 'toggles' && (
                 <div className="space-y-3">
-                  <div className="text-xs text-slate-400 mb-2">
+                  <div className="text-xs text-[#adb5bd] mb-2">
                     Enable or disable specific sections on printed receipts:
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <div className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
                         <span>Bilingual Store Header (Arabic + English)</span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#adb5bd]">
                         Prints store name and "فاتورة ضريبية مبسطة" in Arabic
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showArabicHeader', !config.showArabicHeader)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showArabicHeader ? 'bg-sky-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showArabicHeader ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showArabicHeader ? 'right-1' : 'left-1'
@@ -737,17 +753,17 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white">Arabic Product Names</div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-xs font-bold text-[#f8f9fa]">Arabic Product Names</div>
+                      <div className="text-[11px] text-[#adb5bd]">
                         Prints Arabic item translation when available in database
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showArabicItems', !config.showArabicItems)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showArabicItems ? 'bg-sky-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showArabicItems ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showArabicItems ? 'right-1' : 'left-1'
@@ -755,17 +771,17 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white">VAT Breakdown Table (10% vs 0%)</div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-xs font-bold text-[#f8f9fa]">VAT Breakdown Table (10% vs 0%)</div>
+                      <div className="text-[11px] text-[#adb5bd]">
                         Separate rows for Standard 10% VAT and Zero-Rated 0% basic food goods
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showVatBreakdown', !config.showVatBreakdown)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showVatBreakdown ? 'bg-sky-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showVatBreakdown ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showVatBreakdown ? 'right-1' : 'left-1'
@@ -773,20 +789,20 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <div className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
                         <QrCode size={13} className="text-emerald-400" />
                         <span>NBR Tax QR Code (Article 53 TLV Base64)</span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#adb5bd]">
                         Required by Bahrain National Bureau for Revenue compliance
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showNbrQr', !config.showNbrQr)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showNbrQr ? 'bg-emerald-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showNbrQr ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showNbrQr ? 'right-1' : 'left-1'
@@ -794,20 +810,20 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                        <Barcode size={13} className="text-sky-400" />
+                      <div className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
+                        <Barcode size={13} className="text-[#ced4da]" />
                         <span>Return Barcode (Code128)</span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#adb5bd]">
                         Scannable barcode for instantaneous invoice lookup during refunds
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showReturnBarcode', !config.showReturnBarcode)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showReturnBarcode ? 'bg-sky-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showReturnBarcode ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showReturnBarcode ? 'right-1' : 'left-1'
@@ -815,20 +831,20 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                        <QrCode size={13} className="text-purple-400" />
+                      <div className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
+                        <QrCode size={13} className="text-indigo-400" />
                         <span>Khata Live Statement QR (Credit Sales)</span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
-                        Allows credit customers to scan and view ledger & pay via BenefitPay
+                      <div className="text-[11px] text-[#adb5bd]">
+                        Allows credit customers to scan and view ledger &amp; pay via BenefitPay
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showKhataQr', !config.showKhataQr)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showKhataQr ? 'bg-purple-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showKhataQr ? 'bg-[#4f46e5]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showKhataQr ? 'right-1' : 'left-1'
@@ -836,19 +852,19 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                     </button>
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 flex items-center justify-between">
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <div className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
                         <span>Framed Khata Debt Due Box (صندوق رصيد الآجل)</span>
                       </div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#adb5bd]">
                         Always prints previous debt, this bill addition, and massive bold new balance due on credit slips
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleUpdate('showCreditBalanceBox', !config.showCreditBalanceBox)}
-                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showCreditBalanceBox ? 'bg-emerald-600' : 'bg-slate-700'
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer ${config.showCreditBalanceBox ? 'bg-[#10b981]' : 'bg-[#2b272a]'
                         }`}
                     >
                       <div className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${config.showCreditBalanceBox ? 'right-1' : 'left-1'
@@ -862,34 +878,34 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               {activeTab === 'footer' && (
                 <div className="space-y-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
-                      Return & Exchange Policy (English)
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1">
+                      Return &amp; Exchange Policy (English)
                     </label>
                     <textarea
                       rows={2}
                       value={config.footerPolicyEn}
                       onChange={(e) => handleUpdate('footerPolicyEn', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-sky-500 resize-none"
+                      className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-xs text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa] resize-none"
                       placeholder="Exchange or return accepted within 3 days with receipt"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1 text-right">
-                      Return & Exchange Policy (Arabic) / سياسة الاستبدال والاسترجاع
+                    <label className="block text-xs font-bold text-[#ced4da] mb-1 text-right">
+                      Return &amp; Exchange Policy (Arabic) / سياسة الاستبدال والاسترجاع
                     </label>
                     <textarea
                       rows={2}
                       dir="rtl"
                       value={config.footerPolicyAr}
                       onChange={(e) => handleUpdate('footerPolicyAr', e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white text-right focus:outline-none focus:border-sky-500 resize-none"
+                      className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-xs text-[#f8f9fa] text-right focus:outline-none focus:border-[#f8f9fa] resize-none"
                       placeholder="الاستبدال والاسترجاع خلال ٣ أيام مع إحضار الفاتورة الأصلية"
                     />
                   </div>
 
-                  <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700 text-xs text-slate-400 space-y-1">
-                    <p className="font-bold text-slate-200">Customer Gratitude Footer:</p>
+                  <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] text-xs text-[#adb5bd] space-y-1">
+                    <p className="font-bold text-[#f8f9fa]">Customer Gratitude Footer:</p>
                     <p>• THANK YOU FOR SHOPPING!</p>
                     <p>• شكراً لتسوقكم معنا!</p>
                   </div>
@@ -898,11 +914,11 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
             </div>
 
             {/* BOTTOM FOOTER BUTTONS */}
-            <div className="p-4 bg-slate-850 border-t border-slate-700 flex items-center justify-between shrink-0">
+            <div className="p-4 bg-[#161416] border-t border-[#2b272a] flex items-center justify-between shrink-0">
               <button
                 type="button"
                 onClick={handleReset}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-[#adb5bd] hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition cursor-pointer"
               >
                 <RotateCcw size={14} />
                 <span>Reset Defaults</span>
@@ -912,7 +928,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition cursor-pointer"
+                  className="px-4 py-2 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] rounded-xl text-xs font-bold transition cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -920,7 +936,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                 <button
                   type="button"
                   onClick={handleSave}
-                  className="flex items-center gap-1.5 px-5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black shadow-lg shadow-sky-600/30 transition cursor-pointer"
+                  className="flex items-center gap-1.5 px-5 py-2 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] rounded-xl text-xs font-black transition cursor-pointer"
                 >
                   <Check size={16} />
                   <span>{saveSuccess ? 'Saved!' : 'Save & Apply Style'}</span>
@@ -930,16 +946,16 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
           </div>
 
           {/* RIGHT COLUMN: LIVE THERMAL RECEIPT SIMULATOR (5 COLS) */}
-          <div className="md:col-span-5 flex flex-col bg-slate-950 p-4 overflow-hidden">
+          <div className="md:col-span-5 flex flex-col bg-[#161416] p-4 overflow-hidden">
 
             {/* SIMULATOR HEADER */}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3 shrink-0">
               <div className="flex items-center gap-1.5">
-                <div className="flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+                <div className="flex items-center bg-[#0b090a] p-0.5 rounded-lg border border-[#2b272a]">
                   <button
                     type="button"
                     onClick={() => setPreviewReceiptType('CREDIT')}
-                    className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewReceiptType === 'CREDIT' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                    className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewReceiptType === 'CREDIT' ? 'bg-[#10b981] text-[#0b090a]' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                       }`}
                   >
                     Khata Credit
@@ -947,7 +963,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                   <button
                     type="button"
                     onClick={() => setPreviewReceiptType('CASH')}
-                    className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewReceiptType === 'CASH' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                    className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewReceiptType === 'CASH' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                       }`}
                   >
                     Cash Bill
@@ -956,11 +972,11 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               </div>
 
               {/* VIEW MODE TOGGLE */}
-              <div className="flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+              <div className="flex items-center bg-[#0b090a] p-0.5 rounded-lg border border-[#2b272a]">
                 <button
                   type="button"
                   onClick={() => setPreviewMode('rendered')}
-                  className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewMode === 'rendered' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+                  className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewMode === 'rendered' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   Visual Slip
@@ -968,7 +984,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
                 <button
                   type="button"
                   onClick={() => setPreviewMode('monospaced')}
-                  className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewMode === 'monospaced' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+                  className={`px-2 py-1 text-[11px] font-bold rounded cursor-pointer transition ${previewMode === 'monospaced' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   Monospace
@@ -977,7 +993,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
             </div>
 
             {/* SIMULATOR SCROLLABLE CANVAS (REALISTIC THERMAL PAPER) */}
-            <div className="flex-1 bg-slate-900 rounded-xl border border-slate-800 p-3 overflow-y-auto flex justify-center items-start shadow-inner">
+            <div className="flex-1 bg-[#0b090a] rounded-xl border border-[#2b272a] p-3 overflow-y-auto flex justify-center items-start">
 
               {previewMode === 'rendered' ? (
                 /* RENDERED HTML SLIP */
@@ -1018,7 +1034,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
               ) : (
                 /* MONOSPACED RAW STREAM */
                 <div
-                  className="bg-zinc-900 border border-zinc-700 text-emerald-400 p-4 rounded-lg font-mono text-xs whitespace-pre-wrap leading-tight shadow-xl"
+                  className="bg-[#161416] border border-[#2b272a] text-emerald-400 p-4 rounded-lg font-mono text-xs whitespace-pre-wrap leading-tight shadow-xl"
                   style={{
                     width: config.paperWidth === '80mm' ? '320px' : '250px',
                   }}
@@ -1029,7 +1045,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
             </div>
 
             {/* LIVE PREVIEW CAPTION */}
-            <div className="mt-2 text-center text-[10px] text-slate-500 shrink-0">
+            <div className="mt-2 text-center text-[10px] text-[#adb5bd] shrink-0">
               Matches Sunmi ESC/POS hardware buffer output. Tap "Print Test Receipt" to verify on paper.
             </div>
           </div>

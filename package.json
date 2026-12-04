@@ -19,6 +19,10 @@
     "build:apk": "powershell.exe -ExecutionPolicy Bypass -File pos-mvp/build_and_package_apk.ps1",
     "deploy:edge": "npm --prefix askar-edge-api run deploy",
     "deploy:dashboard": "npm --prefix askar-admin-dashboard run deploy",
+    "test:math": "node pos-mvp/tests/unit/posmath_invariants.mjs",
+    "test:e2e": "node pos-mvp/tests/e2e/pos_regression.mjs",
+    "gate:preprod": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/preprod_gate.ps1",
+    "rollback:local": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/rollback.ps1",
     "test:audit": "npm --prefix pos-mvp run test:audit"
   },
   "devDependencies": {

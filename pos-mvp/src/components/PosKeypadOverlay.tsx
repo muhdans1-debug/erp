@@ -27,6 +27,9 @@ export interface PosKeypadOverlayProps {
  * - Direct buffer manipulation without popping the Android soft keyboard (LatinIME).
  * - Massive touch targets engineered for older retail cashiers under harsh store lights.
  */
+// Reuse a single WebAudio context across key taps (prevents Android WebView AudioContext exhaustion & 15-30ms tap stalls)
+let sharedKeypadAudioCtx: AudioContext | null = null;
+
 export const PosKeypadOverlay: React.FC<PosKeypadOverlayProps> = ({
   isOpen,
   onClose,
@@ -42,12 +45,18 @@ export const PosKeypadOverlay: React.FC<PosKeypadOverlayProps> = ({
   activeMode = 'PLU',
   className = ''
 }) => {
-  // Ultra-lightweight WebAudio key click synthesizer (< 0.5ms execution)
+  // Ultra-lightweight WebAudio key click synthesizer (< 0.1ms execution)
   const triggerKeyAudio = useCallback(() => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!sharedKeypadAudioCtx || sharedKeypadAudioCtx.state === 'closed') {
+        sharedKeypadAudioCtx = new AudioCtx();
+      }
+      if (sharedKeypadAudioCtx.state === 'suspended') {
+        sharedKeypadAudioCtx.resume().catch(() => {});
+      }
+      const ctx = sharedKeypadAudioCtx;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -78,14 +87,14 @@ export const PosKeypadOverlay: React.FC<PosKeypadOverlayProps> = ({
   return (
     <div
       data-testid="pos-keypad-overlay"
-      className={`fixed bottom-0 left-0 right-0 z-40 bg-slate-950/94 border-t-2 border-slate-700/80 shadow-[0_-8px_24px_rgba(0,0,0,0.6)] px-3 py-2 animate-in slide-in-from-bottom-2 duration-150 select-none ${className}`}
+      className={`fixed bottom-0 left-0 right-0 z-40 bg-slate-950/94 border-t-2 border-slate-700/80 shadow-[0_-8px_24px_rgba(0,0,0,0.6)] px-3 py-2 select-none ${className}`}
       style={{ maxHeight: '280px', height: '275px' }}
     >
       <div className="max-w-7xl mx-auto h-full flex flex-col justify-between">
         {/* Top Header Bar: Status & Close */}
         <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-xs">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-amber-400" />
             <span className="font-mono font-bold text-slate-300">
               BUFFER:{' '}
               <strong className="text-amber-300 font-mono text-sm">

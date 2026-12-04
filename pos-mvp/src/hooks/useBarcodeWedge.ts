@@ -40,10 +40,10 @@ export function useBarcodeWedge() {
         return;
       }
 
-      // Check if cashier scanned a Customer Digital Khata Pass / PWA tab QR code, EAN-13 In-Store Pass (Prefix 29), or Customer UUID
+      // Check if cashier scanned a Customer Digital Khata Pass / PWA tab QR code, EAN-13 In-Store Pass (Prefix 29), KHATA/CUST prefix, or Customer UUID
       const isTabUrl = cleanCode.toLowerCase().includes('/tab/');
-      const isKhataPrefix = upper.startsWith('KHATA:');
-      const isCustPrefix = upper.startsWith('CUST-');
+      const isKhataPrefix = upper.startsWith('KHATA:') || upper.startsWith('KHATA-') || upper.startsWith('KHATA');
+      const isCustPrefix = upper.startsWith('CUST-') || upper.startsWith('CUST:') || upper.startsWith('CUST');
       const isEanCustomer = cleanCode.length === 13 && cleanCode.startsWith('29');
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode);
 
@@ -52,10 +52,18 @@ export function useBarcodeWedge() {
         if (isTabUrl) {
           const match = cleanCode.match(/\/tab\/([^\/\?\#]+)/i);
           extractedId = match ? match[1].trim() : cleanCode.split(/\/tab\//i)[1].split(/[\/?#]/)[0].trim();
-        } else if (isKhataPrefix) {
+        } else if (upper.startsWith('KHATA:')) {
           extractedId = cleanCode.slice(6).trim();
-        } else if (isCustPrefix) {
+        } else if (upper.startsWith('KHATA-')) {
+          extractedId = cleanCode.slice(6).trim();
+        } else if (upper.startsWith('KHATA')) {
           extractedId = cleanCode.slice(5).trim();
+        } else if (upper.startsWith('CUST-')) {
+          extractedId = cleanCode.slice(5).trim();
+        } else if (upper.startsWith('CUST:')) {
+          extractedId = cleanCode.slice(5).trim();
+        } else if (upper.startsWith('CUST')) {
+          extractedId = cleanCode.slice(4).trim();
         } else if (isEanCustomer) {
           extractedId = String(parseInt(cleanCode.slice(2, 12), 10));
         }
@@ -70,6 +78,15 @@ export function useBarcodeWedge() {
       if (fastProduct) {
         useCartStore.getState().addItem(fastProduct);
         window.dispatchEvent(new CustomEvent('barcode-scan-success', { detail: { product: fastProduct, scannedCode: cleanCode } }));
+        return;
+      }
+
+      // If not a known product, check if it's a customer phone number (e.g. 8 digits like 33419279 or +973...)
+      const digitsOnly = cleanCode.replace(/\D/g, '');
+      if (digitsOnly.length >= 8 && digitsOnly.length <= 12) {
+        const phoneSuffix = digitsOnly.slice(-8);
+        console.log('💳 [Customer Phone Intercepted by Scanner Wedge]:', phoneSuffix);
+        window.dispatchEvent(new CustomEvent('customer-barcode-scanned', { detail: { customerId: phoneSuffix, rawCode: cleanCode } }));
         return;
       }
 
@@ -152,10 +169,10 @@ export function useBarcodeWedge() {
         buffer.current += e.key;
       }
 
-      // 4. Sliding window timeout (250ms):
+      // 4. Sliding window timeout (500ms):
       // On Android POS terminals, WebView event dispatching inter-character delays can reach 70-120ms.
-      // 250ms allows fast scanner bursts without premature buffer truncation.
-      // If no terminator is configured on the physical scanner, flush after 250ms if buffer >= 4 digits!
+      // 500ms allows fast scanner bursts without premature buffer truncation.
+      // If no terminator is configured on the physical scanner, flush after 500ms if buffer >= 4 digits!
       if (timeout.current) clearTimeout(timeout.current);
       timeout.current = setTimeout(() => {
         const potentialCode = buffer.current.trim();
@@ -163,7 +180,7 @@ export function useBarcodeWedge() {
         if (potentialCode.length >= 2 && !isInput) {
           processBarcode(potentialCode, 'keyboard');
         }
-      }, 250);
+      }, 500);
     };
 
     window.addEventListener('keydown', handleKeyDown);

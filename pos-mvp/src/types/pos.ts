@@ -37,6 +37,8 @@ export interface CartTab {
   id: string;
   name: string;
   items: CartItem[];
+  customer?: Customer | null;
+  lastNfcTapAt?: number;
 }
 
 export interface Customer {

@@ -78,10 +78,35 @@ export const reportTelemetry = async (payload) => {
   }
 };
 
+const LOCAL_HEALTH_URL = process.env.ASKAR_LOCAL_HEALTH_URL || 'http://127.0.0.1:3000/api/health';
+const LOCAL_SYNC_STATUS_URL = process.env.ASKAR_LOCAL_SYNC_STATUS_URL || 'http://127.0.0.1:3000/api/sync/status';
+
+const verifyLocalHealth = async () => {
+  const res = await fetch(LOCAL_HEALTH_URL, { signal: AbortSignal.timeout(5000) });
+  if (!res.ok) {
+    throw new Error(`Health probe returned HTTP ${res.status}`);
+  }
+  const body = await res.json().catch(() => ({}));
+  if (body.status && body.status !== 'ok') {
+    throw new Error(`Unexpected health status: ${body.status}`);
+  }
+};
+
+const getPendingOutboxCount = async () => {
+  try {
+    const res = await fetch(LOCAL_SYNC_STATUS_URL, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return 0;
+    const data = await res.json();
+    return Number(data?.pendingCount ?? data?.pending ?? 0);
+  } catch {
+    return 0;
+  }
+};
+
 /**
  * ⚡ Pull-Based Auto-Update Cycle
  * Queries central version controller with store credentials, evaluates Canary channel,
- * and initiates automated deploy.bat if a newer version is authorized.
+ * verifies outbox safety & health gate, and rolls back automatically on deploy failure.
  */
 export const checkForUpdates = async () => {
   const localConfig = getLocalVersionData();
@@ -119,8 +144,24 @@ export const checkForUpdates = async () => {
 
     // Check if new version detected and not paused
     if (latestVersion !== currentVersion && !data.paused) {
+      // Pre-flight guard: defer update while unsynced offline bills exist in queue
+      const pendingOutbox = await getPendingOutboxCount();
+      if (pendingOutbox > 0 && !data.forceUpdate) {
+        console.warn(`⏳ [GitOps] Deferring update to v${latestVersion}: ${pendingOutbox} offline sync items pending.`);
+        await reportTelemetry({
+          storeId,
+          storeName: localConfig.storeName,
+          location: localConfig.location,
+          status: 'DEFERRED_PENDING_SYNC',
+          version: currentVersion,
+          targetVersion: latestVersion,
+          pendingOutbox
+        });
+        return;
+      }
+
       console.log(`🚀 [GitOps] New version ${latestVersion} detected (Stage: ${data.currentStage || 'PRODUCTION'})!`);
-      console.log(`📦 Initiating automated zero-downtime deployment script...`);
+      console.log(`📦 Initiating atomic pre-backed-up deployment script...`);
 
       // 1. Report UPDATING status to Central Dashboard
       await reportTelemetry({
@@ -133,33 +174,63 @@ export const checkForUpdates = async () => {
         stage: data.currentStage || 'CANARY'
       });
 
-      // 2. Resolve deployment script path (deploy.bat)
-      let deployScript = path.resolve(__dirname, 'deploy.bat');
+      // 2. Resolve root deployment script cleanly (pos-mvp/deploy.bat delegates to root deploy.bat)
+      const rootDeployScript = path.resolve(__dirname, '..', 'deploy.bat');
+      const localDeployScript = path.resolve(__dirname, 'deploy.bat');
+      const deployScript = fs.existsSync(rootDeployScript) ? rootDeployScript : localDeployScript;
       if (!fs.existsSync(deployScript)) {
-        deployScript = path.resolve(__dirname, '..', 'deploy.bat');
+        throw new Error(`Missing deployment script at ${rootDeployScript} or ${localDeployScript}`);
       }
 
       console.log(`🛠️ Executing: ${deployScript}`);
       try {
         const { stdout, stderr } = await execPromise(`"${deployScript}"`, {
           cwd: path.dirname(deployScript),
-          timeout: 180000 // 3 minutes timeout
+          timeout: 300000 // 5 minutes timeout
         });
         if (stdout) console.log(stdout.trim());
         if (stderr) console.warn(stderr.trim());
+
+        // 3. Hard post-deploy health gate before marking new version active
+        await verifyLocalHealth();
       } catch (execErr) {
-        console.warn('⚠️ [Updater] deploy.bat finished with warning:', execErr.message);
+        console.error(`❌ [Updater] Deployment or health gate failed: ${execErr.message}`);
+        const rollbackScript = path.resolve(__dirname, '..', 'scripts', 'rollback.ps1');
+        if (fs.existsSync(rollbackScript)) {
+          try {
+            console.warn('⏪ [GitOps] Triggering automatic rollback to N-1 release...');
+            await execPromise(`powershell.exe -ExecutionPolicy Bypass -File "${rollbackScript}"`, {
+              cwd: path.resolve(__dirname, '..'),
+              timeout: 60000
+            });
+          } catch (rbErr) {
+            console.error('❌ [GitOps] Rollback script error:', rbErr.message);
+          }
+        }
+
+        // Preserve currentVersion in version.json so failed rollout is never falsely marked updated
+        await reportTelemetry({
+          storeId,
+          storeName: localConfig.storeName,
+          location: localConfig.location,
+          status: 'ROLLBACK_TRIGGERED',
+          version: currentVersion,
+          failedTargetVersion: latestVersion,
+          error: execErr.message
+        });
+        return;
       }
 
-      // 3. Update local version file to prevent looping
+      // 4. Only update version.json AFTER deploy script & health probe both pass
       const updatedConfig = {
         ...localConfig,
         version: latestVersion,
+        previousVersion: currentVersion,
         lastUpdated: new Date().toISOString()
       };
       saveLocalVersionData(updatedConfig);
 
-      // 4. Report SUCCESS back to Central Telemetry
+      // 5. Report SUCCESS back to Central Telemetry
       await reportTelemetry({
         storeId,
         storeName: localConfig.storeName,

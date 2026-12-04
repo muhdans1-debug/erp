@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Coins, CheckCircle, Calculator, Lock, AlertTriangle, Unlock } from 'lucide-react';
+import { Coins, CheckCircle, Calculator, Lock, Unlock } from 'lucide-react';
 import { printShiftCloseout } from '../utils/printer';
 import { kickCashDrawer } from '../services/cashDrawerService';
 import { db } from '../db';
@@ -260,53 +260,51 @@ export default function BlindCloseShiftModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 animate-in fade-in">
-      <div className="bg-white rounded-3xl shadow-2xl w-full max-w-xl overflow-hidden flex flex-col border border-slate-100 max-h-[95vh]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in">
+      <div className="bg-[#0b090a] rounded-2xl shadow-2xl w-full max-w-[650px] overflow-hidden flex flex-col border border-[#2b272a] text-[#f8f9fa] max-h-[95vh]">
         {/* Header */}
-        <div className="p-6 bg-slate-900 text-white flex justify-between items-center">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
-              <h2 className="text-xl font-black tracking-tight">Blind Shift Closeout</h2>
+        <div className="px-5 py-4 bg-[#161416] border-b border-[#2b272a] flex justify-between items-center shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa]">
+              <Lock size={17} />
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Cashier: <strong className="text-white">{cashierName}</strong> · Session: {shiftId}
-            </p>
+            <div>
+              <h2 className="text-lg font-black tracking-tight text-[#f8f9fa]">Blind Shift Closeout</h2>
+              <p className="text-xs text-[#adb5bd] mt-0.5">
+                Cashier: <strong className="text-[#f8f9fa]">{cashierName}</strong> · Session: {shiftId}
+              </p>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 bg-amber-500/20 text-amber-300 px-3 py-1.5 rounded-xl border border-amber-500/30 text-xs font-bold font-mono">
-            <Lock size={14} />
-            <span>BLIND AUDIT</span>
+          <div className="px-3 py-1.5 rounded-lg bg-[#221f21] border border-[#383336] text-[11px] font-black font-mono text-[#f8f9fa]">
+            BLIND AUDIT
           </div>
         </div>
 
         {/* Security Alert & Manual Drawer Trigger */}
-        <div className="bg-amber-50 border-b border-amber-100 p-3.5 px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <AlertTriangle size={18} className="text-amber-600 shrink-0" />
-            <p className="text-xs text-amber-800 leading-relaxed font-medium">
-              <strong>System Security Rule:</strong> Expected till balance is kept blind. Please physically count all coins and notes currently in the drawer and declare below.
-            </p>
-          </div>
+        <div className="bg-[#161416] border-b border-[#2b272a] py-2.5 px-5 flex items-center justify-between gap-3 shrink-0">
+          <p className="text-xs text-[#ced4da] leading-snug">
+            <strong className="text-[#f8f9fa]">System Security Rule:</strong> Expected till balance is kept blind. Count all coins and notes in the drawer and declare below.
+          </p>
           <button
             type="button"
             onClick={() => kickCashDrawer()}
-            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer whitespace-nowrap"
+            className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-[#221f21] hover:bg-[#2d292c] active:scale-95 text-[#f8f9fa] border border-[#383336] rounded-lg text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
             title="Re-open cash drawer"
           >
-            <Unlock size={14} />
+            <Unlock size={13} />
             <span>Pop Drawer</span>
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-5 flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-3.5 flex-1">
           {/* Mode Switcher */}
-          <div className="flex gap-2 p-1 bg-slate-100 rounded-2xl">
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#161416] border border-[#2b272a] rounded-xl">
             <button
               type="button"
               onClick={() => setUseDenominationPad(true)}
-              className={`flex-1 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                useDenominationPad ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              className={`py-2 text-xs font-extrabold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                useDenominationPad ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-white'
               }`}
             >
               <Calculator size={15} />
@@ -315,8 +313,8 @@ export default function BlindCloseShiftModal({
             <button
               type="button"
               onClick={() => setUseDenominationPad(false)}
-              className={`flex-1 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer ${
-                !useDenominationPad ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+              className={`py-2 text-xs font-extrabold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                !useDenominationPad ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-white'
               }`}
             >
               <Coins size={15} />
@@ -326,7 +324,7 @@ export default function BlindCloseShiftModal({
 
           {useDenominationPad ? (
             /* Bahrain Currency Denomination Grid */
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               {[
                 { denom: '20', label: '20 BHD Note' },
                 { denom: '10', label: '10 BHD Note' },
@@ -340,26 +338,26 @@ export default function BlindCloseShiftModal({
                 const count = denominations[denom] || 0;
                 const sub = (parseFloat(denom) * count).toFixed(3);
                 return (
-                  <div key={denom} className="p-3 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
+                  <div key={denom} className="p-2.5 bg-[#161416] rounded-xl border border-[#2b272a] flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-bold text-slate-800">{label}</div>
-                      <div className="text-[11px] font-mono text-slate-400">= {sub} BHD</div>
+                      <div className="text-xs font-extrabold text-[#f8f9fa]">{label}</div>
+                      <div className="text-[11px] font-mono text-[#adb5bd]">= {sub} BHD</div>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => updateCount(denom, -1)}
-                        className="w-7 h-7 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold text-sm flex items-center justify-center cursor-pointer"
+                        className="w-8 h-8 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#f8f9fa] font-black text-sm flex items-center justify-center cursor-pointer"
                       >
                         -
                       </button>
-                      <span className="w-8 text-center font-black font-mono text-sm text-slate-900">
+                      <span className="w-8 text-center font-black font-mono text-sm text-[#f8f9fa]">
                         {count}
                       </span>
                       <button
                         type="button"
                         onClick={() => updateCount(denom, 1)}
-                        className="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm flex items-center justify-center cursor-pointer"
+                        className="w-8 h-8 rounded-lg bg-[#f8f9fa] hover:bg-white text-[#0b090a] font-black text-sm flex items-center justify-center cursor-pointer"
                       >
                         +
                       </button>
@@ -370,8 +368,8 @@ export default function BlindCloseShiftModal({
             </div>
           ) : (
             /* Manual Amount Entry */
-            <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
-              <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">
+            <div className="p-4 bg-[#161416] rounded-2xl border border-[#2b272a] space-y-2">
+              <label className="block text-xs font-bold text-[#adb5bd] uppercase tracking-wider">
                 Total Counted Cash in Drawer (BHD)
               </label>
               <input
@@ -380,25 +378,25 @@ export default function BlindCloseShiftModal({
                 placeholder="0.000"
                 value={manualCash}
                 onChange={(e) => setManualCash(e.target.value)}
-                className="w-full text-2xl font-black font-mono p-3 bg-white border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full text-2xl font-black font-mono p-3 bg-[#0b090a] border border-[#383336] text-[#f8f9fa] rounded-xl outline-none focus:border-[#10b981]"
               />
             </div>
           )}
 
           {/* Grand Declared Total Box */}
-          <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between">
-            <span className="text-sm font-bold text-emerald-900 flex items-center gap-2">
-              <Coins size={18} className="text-emerald-700" />
+          <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/40 rounded-xl flex items-center justify-between">
+            <span className="text-sm font-extrabold text-emerald-200 flex items-center gap-2">
+              <Coins size={18} className="text-emerald-400" />
               Declared Actual Cash in Drawer:
             </span>
-            <span className="text-2xl font-black font-mono text-emerald-700">
+            <span className="text-2xl font-black font-mono text-emerald-400">
               BHD {actualCashTotal.toFixed(3)}
             </span>
           </div>
 
           {/* Handover Notes */}
           <div>
-            <label className="block text-xs font-bold text-slate-600 uppercase mb-1">
+            <label className="block text-[11px] font-black text-[#adb5bd] uppercase tracking-wider mb-1">
               Handover Notes / Discrepancy Comments (Optional)
             </label>
             <input
@@ -406,24 +404,24 @@ export default function BlindCloseShiftModal({
               placeholder="e.g., Almarai delivery rep paid BHD 10 from till"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-slate-400"
+              className="w-full p-2.5 text-xs bg-[#161416] border border-[#383336] text-[#f8f9fa] placeholder-[#6c757d] rounded-xl outline-none focus:border-[#f8f9fa]"
             />
           </div>
 
           {error && (
-            <div className="p-3 bg-red-50 text-red-600 text-xs font-bold rounded-xl border border-red-200">
+            <div className="p-3 bg-rose-500/15 text-rose-300 text-xs font-bold rounded-xl border border-rose-500/40">
               {error}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="p-5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-3">
+        <div className="px-5 py-3.5 border-t border-[#2b272a] bg-[#161416] flex items-center justify-end gap-3 shrink-0">
           <button
             type="button"
             onClick={onCancel}
             disabled={isSubmitting}
-            className="px-5 py-2.5 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition cursor-pointer"
+            className="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#f8f9fa] transition cursor-pointer"
           >
             Cancel
           </button>
@@ -431,14 +429,14 @@ export default function BlindCloseShiftModal({
             type="button"
             onClick={handleSubmitBlindClose}
             disabled={isSubmitting}
-            className="px-6 py-2.5 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-md flex items-center gap-2 cursor-pointer transition"
+            className="px-6 py-2.5 rounded-xl text-xs font-black bg-[#10b981] hover:bg-emerald-500 text-[#052e16] shadow-md flex items-center gap-2 cursor-pointer transition"
           >
             {isSubmitting ? (
               <span>Submitting Blind Count...</span>
             ) : (
               <>
-                <CheckCircle size={16} className="text-emerald-400" />
-                <span>Confirm Blind Close & Print</span>
+                <CheckCircle size={16} />
+                <span>Confirm Blind Close &amp; Print</span>
               </>
             )}
           </button>

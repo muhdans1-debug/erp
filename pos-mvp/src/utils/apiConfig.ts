@@ -105,6 +105,17 @@ export function getApiBaseUrl(): string {
     return clean.replace(/\/$/, '');
   }
 
+  // 2. Explicit build-time environment target (e.g. staging CI builds via VITE_API_BASE_URL)
+  const envApiBase = (import.meta as any).env?.VITE_API_BASE_URL;
+  if (envApiBase && typeof envApiBase === 'string' && envApiBase.trim()) {
+    return envApiBase.trim().replace(/\/$/, '');
+  }
+
+  // 3. Local Vite dev safety: isolate localhost:5173 tests to local :3000 instead of production Edge
+  if ((import.meta as any).env?.DEV && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    return 'http://localhost:3000';
+  }
+
   return DEFAULT_EDGE_API_URL;
 }
 

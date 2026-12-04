@@ -229,6 +229,14 @@ export default function HamburgerDrawer({
   onOpenBenefitPay
 }) {
   const navigate = useNavigate();
+  const [isNotifEnabled, setIsNotifEnabled] = React.useState(() => {
+    try {
+      const saved = localStorage.getItem('khata_live_notifications');
+      return saved !== null ? saved === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
   const t = DRAWER_TEXTS[lang] || DRAWER_TEXTS.en;
   const isRtl = lang === 'ar';
 
@@ -239,15 +247,6 @@ export default function HamburgerDrawer({
   const balanceNum = Number(customer?.balance || 0);
   const isDebt = balanceNum > 0.0005;
   const isCredit = balanceNum < -0.0005;
-
-  const [isNotifEnabled, setIsNotifEnabled] = React.useState(() => {
-    try {
-      const saved = localStorage.getItem('khata_live_notifications');
-      return saved !== null ? saved === 'true' : true;
-    } catch {
-      return true;
-    }
-  });
 
   const handleToggleNotifications = async () => {
     const nextState = !isNotifEnabled;

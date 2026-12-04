@@ -163,20 +163,20 @@ export default function KhataHubModal({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/60 p-2 pt-2 md:pt-3 animate-in fade-in overflow-hidden">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[96vh] overflow-hidden flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-xs p-2 pt-2 md:pt-3 animate-in fade-in overflow-hidden">
+      <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] border border-[#2b272a] shadow-2xl w-full max-w-4xl max-h-[96vh] overflow-hidden flex flex-col">
         {/* Header & Tabs */}
-        <div className="bg-slate-50 border-b shrink-0">
+        <div className="bg-[#161416] border-b border-[#2b272a] shrink-0">
           <div className="flex justify-between items-center p-3 sm:p-4">
             <div className="flex items-center gap-3">
-              <h3 className="text-xl sm:text-2xl font-bold text-slate-800">Khata Hub</h3>
+              <h3 className="text-xl sm:text-2xl font-black text-[#f8f9fa]">Khata Hub</h3>
               <button
                 type="button"
                 onClick={() => {
                   setWizardInitialMode('SELECT');
                   setIsWizardOpen(true);
                 }}
-                className="px-3.5 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-xl text-xs font-black shadow-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                className="px-3.5 py-1.5 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer"
                 title="Guided Deposit & Salfah Touch Wizard"
               >
                 <Banknote size={15} />
@@ -185,17 +185,17 @@ export default function KhataHubModal({
             </div>
             <button
               onClick={onClose}
-              className="p-2.5 bg-slate-200 hover:bg-slate-300 rounded-full active:scale-90 transition-transform cursor-pointer"
+              className="p-2.5 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#adb5bd] hover:text-[#f8f9fa] rounded-full active:scale-90 transition-transform cursor-pointer"
             >
               <X size={20} />
             </button>
           </div>
-          <div className="flex w-full text-sm sm:text-base font-bold overflow-x-auto">
+          <div className="flex w-full text-sm sm:text-base font-bold overflow-x-auto bg-[#0b090a] border-t border-[#2b272a]">
             <button
               onClick={() => setActiveTab('SETTLE')}
               className={`flex-1 py-3.5 border-b-4 transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'SETTLE'
-                ? 'border-emerald-500 text-emerald-600 bg-emerald-50 font-black'
-                : 'border-transparent text-slate-500 hover:bg-slate-100'
+                ? 'border-[#10b981] text-[#f8f9fa] bg-[#161416] font-black'
+                : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#161416]/50'
                 }`}
             >
               <CreditCard size={18} />
@@ -204,8 +204,8 @@ export default function KhataHubModal({
             <button
               onClick={() => setActiveTab('STATEMENT')}
               className={`flex-1 py-3.5 border-b-4 transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'STATEMENT'
-                ? 'border-teal-600 text-teal-700 bg-teal-50 font-black'
-                : 'border-transparent text-slate-500 hover:bg-slate-100'
+                ? 'border-[#10b981] text-[#f8f9fa] bg-[#161416] font-black'
+                : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#161416]/50'
                 }`}
             >
               <FileText size={18} />
@@ -214,8 +214,8 @@ export default function KhataHubModal({
             <button
               onClick={() => setActiveTab('GROUPS')}
               className={`flex-1 py-3.5 border-b-4 transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'GROUPS'
-                ? 'border-indigo-600 text-indigo-700 bg-indigo-50 font-black'
-                : 'border-transparent text-slate-500 hover:bg-slate-100'
+                ? 'border-[#4f46e5] text-[#f8f9fa] bg-[#161416] font-black'
+                : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#161416]/50'
                 }`}
             >
               <Users size={18} />
@@ -224,8 +224,8 @@ export default function KhataHubModal({
             <button
               onClick={() => setActiveTab('NEW')}
               className={`flex-1 py-3.5 border-b-4 transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${activeTab === 'NEW'
-                ? 'border-blue-500 text-blue-600 bg-blue-50 font-black'
-                : 'border-transparent text-slate-500 hover:bg-slate-100'
+                ? 'border-[#f8f9fa] text-[#f8f9fa] bg-[#161416] font-black'
+                : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa] hover:bg-[#161416]/50'
                 }`}
             >
               <UserPlus size={18} />
@@ -235,7 +235,7 @@ export default function KhataHubModal({
         </div>
 
         {/* Dynamic Content Area */}
-        <div className="p-3 sm:p-4 bg-white min-h-[200px] max-h-[calc(100vh-130px)] overflow-y-auto">
+        <div className="p-3 sm:p-4 bg-[#0b090a] min-h-[200px] max-h-[calc(100vh-130px)] overflow-y-auto">
           {activeTab === 'GROUPS' ? (
             <MessGroupsHubView
               apiBase={apiBase}
@@ -871,15 +871,15 @@ function SettleBalanceView({
           ? 'Deposited'
           : 'No Deposit',
       textColorClass: isInCredit
-        ? 'text-amber-800'
+        ? 'text-indigo-300'
         : isHeld
           ? 'text-emerald-800'
-          : 'text-slate-500',
+          : 'text-[#adb5bd]',
       badgeClass: isInCredit
-        ? 'bg-amber-100 border-amber-300 text-amber-800'
+        ? 'bg-[#221f21] border-[#383336] text-indigo-300'
         : isHeld
-          ? 'bg-emerald-100 border-emerald-300 text-emerald-800'
-          : 'bg-slate-100 border-slate-200 text-slate-500'
+          ? 'bg-emerald-100 border-emerald-500/40 text-emerald-800'
+          : 'bg-[#221f21] border-[#2b272a] text-[#adb5bd]'
     };
   };
 
@@ -2142,17 +2142,17 @@ function SettleBalanceView({
                 setPayAmount('');
                 setViewMode('PAY');
               }}
-              className="flex items-center gap-2 text-slate-500 hover:text-slate-800 font-bold active:scale-95 bg-slate-100 hover:bg-slate-200 px-4 py-2 rounded-xl transition-all cursor-pointer text-sm"
+              className="flex items-center gap-2 text-[#f8f9fa] font-bold active:scale-95 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] px-4 py-2 rounded-xl transition-all cursor-pointer text-sm"
             >
               <ArrowLeft size={18} /> Back to Search
             </button>
 
-            <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <div className="flex bg-[#161416] p-1 rounded-xl border border-[#2b272a] items-center gap-1 flex-wrap">
               <button
                 onClick={() => setViewMode('PAY')}
                 className={`px-5 py-2 rounded-lg font-bold text-sm transition-all cursor-pointer ${viewMode === 'PAY'
-                  ? 'bg-white shadow-sm text-slate-900 border border-slate-200'
-                  : 'text-slate-500 hover:text-slate-700'
+                  ? 'bg-[#f8f9fa] text-[#0b090a]'
+                  : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                   }`}
               >
                 Take Payment
@@ -2166,8 +2166,8 @@ function SettleBalanceView({
                   }
                 }}
                 className={`flex items-center gap-2 px-5 py-2 rounded-lg font-bold text-sm transition-all cursor-pointer ${viewMode === 'STATEMENT'
-                  ? 'bg-white shadow-sm text-slate-900 border border-slate-200'
-                  : 'text-slate-500 hover:text-slate-700'
+                  ? 'bg-[#f8f9fa] text-[#0b090a]'
+                  : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                   }`}
               >
                 <FileClock size={16} /> View Statement
@@ -2179,25 +2179,25 @@ function SettleBalanceView({
                     onSelectCustomerForCart(selectedCustomer);
                     onClose?.();
                   }}
-                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-sm bg-amber-500 hover:bg-amber-600 text-white transition-all cursor-pointer active:scale-95 shadow-xs ml-1"
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold text-sm bg-[#4f46e5] hover:bg-indigo-500 text-white transition-all cursor-pointer active:scale-95 ml-1"
                   title="Link this customer to active cart for checkout"
                 >
                   🛒 Link to Cart
                 </button>
               )}
               {selectedCustomer.cardUid && (
-                <span className="font-mono text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
+                <span className="font-mono text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 px-2 py-0.5 rounded-md font-bold">
                   💳 NFC: {selectedCustomer.cardUid}
                 </span>
               )}
               {selectedCustomer.messes && selectedCustomer.messes.length > 0 ? (
                 selectedCustomer.messes.map((m: any) => (
-                  <span key={m.id} className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-md font-bold flex items-center gap-1">
+                  <span key={m.id} className="text-xs bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 px-2 py-0.5 rounded-md font-bold flex items-center gap-1">
                     👥 {m.group_name}
                   </span>
                 ))
               ) : (selectedCustomer.messName || selectedCustomer.mess_name) ? (
-                <span className="text-xs bg-indigo-50 text-indigo-700 border border-indigo-200 px-2 py-0.5 rounded-md font-bold flex items-center gap-1">
+                <span className="text-xs bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 px-2 py-0.5 rounded-md font-bold flex items-center gap-1">
                   👥 {selectedCustomer.messName || selectedCustomer.mess_name}
                 </span>
               ) : null}
@@ -2205,18 +2205,18 @@ function SettleBalanceView({
           </div>
 
           {/* Customer Identity & 3-Part Financial Balance Cards */}
-          <div className="bg-slate-50 border-2 border-slate-200 rounded-xl p-4 flex flex-col gap-3 shrink-0 shadow-sm">
+          <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-4 flex flex-col gap-3 shrink-0">
             <div className="flex justify-between items-start flex-wrap gap-2">
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h4 className="text-2xl font-black text-slate-800">{selectedCustomer.name}</h4>
+                  <h4 className="text-2xl font-black text-[#f8f9fa]">{selectedCustomer.name}</h4>
                   {(selectedCustomer.is_active === 0 || selectedCustomer.isActive === false || selectedCustomer.isFrozen) && (
-                    <span className="text-xs bg-red-100 text-red-700 border border-red-300 px-2.5 py-0.5 rounded-md font-black uppercase tracking-wider flex items-center gap-1 shadow-2xs">
+                    <span className="text-xs bg-rose-500/15 text-rose-300 border border-rose-500/35 px-2.5 py-0.5 rounded-md font-black uppercase tracking-wider flex items-center gap-1">
                       🔒 ACCOUNT FROZEN
                     </span>
                   )}
                   {selectedCustomer.batchNo && (
-                    <span className="text-xs bg-slate-200 text-slate-700 px-2.5 py-0.5 rounded-md uppercase tracking-wider font-extrabold">
+                    <span className="text-xs bg-[#221f21] border border-[#383336] text-[#ced4da] px-2.5 py-0.5 rounded-md uppercase tracking-wider font-extrabold">
                       {selectedCustomer.batchNo}
                     </span>
                   )}
@@ -2224,20 +2224,20 @@ function SettleBalanceView({
                     type="button"
                     onClick={() => setEditingCustomer(selectedCustomer)}
                     title="Edit Customer"
-                    className="p-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-xs font-bold"
+                    className="p-1.5 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] rounded-lg active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-xs font-bold"
                   >
                     <Settings size={15} /> Edit
                   </button>
                 </div>
-                <div className="text-slate-500 font-medium flex flex-wrap items-center gap-2 mt-1 text-sm">
+                <div className="text-[#adb5bd] font-medium flex flex-wrap items-center gap-2 mt-1 text-sm">
                   <span>{selectedCustomer.phone || 'No Phone on Record'}</span>
                   {selectedCustomer.cpr && (
-                    <span className="text-slate-400 font-mono text-xs">
+                    <span className="text-[#adb5bd] font-mono text-xs">
                       · CPR: {selectedCustomer.cpr}
                     </span>
                   )}
                   {selectedCustomer.cardUid && (
-                    <span className="font-mono text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
+                    <span className="font-mono text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 px-2 py-0.5 rounded-md font-bold">
                       💳 NFC: {selectedCustomer.cardUid}
                     </span>
                   )}
@@ -2246,22 +2246,22 @@ function SettleBalanceView({
                 {/* Deposit Status & Actions & Salfah Advance Button */}
                 <div className="flex items-center gap-2 flex-wrap mt-2">
                   {selectedCustomer.card_type === 'DIGITAL_PASS' ? (
-                    <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5">
+                    <span className="text-xs bg-[#221f21] text-[#ced4da] border border-[#383336] px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5">
                       <span>Digital Pass (0 BD Deposit)</span>
                     </span>
                   ) : (() => {
                     const dep = getDepositInfo(selectedCustomer);
                     return (
                       <div className="flex items-center gap-1.5">
-                        <span className={`text-xs border px-2.5 py-1 rounded-lg font-bold uppercase tracking-wider flex items-center gap-1.5 ${dep.badgeClass}`} title={dep.shortStatusText}>
-                          <ShieldCheck size={14} className={dep.isInCredit ? 'text-amber-700' : dep.isHeld ? 'text-emerald-700' : 'text-slate-400'} />
+                        <span className="text-xs border border-[#383336] bg-[#221f21] text-[#ced4da] px-2.5 py-1 rounded-lg font-bold uppercase tracking-wider flex items-center gap-1.5" title={dep.shortStatusText}>
+                          <ShieldCheck size={14} className={dep.isInCredit ? 'text-indigo-400' : dep.isHeld ? 'text-emerald-400' : 'text-[#adb5bd]'} />
                           <span>{dep.badgeText}</span>
                         </span>
                         {dep.isInCredit && (
                           <button
                             type="button"
                             onClick={() => handleCollectDeposit(selectedCustomer)}
-                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 bg-[#10b981] hover:bg-emerald-400 active:scale-95 text-[#0b090a] font-black text-xs rounded-lg transition-all flex items-center gap-1 cursor-pointer"
                             title="Collect Deposit in Cash Now at Counter"
                           >
                             <span>Collect Cash</span>
@@ -2271,7 +2271,7 @@ function SettleBalanceView({
                           <button
                             type="button"
                             onClick={() => onOpenWizard ? onOpenWizard(selectedCustomer, 'DEPOSIT_REFUND') : handleRefundDeposit(selectedCustomer)}
-                            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-bold text-xs rounded-lg transition-all flex items-center gap-1 cursor-pointer"
                             title="Refund Card Deposit in Cash upon card return (Customer must have 0 debt)"
                           >
                             <span>Refund Deposit</span>
@@ -2281,7 +2281,7 @@ function SettleBalanceView({
                           <button
                             type="button"
                             onClick={() => onOpenWizard ? onOpenWizard(selectedCustomer, 'DEPOSIT_COLLECT') : handleCollectDeposit(selectedCustomer)}
-                            className="px-2 py-0.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] rounded border border-slate-300 transition cursor-pointer"
+                            className="px-2 py-0.5 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] font-bold text-[11px] rounded border border-[#383336] transition cursor-pointer"
                             title="Add Card Deposit"
                           >
                             + Add Deposit
@@ -2295,7 +2295,7 @@ function SettleBalanceView({
                   <button
                     type="button"
                     onClick={() => onOpenWizard ? onOpenWizard(selectedCustomer, 'SALFAH_DISPENSE') : handleOpenCashAdvance(selectedCustomer)}
-                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                    className="px-2.5 py-1 bg-[#4f46e5] hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs rounded-lg transition-all flex items-center gap-1 cursor-pointer"
                     title="Dispense emergency payday cash advance (Salfah) from till"
                   >
                     <Banknote size={13} />
@@ -2371,18 +2371,18 @@ function SettleBalanceView({
                   setPayAmount(Math.max(0, getPersonalBal(selectedCustomer)).toFixed(3));
                 }}
                 className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${paymentTarget === 'PERSONAL'
-                  ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-200 shadow-xs'
-                  : 'bg-white border-slate-200 hover:border-slate-300'
+                  ? 'bg-emerald-500/15 border-[#10b981]'
+                  : 'bg-[#0b090a] border-[#2b272a] hover:border-[#383336]'
                   }`}
               >
-                <div className="text-xs text-slate-500 font-bold uppercase tracking-wider flex items-center justify-between">
+                <div className="text-xs text-[#adb5bd] font-bold uppercase tracking-wider flex items-center justify-between">
                   <span>Personal Tab</span>
-                  <User size={14} className="text-emerald-600" />
+                  <User size={14} className="text-emerald-400" />
                 </div>
-                <div className="text-2xl font-black text-slate-800 mt-1">
+                <div className="text-2xl font-black text-[#f8f9fa] mt-1">
                   BD {Math.max(0, getPersonalBal(selectedCustomer)).toFixed(3)}
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">Private purchases</div>
+                <div className="text-[11px] text-[#adb5bd] mt-0.5">Private purchases</div>
               </div>
 
               {/* Card Security Deposit (Independent Entity) */}
@@ -2398,25 +2398,25 @@ function SettleBalanceView({
                       setPayAmount(targetAmt.toFixed(3));
                     }}
                     className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${isSelected
-                      ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-200 shadow-xs'
-                      : 'bg-white border-slate-200 hover:border-slate-300'
+                      ? 'bg-rose-500/15 border-rose-500'
+                      : 'bg-[#0b090a] border-[#2b272a] hover:border-[#383336]'
                       }`}
                   >
-                    <div className="text-xs text-slate-500 font-bold uppercase tracking-wider flex items-center justify-between">
+                    <div className="text-xs text-[#adb5bd] font-bold uppercase tracking-wider flex items-center justify-between">
                       <span>Card Deposit (تأمين)</span>
-                      <ShieldCheck size={14} className={depInfo.isInCredit ? 'text-rose-600' : depInfo.isHeld ? 'text-emerald-600' : 'text-slate-400'} />
+                      <ShieldCheck size={14} className={depInfo.isInCredit ? 'text-rose-400' : depInfo.isHeld ? 'text-emerald-400' : 'text-[#6c757d]'} />
                     </div>
-                    <div className={`text-2xl font-black mt-1 ${depInfo.isInCredit ? 'text-amber-800' : depInfo.isHeld ? 'text-emerald-800' : 'text-slate-400'
+                    <div className={`text-2xl font-black mt-1 ${depInfo.isInCredit ? 'text-indigo-300' : depInfo.isHeld ? 'text-emerald-400' : 'text-[#6c757d]'
                       }`}>
                       BD {depInfo.amount.toFixed(3)}
                     </div>
                     <div className="text-[11px] font-black uppercase tracking-wider mt-0.5">
                       {depInfo.isInCredit ? (
-                        <span className="text-amber-800">Credit Deposit</span>
+                        <span className="text-indigo-300">Credit Deposit</span>
                       ) : depInfo.isHeld ? (
-                        <span className="text-emerald-800">Deposited</span>
+                        <span className="text-emerald-400">Deposited</span>
                       ) : (
-                        <span className="text-slate-400">No Deposit</span>
+                        <span className="text-[#6c757d]">No Deposit</span>
                       )}
                     </div>
                   </div>
@@ -2432,18 +2432,18 @@ function SettleBalanceView({
                     setPayAmount(Math.max(0, getMessBal(selectedCustomer)).toFixed(3));
                   }}
                   className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${paymentTarget === 'MESS'
-                    ? 'bg-indigo-50 border-indigo-600 ring-2 ring-indigo-200 shadow-xs'
-                    : 'bg-white border-slate-200 hover:border-slate-300'
+                    ? 'bg-[#4f46e5]/20 border-[#4f46e5]'
+                    : 'bg-[#0b090a] border-[#2b272a] hover:border-[#383336]'
                     }`}
                 >
-                  <div className="text-xs text-indigo-700 font-bold uppercase tracking-wider flex items-center justify-between">
+                  <div className="text-xs text-indigo-300 font-bold uppercase tracking-wider flex items-center justify-between">
                     <span className="truncate">My Mess Share</span>
-                    <Users size={14} className="text-indigo-600 shrink-0" />
+                    <Users size={14} className="text-indigo-400 shrink-0" />
                   </div>
-                  <div className="text-2xl font-black text-indigo-700 mt-1">
+                  <div className="text-2xl font-black text-[#f8f9fa] mt-1">
                     BD {Math.max(0, getMessBal(selectedCustomer)).toFixed(3)}
                   </div>
-                  <div className="text-[11px] text-indigo-800 font-bold mt-1 truncate">
+                  <div className="text-[11px] text-indigo-300 font-bold mt-1 truncate">
                     {selectedCustomer.messes && selectedCustomer.messes.length > 1
                       ? `${selectedCustomer.messes.length} Mess Groups Combined`
                       : 'Individual room share'}
@@ -2493,7 +2493,7 @@ function SettleBalanceView({
                           }}
                           className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-black transition-all cursor-pointer ${isRoomShareSelected
                             ? 'bg-indigo-600 text-white shadow-xs'
-                            : 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                            : 'bg-indigo-100 text-indigo-300 hover:bg-indigo-200'
                             }`}
                           title={`Pay only this customer's share (${mShare.toFixed(3)} BHD) in ${mName}`}
                         >
@@ -2554,17 +2554,17 @@ function SettleBalanceView({
                 }}
                 className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${paymentTarget === 'TOTAL'
                   ? 'bg-red-50 border-red-500 ring-2 ring-red-200 shadow-xs'
-                  : 'bg-white border-slate-200 hover:border-slate-300'
+                  : 'bg-[#161416] border-[#2b272a] hover:border-[#383336]'
                   }`}
               >
-                <div className="text-xs text-slate-500 font-bold uppercase tracking-wider flex items-center justify-between">
+                <div className="text-xs text-[#adb5bd] font-bold uppercase tracking-wider flex items-center justify-between">
                   <span>Grand Total Due</span>
                   <CreditCard size={14} className="text-red-500" />
                 </div>
                 <div className={`text-2xl font-black mt-1 ${getTotalBal(selectedCustomer) > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
                   BD {Math.max(0, getTotalBal(selectedCustomer)).toFixed(3)}
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">Personal + Mess share</div>
+                <div className="text-[11px] text-[#adb5bd] mt-0.5">Personal + Mess share</div>
               </div>
 
               {/* Payday Cash Advance (Salfah) */}
@@ -2576,19 +2576,19 @@ function SettleBalanceView({
                     setPayAmount(Number(selectedCustomer.cash_advance_balance).toFixed(3));
                   }}
                   className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${paymentTarget === 'CASH_ADVANCE'
-                    ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-200 shadow-xs'
-                    : 'bg-amber-50/40 border-amber-200 hover:border-amber-300'
+                    ? 'bg-[#161416] border-amber-500 ring-2 ring-amber-200 shadow-xs'
+                    : 'bg-[#161416] border-[#383336] hover:border-[#383336]'
                     }`}
                 >
-                  <div className="text-xs text-amber-800 font-bold uppercase tracking-wider flex items-center justify-between">
+                  <div className="text-xs text-indigo-300 font-bold uppercase tracking-wider flex items-center justify-between">
                     <span>Payday Cash Advance</span>
                     <Banknote size={14} className="text-amber-600" />
                   </div>
-                  <div className="text-2xl font-black text-amber-900 mt-1">
+                  <div className="text-2xl font-black text-[#ced4da] mt-1">
                     BD {Number(selectedCustomer.cash_advance_balance).toFixed(3)}
                   </div>
                   <div className="flex items-center justify-between mt-1">
-                    <span className="text-[11px] text-amber-800 font-medium">
+                    <span className="text-[11px] text-indigo-300 font-medium">
                       Due: Payday ({selectedCustomer.payday_day_of_month || 28}th)
                     </span>
                     {onOpenWizard && (
@@ -2615,10 +2615,10 @@ function SettleBalanceView({
             <div className="flex-1 space-y-4 pt-1">
               {/* Target Allocation Buttons */}
               <div>
-                <label className="block text-xs text-slate-500 font-black uppercase tracking-wider mb-1.5">
+                <label className="block text-xs text-[#adb5bd] font-black uppercase tracking-wider mb-1.5">
                   Select Debt to Settle / اختر الحساب المراد سداده:
                 </label>
-                <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200 gap-1.5 flex-wrap">
+                <div className="flex bg-[#161416] p-1 rounded-xl border border-[#2b272a] gap-1.5 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
@@ -2626,8 +2626,8 @@ function SettleBalanceView({
                       setPayAmount(Math.max(0, getTotalBal(selectedCustomer)).toFixed(3));
                     }}
                     className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-lg font-black text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 ${paymentTarget === 'TOTAL'
-                      ? 'bg-red-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 bg-white/60'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-[#ced4da] hover:text-[#f8f9fa] bg-[#221f21]'
                       }`}
                   >
                     <CreditCard size={14} />
@@ -2640,8 +2640,8 @@ function SettleBalanceView({
                       setPayAmount(Math.max(0, getPersonalBal(selectedCustomer)).toFixed(3));
                     }}
                     className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-lg font-black text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 ${paymentTarget === 'PERSONAL'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 bg-white/60'
+                      ? 'bg-[#10b981] text-[#0b090a]'
+                      : 'text-[#ced4da] hover:text-[#f8f9fa] bg-[#221f21]'
                       }`}
                   >
                     <User size={14} />
@@ -2656,8 +2656,8 @@ function SettleBalanceView({
                         setPayAmount(Math.max(0, getMessBal(selectedCustomer)).toFixed(3));
                       }}
                       className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-lg font-black text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 ${paymentTarget === 'MESS' && !selectedPaymentMessId
-                        ? 'bg-indigo-600 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 bg-white/60'
+                        ? 'bg-[#4f46e5] text-white'
+                        : 'text-[#ced4da] hover:text-[#f8f9fa] bg-[#221f21]'
                         }`}
                     >
                       <Users size={14} />
@@ -2682,7 +2682,7 @@ function SettleBalanceView({
                             }}
                             className={`py-2 px-2.5 rounded-lg font-black text-xs transition-all cursor-pointer flex items-center justify-center gap-1 ${isShareSelected
                               ? 'bg-indigo-600 text-white shadow-xs'
-                              : 'text-indigo-700 hover:text-indigo-900 bg-indigo-50 border border-indigo-200'
+                              : 'text-indigo-300 hover:text-indigo-300 bg-indigo-500/15 border border-indigo-500/35'
                               }`}
                             title={`Pay ${selectedCustomer.name}'s share (${mShare.toFixed(3)} BHD) in ${mName}`}
                           >
@@ -2736,7 +2736,7 @@ function SettleBalanceView({
                       }}
                       className={`flex-1 min-w-[140px] py-2.5 px-3 rounded-lg font-black text-xs transition-all cursor-pointer flex items-center justify-center gap-1.5 ${paymentTarget === 'CASH_ADVANCE'
                         ? 'bg-amber-600 text-white shadow-xs'
-                        : 'text-amber-800 hover:text-amber-950 bg-amber-50 border border-amber-300'
+                        : 'text-indigo-300 hover:text-[#f8f9fa] bg-[#161416] border border-[#383336]'
                         }`}
                     >
                       <Banknote size={14} />
@@ -2762,7 +2762,7 @@ function SettleBalanceView({
                   </div>
                 )}
                 {paymentTarget === 'CASH_ADVANCE' && (
-                  <div className="mt-2 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-2.5 text-xs flex items-center gap-2">
+                  <div className="mt-2 bg-[#161416] border border-[#383336] text-[#ced4da] rounded-xl p-2.5 text-xs flex items-center gap-2">
                     <Banknote size={16} className="text-amber-600 shrink-0" />
                     <span>
                       <strong>Payday Cash Advance (سلفة نقدية):</strong> Collecting cash repayment for emergency advance issued on credit. <strong>Grocery debt is untouched.</strong>
@@ -2789,11 +2789,11 @@ function SettleBalanceView({
 
                 return activeBal > 0 ? (
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs text-slate-500 font-bold uppercase">Quick Fill:</span>
+                    <span className="text-xs text-[#adb5bd] font-bold uppercase">Quick Fill:</span>
                     <button
                       type="button"
                       onClick={() => setPayAmount(activeBal.toFixed(3))}
-                      className="px-3 py-1.5 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg cursor-pointer active:scale-95 transition-all"
+                      className="px-3 py-1.5 text-xs font-bold bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] rounded-lg cursor-pointer active:scale-95 transition-all"
                     >
                       Full Target (BD {activeBal.toFixed(3)})
                     </button>
@@ -2801,7 +2801,7 @@ function SettleBalanceView({
                       <button
                         type="button"
                         onClick={() => setPayAmount((activeBal / 2).toFixed(3))}
-                        className="px-3 py-1.5 text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-900 rounded-lg cursor-pointer active:scale-95 transition-all"
+                        className="px-3 py-1.5 text-xs font-bold bg-[#221f21] hover:bg-amber-200 text-[#ced4da] rounded-lg cursor-pointer active:scale-95 transition-all"
                       >
                         50% (BD {(activeBal / 2).toFixed(3)})
                       </button>
@@ -2810,7 +2810,7 @@ function SettleBalanceView({
                       <button
                         type="button"
                         onClick={() => setPayAmount((activeBal / 4).toFixed(3))}
-                        className="px-3 py-1.5 text-xs font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-900 rounded-lg cursor-pointer active:scale-95 transition-all"
+                        className="px-3 py-1.5 text-xs font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-300 rounded-lg cursor-pointer active:scale-95 transition-all"
                       >
                         25% (1/4) (BD {(activeBal / 4).toFixed(3)})
                       </button>
@@ -2819,7 +2819,7 @@ function SettleBalanceView({
                       <button
                         type="button"
                         onClick={() => setPayAmount('5.000')}
-                        className="px-3 py-1.5 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg cursor-pointer active:scale-95 transition-all"
+                        className="px-3 py-1.5 text-xs font-bold bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] rounded-lg cursor-pointer active:scale-95 transition-all"
                       >
                         BD 5.000
                       </button>
@@ -2828,7 +2828,7 @@ function SettleBalanceView({
                       <button
                         type="button"
                         onClick={() => setPayAmount('10.000')}
-                        className="px-3 py-1.5 text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg cursor-pointer active:scale-95 transition-all"
+                        className="px-3 py-1.5 text-xs font-bold bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] rounded-lg cursor-pointer active:scale-95 transition-all"
                       >
                         BD 10.000
                       </button>
@@ -2840,27 +2840,27 @@ function SettleBalanceView({
               {/* Payment Entry Inputs */}
               <div className="grid grid-cols-2 gap-6 pt-2">
                 <div>
-                  <label className="block text-slate-600 font-bold mb-2">Amount Paying Now (BD)</label>
+                  <label className="block text-[#adb5bd] font-bold mb-2">Amount Paying Now (BD)</label>
                   <input
                     type="number"
                     step="0.001"
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
-                    className="w-full text-3xl font-black p-4 bg-white border-2 border-slate-300 rounded-xl focus:border-emerald-500 outline-none transition-all placeholder:text-slate-300"
+                    className="w-full text-3xl font-black p-4 bg-[#161416] text-[#f8f9fa] border border-[#383336] rounded-xl focus:border-[#10b981] outline-none transition-all placeholder:text-[#6c757d]"
                     placeholder="0.000"
                   />
                   {paymentTarget === 'MESS' && !selectedPaymentMessId && selectedCustomer.messes && selectedCustomer.messes.length > 1 && parseFloat(payAmount || '0') > 0 && (() => {
                     const parsedAmt = parseFloat(payAmount || '0');
                     const allocRes = calculateProportionalMessAllocation(parsedAmt, selectedCustomer.messes);
                     return (
-                      <div className="mt-2.5 p-3 bg-indigo-50 border border-indigo-200 rounded-xl text-xs flex flex-col gap-1.5 shadow-xs">
-                        <div className="flex items-center justify-between font-bold text-indigo-900">
+                      <div className="mt-2.5 p-3 bg-indigo-500/15 border border-indigo-500/35 rounded-xl text-xs flex flex-col gap-1.5 shadow-xs">
+                        <div className="flex items-center justify-between font-bold text-indigo-300">
                           <span className="flex items-center gap-1.5">
                             <Scale size={14} className="text-indigo-600" />
                             <span>Smart Proportional Split:</span>
                           </span>
                           {allocRes.surplusToPersonal > 0 && (
-                            <span className="text-emerald-700 font-mono bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
+                            <span className="text-emerald-400 font-mono bg-emerald-100 px-2 py-0.5 rounded border border-emerald-500/40">
                               +BD {allocRes.surplusToPersonal.toFixed(3)} to Personal Advance
                             </span>
                           )}
@@ -2870,8 +2870,8 @@ function SettleBalanceView({
                             const alloc = allocRes.allocations[m.id] || 0;
                             const rem = allocRes.remainingDebt[m.id] !== undefined ? allocRes.remainingDebt[m.id] : Math.max(0, Number(m.memberShare ?? m.myShare ?? 0));
                             return (
-                              <span key={m.id} className="bg-white px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-800 font-mono flex items-center gap-1.5 shadow-2xs">
-                                <span className="font-sans font-bold text-slate-700">{m.group_name || m.name}:</span>
+                              <span key={m.id} className="bg-[#161416] px-2.5 py-1 rounded-lg border border-indigo-500/35 text-indigo-300 font-mono flex items-center gap-1.5 shadow-2xs">
+                                <span className="font-sans font-bold text-[#ced4da]">{m.group_name || m.name}:</span>
                                 <span className="font-black text-rose-600">-{alloc.toFixed(3)} BD</span>
                                 <span className="text-[10px] text-slate-400">➔ rem: {rem.toFixed(3)}</span>
                               </span>
@@ -2889,14 +2889,14 @@ function SettleBalanceView({
                     const remainingAfterPay = Number((targetBal - enteredAmt).toFixed(3));
                     if (enteredAmt > 0 && remainingAfterPay > 0 && remainingAfterPay <= 0.500) {
                       return (
-                        <div className="mt-2.5 p-3 bg-amber-50 border-2 border-amber-300 rounded-xl flex items-center justify-between shadow-xs">
+                        <div className="mt-2.5 p-3 bg-[#161416] border-2 border-[#383336] rounded-xl flex items-center justify-between shadow-xs">
                           <div className="flex items-center gap-2">
                             <Sparkles className="text-amber-600 shrink-0" size={18} />
                             <div>
-                              <div className="text-xs font-black text-amber-950">
+                              <div className="text-xs font-black text-[#f8f9fa]">
                                 Leftover Micro-Balance: <span className="font-mono text-rose-600">BD {remainingAfterPay.toFixed(3)}</span> ({Math.round(remainingAfterPay * 1000)} fils)
                               </div>
-                              <div className="text-[11px] text-amber-800 font-medium">
+                              <div className="text-[11px] text-indigo-300 font-medium">
                                 Waive as Baqala Goodwill Discount so customer account clears cleanly?
                               </div>
                             </div>
@@ -2906,7 +2906,7 @@ function SettleBalanceView({
                             onClick={() => setForgiveGoodwill(!forgiveGoodwill)}
                             className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${forgiveGoodwill
                                 ? 'bg-emerald-600 text-white shadow-xs'
-                                : 'bg-white border border-amber-400 text-amber-900 hover:bg-amber-100'
+                                : 'bg-[#161416] border border-[#4f46e5] text-[#ced4da] hover:bg-[#221f21]'
                               }`}
                           >
                             {forgiveGoodwill ? '✓ Goodwill Waived (0.000 BD)' : '✨ Forgive & Clear'}
@@ -2936,11 +2936,11 @@ function SettleBalanceView({
               </div>
             </div>
           ) : (
-            <div className="flex-1 flex flex-col bg-white border-2 border-slate-200 rounded-xl overflow-hidden shadow-inner min-h-[300px]">
+            <div className="flex-1 flex flex-col bg-[#161416] border border-[#2b272a] rounded-xl overflow-hidden min-h-[300px]">
               {/* Mess vs Personal Statement Tab Switcher */}
               {activeMessGroup && (
-                <div className="bg-slate-100 p-2 border-b border-slate-200 flex items-center justify-between gap-2">
-                  <div className="flex bg-slate-200 p-1 rounded-xl flex-1 max-w-md">
+                <div className="bg-[#0b090a] p-2 border-b border-[#2b272a] flex items-center justify-between gap-2">
+                  <div className="flex bg-[#161416] p-1 rounded-xl border border-[#2b272a] flex-1 max-w-md">
                     <button
                       type="button"
                       onClick={() => {
@@ -2948,8 +2948,8 @@ function SettleBalanceView({
                         setSelectedMessMemberFilter(null);
                       }}
                       className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black transition-all cursor-pointer ${statementTab === 'PERSONAL'
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#f8f9fa] text-[#0b090a]'
+                        : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                         }`}
                     >
                       👤 Personal Statement ({selectedCustomer.name})
@@ -2958,8 +2958,8 @@ function SettleBalanceView({
                       type="button"
                       onClick={() => setStatementTab('MESS')}
                       className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${statementTab === 'MESS'
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#4f46e5] text-white'
+                        : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                         }`}
                     >
                       <Users size={14} />
@@ -3252,39 +3252,39 @@ function SettleBalanceView({
               )}
 
               {/* Statement Header & Date-to-Date Filter Bar */}
-              <div className="p-3 border-b bg-slate-50 space-y-2">
+              <div className="p-3 border-b bg-[#0b090a] space-y-2">
                 <div className="flex flex-wrap justify-between items-center gap-2">
                   <div className="flex items-center gap-2">
-                    <h3 className="font-bold text-slate-800 flex items-center gap-2 text-sm">
-                      <FileText size={18} className="text-slate-600" />
+                    <h3 className="font-bold text-[#f8f9fa] flex items-center gap-2 text-sm">
+                      <FileText size={18} className="text-[#adb5bd]" />
                       <span>{statementTab === 'MESS' ? 'Mess Itemized Ledger' : 'Transaction Ledger'}</span>
                     </h3>
-                    <span className="text-xs font-bold px-2 py-0.5 bg-slate-200 text-slate-700 rounded-full font-mono">
+                    <span className="text-xs font-bold px-2 py-0.5 bg-[#221f21] text-[#ced4da] rounded-full font-mono">
                       {filteredStatement.length} of {statement.length}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2">
                     {/* Type Filter Buttons */}
-                    <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-xs font-bold">
+                    <div className="inline-flex rounded-lg bg-[#221f21] p-0.5 text-xs font-bold">
                       <button
                         type="button"
                         onClick={() => setStatementTypeFilter('ALL')}
-                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'ALL' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'ALL' ? 'bg-[#161416] text-[#f8f9fa] shadow-xs' : 'text-[#adb5bd] hover:text-[#f8f9fa]'}`}
                       >
                         All
                       </button>
                       <button
                         type="button"
                         onClick={() => setStatementTypeFilter('CHARGES')}
-                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'CHARGES' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'CHARGES' ? 'bg-[#161416] text-rose-700 shadow-xs' : 'text-[#adb5bd] hover:text-[#f8f9fa]'}`}
                       >
                         Purchases (+)
                       </button>
                       <button
                         type="button"
                         onClick={() => setStatementTypeFilter('PAYMENTS')}
-                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'PAYMENTS' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                        className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${statementTypeFilter === 'PAYMENTS' ? 'bg-[#161416] text-emerald-400 shadow-xs' : 'text-[#adb5bd] hover:text-[#f8f9fa]'}`}
                       >
                         Payments (-)
                       </button>
@@ -3302,25 +3302,25 @@ function SettleBalanceView({
                 </div>
 
                 {/* Date to Date Filter Row */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#2b272a] text-xs">
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-slate-300 shadow-2xs">
-                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">FROM</span>
+                    <div className="flex items-center gap-1.5 bg-[#161416] px-2.5 py-1 rounded-lg border border-[#383336] shadow-2xs">
+                      <span className="text-[10px] font-black text-[#adb5bd] uppercase tracking-wider">FROM</span>
                       <input
                         type="date"
                         value={statementStartDate}
                         onChange={(e) => setStatementStartDate(e.target.value)}
-                        className="text-xs font-bold text-slate-800 outline-none bg-transparent cursor-pointer"
+                        className="text-xs font-bold text-[#f8f9fa] outline-none bg-transparent cursor-pointer"
                       />
                     </div>
 
-                    <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-slate-300 shadow-2xs">
-                      <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">TO</span>
+                    <div className="flex items-center gap-1.5 bg-[#161416] px-2.5 py-1 rounded-lg border border-[#383336] shadow-2xs">
+                      <span className="text-[10px] font-black text-[#adb5bd] uppercase tracking-wider">TO</span>
                       <input
                         type="date"
                         value={statementEndDate}
                         onChange={(e) => setStatementEndDate(e.target.value)}
-                        className="text-xs font-bold text-slate-800 outline-none bg-transparent cursor-pointer"
+                        className="text-xs font-bold text-[#f8f9fa] outline-none bg-transparent cursor-pointer"
                       />
                     </div>
 
@@ -3331,7 +3331,7 @@ function SettleBalanceView({
                         onClick={() => setQuickRange('TODAY')}
                         className={`px-2 py-1 rounded-md font-bold text-[11px] transition-all cursor-pointer ${statementStartDate && statementStartDate === statementEndDate && statementStartDate === new Date().toISOString().slice(0, 10)
                           ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                          : 'bg-[#221f21] hover:bg-[#221f21] text-[#ced4da]'
                           }`}
                       >
                         Today
@@ -3339,14 +3339,14 @@ function SettleBalanceView({
                       <button
                         type="button"
                         onClick={() => setQuickRange('THIS_MONTH')}
-                        className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-bold text-[11px] transition-all cursor-pointer"
+                        className="px-2 py-1 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-md font-bold text-[11px] transition-all cursor-pointer"
                       >
                         This Month
                       </button>
                       <button
                         type="button"
                         onClick={() => setQuickRange('LAST_MONTH')}
-                        className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-bold text-[11px] transition-all cursor-pointer"
+                        className="px-2 py-1 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-md font-bold text-[11px] transition-all cursor-pointer"
                       >
                         Last Month
                       </button>
@@ -3377,36 +3377,36 @@ function SettleBalanceView({
               {/* Scrollable Statement Table with Sticky Header */}
               <div className="flex-1 overflow-y-auto scroll-zone max-h-[340px]">
                 <table className="w-full text-left border-collapse">
-                  <thead className="bg-slate-100 sticky top-0 border-b z-10">
+                  <thead className="bg-[#221f21] sticky top-0 border-b z-10">
                     <tr>
-                      <th className="p-3 font-bold text-slate-600 text-xs uppercase tracking-wider">Date & Time</th>
-                      <th className="p-3 font-bold text-slate-600 text-xs uppercase tracking-wider">
+                      <th className="p-3 font-bold text-[#adb5bd] text-xs uppercase tracking-wider">Date & Time</th>
+                      <th className="p-3 font-bold text-[#adb5bd] text-xs uppercase tracking-wider">
                         {statementTab === 'MESS' ? 'Shopper & Description' : 'Description'}
                       </th>
-                      <th className="p-3 font-bold text-slate-600 text-xs uppercase tracking-wider text-right">Debit (Charge)</th>
-                      <th className="p-3 font-bold text-slate-600 text-xs uppercase tracking-wider text-right">Credit (Paid)</th>
-                      <th className="p-3 font-bold text-slate-800 text-xs uppercase tracking-wider text-right bg-slate-200">Balance</th>
+                      <th className="p-3 font-bold text-[#adb5bd] text-xs uppercase tracking-wider text-right">Debit (Charge)</th>
+                      <th className="p-3 font-bold text-[#adb5bd] text-xs uppercase tracking-wider text-right">Credit (Paid)</th>
+                      <th className="p-3 font-bold text-[#f8f9fa] text-xs uppercase tracking-wider text-right bg-[#221f21]">Balance</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[#2b272a]">
                     {filteredStatement.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="p-3 text-sm text-slate-600">
-                          <div className="font-bold text-slate-800">{entry.formattedDate}</div>
+                      <tr key={entry.id} className="hover:bg-[#0b090a] transition-colors">
+                        <td className="p-3 text-sm text-[#adb5bd]">
+                          <div className="font-bold text-[#f8f9fa]">{entry.formattedDate}</div>
                           <div className="text-xs text-slate-400 font-mono">{entry.formattedTime}</div>
                         </td>
-                        <td className="p-3 text-sm font-bold text-slate-800">
+                        <td className="p-3 text-sm font-bold text-[#f8f9fa]">
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div>
                               <div>{entry.reference || (entry.type === 'PAYMENT' ? 'Cash Payment' : (entry.type === 'WRITE_OFF' ? 'Bad Debt Write-Off' : 'Grocery Purchase'))}</div>
                               {entry.shopperName && entry.shopperName !== 'Member' && (
-                                <div className="text-[11px] text-indigo-700 font-medium mt-0.5 flex items-center gap-1">
+                                <div className="text-[11px] text-indigo-300 font-medium mt-0.5 flex items-center gap-1">
                                   <Users size={11} />
                                   <span>Shopper: <strong>{entry.shopperName}</strong></span>
                                 </div>
                               )}
                               {entry.memberName && statementTab === 'MESS' && (
-                                <div className="text-[10px] text-slate-500 font-normal">
+                                <div className="text-[10px] text-[#adb5bd] font-normal">
                                   Charged to: {entry.memberName}
                                 </div>
                               )}
@@ -3415,7 +3415,7 @@ function SettleBalanceView({
                               <button
                                 onClick={() => handleRePrintReceipt(entry)}
                                 title="Re-print Khata Payment Slip on 58mm Printer"
-                                className="px-2 py-1 text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 rounded font-bold flex items-center gap-1 active:scale-95 cursor-pointer shadow-2xs transition-all"
+                                className="px-2 py-1 text-xs bg-emerald-500/15 hover:bg-emerald-100 text-emerald-400 border border-emerald-500/40 rounded font-bold flex items-center gap-1 active:scale-95 cursor-pointer shadow-2xs transition-all"
                               >
                                 <Printer size={12} /> Slip
                               </button>
@@ -3428,7 +3428,7 @@ function SettleBalanceView({
                         <td className="p-3 font-mono font-bold text-emerald-600 text-right text-sm">
                           {entry.type === 'PAYMENT' || entry.type === 'WRITE_OFF' || entry.raw_amount < 0 ? `BD ${Number(entry.amount).toFixed(3)}` : '-'}
                         </td>
-                        <td className="p-3 font-mono font-black text-slate-900 text-right bg-slate-50 text-sm">
+                        <td className="p-3 font-mono font-black text-[#f8f9fa] text-right bg-[#0b090a] text-sm">
                           BD {Number(entry.running_balance ?? entry.runningBalance ?? 0).toFixed(3)}
                         </td>
                       </tr>
@@ -3510,24 +3510,24 @@ function SettleBalanceView({
   return (
     <>
       <div className="space-y-3 animate-in slide-in-from-left-4 h-full flex flex-col">
-        {/* Sticky Top-Pinned Search Bar & Filters (Toast/Clover Enterprise POS standard: immune to keyboard occlusion) */}
-        <div className="sticky top-0 z-30 bg-white pt-0.5 pb-2 border-b border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+        {/* Sticky Top-Pinned Search Bar & Filters */}
+        <div className="sticky top-0 z-30 bg-[#0b090a] pt-0.5 pb-2 border-b border-[#2b272a] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
           <div className="relative flex-1">
-            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-              <CreditCard size={18} className="text-emerald-600" />
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#adb5bd]">
+              <CreditCard size={18} className="text-emerald-400" />
             </div>
             <input
               type="text"
               placeholder="🔍 Search Name, Phone, CPR, Mess, or Tap/Type NFC Card UID..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full text-base py-2.5 pl-10 pr-10 bg-slate-100 border-2 border-slate-200 rounded-xl focus:border-emerald-500 focus:bg-white outline-none transition-all placeholder:text-slate-400 font-medium"
+              className="w-full text-base py-2.5 pl-10 pr-10 bg-[#161416] text-[#f8f9fa] border border-[#383336] rounded-xl focus:border-[#10b981] outline-none transition-all placeholder:text-[#6c757d] font-medium"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#adb5bd] hover:text-[#f8f9fa] p-1 cursor-pointer"
                 title="Clear Search"
               >
                 <X size={16} />
@@ -3535,13 +3535,13 @@ function SettleBalanceView({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0 bg-slate-100 p-1 rounded-xl border border-slate-200">
+          <div className="flex items-center gap-1.5 shrink-0 bg-[#161416] p-1 rounded-xl border border-[#2b272a]">
             <button
               type="button"
               onClick={() => setMessOnlyFilter(!messOnlyFilter)}
               className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${messOnlyFilter
-                ? 'bg-indigo-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'bg-[#4f46e5] text-white'
+                : 'bg-[#221f21] border border-[#383336] text-[#ced4da] hover:bg-[#2b272a]'
                 }`}
               title="Filter customers belonging to shared mess/camp groups"
             >
@@ -3552,21 +3552,21 @@ function SettleBalanceView({
               type="button"
               onClick={() => setPaydayDueFilter(!paydayDueFilter)}
               className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${paydayDueFilter
-                ? 'bg-amber-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+                ? 'bg-[#4f46e5] text-white'
+                : 'bg-[#221f21] border border-[#383336] text-[#ced4da] hover:bg-[#2b272a]'
                 }`}
               title="Filter customers near/on payday or with open cash advances"
             >
-              <span>🚨 Payday / Salfah</span>
+              <span>Payday / Salfah</span>
             </button>
-            <ArrowUpDown size={14} className="text-slate-500 ml-1" />
+            <ArrowUpDown size={14} className="text-[#adb5bd] ml-1" />
             <select
               value={sortParam}
               onChange={(e: any) => setSortParam(e.target.value)}
-              className="bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-700 outline-none cursor-pointer"
+              className="bg-[#221f21] border border-[#383336] rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#f8f9fa] outline-none cursor-pointer"
             >
               <option value="highest">Highest Debt First</option>
-              <option value="stale">🚨 Stale Debt (&gt;45d)</option>
+              <option value="stale">Stale Debt (&gt;45d)</option>
               <option value="lowest">Lowest Balance</option>
               <option value="alpha">Alphabetical (A-Z)</option>
             </select>
@@ -3574,27 +3574,27 @@ function SettleBalanceView({
               type="button"
               onClick={handleBatchOnboardAll}
               disabled={isBatchOnboarding}
-              className="px-2.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs disabled:opacity-50"
+              className="px-2.5 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] disabled:opacity-50"
               title="Broadcast digital Khata card via WhatsApp to all eligible customers"
             >
               <MessageCircle size={13} />
-              <span>{isBatchOnboarding ? '⏳ Sending...' : '📲 Onboard All'}</span>
+              <span>{isBatchOnboarding ? 'Sending...' : 'Onboard All'}</span>
             </button>
           </div>
         </div>
 
-        {/* Visual NFC Prompt - Compact Banner (Collapses during active text search to preserve screen space) */}
+        {/* Visual NFC Prompt - Compact Banner */}
         {!search && (
-          <div className="bg-slate-900 text-white py-2 px-3.5 rounded-xl flex items-center justify-between shadow-xs shrink-0">
+          <div className="bg-[#161416] border border-[#2b272a] text-[#f8f9fa] py-2 px-3.5 rounded-xl flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2.5">
               <div className="relative flex h-7 w-7 items-center justify-center shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-20"></span>
-                <div className="bg-emerald-500 p-1.5 rounded-full">
-                  <Wifi size={14} className="text-white" />
+                <div className="bg-[#10b981] p-1.5 rounded-full">
+                  <Wifi size={14} className="text-[#0b090a]" />
                 </div>
               </div>
               <div>
-                <h4 className="font-bold text-sm flex items-center gap-2 leading-tight">
+                <h4 className="font-bold text-sm flex items-center gap-2 leading-tight text-[#f8f9fa]">
                   Ready to Scan
                   {isNfcLoading && (
                     <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-mono px-1.5 py-0.5 rounded animate-pulse">
@@ -3602,13 +3602,13 @@ function SettleBalanceView({
                     </span>
                   )}
                 </h4>
-                <p className="text-slate-400 text-xs">Tap customer Khata card on terminal anytime</p>
+                <p className="text-[#adb5bd] text-xs">Tap customer Khata card on terminal anytime</p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => handleNfcLookup('04:8A:21:5A:F1:48:80')}
-              className="text-[11px] bg-slate-800 text-slate-400 hover:text-white px-2.5 py-1 rounded-lg border border-slate-700 hover:border-slate-500 transition-colors cursor-pointer active:scale-95"
+              className="text-[11px] bg-[#221f21] text-[#ced4da] hover:text-[#f8f9fa] px-2.5 py-1 rounded-lg border border-[#383336] hover:border-[#adb5bd] transition-colors cursor-pointer active:scale-95"
             >
               Simulate Scan
             </button>
@@ -3628,52 +3628,52 @@ function SettleBalanceView({
             return (
               <div
                 key={customer.id}
-                className="w-full bg-white border-2 border-slate-200 hover:border-slate-300 rounded-xl p-3.5 transition-all text-left shadow-xs flex flex-col gap-2.5"
+                className="w-full bg-[#161416] border border-[#2b272a] hover:border-[#383336] rounded-xl p-3.5 transition-all text-left flex flex-col gap-2.5"
               >
                 {/* Top Row: Customer Identity & Tools */}
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-black text-lg text-slate-800">{customer.name}</span>
+                    <span className="font-black text-lg text-[#f8f9fa]">{customer.name}</span>
                     {(customer.is_active === 0 || customer.isActive === false || customer.isFrozen) && (
-                      <span className="text-[10px] bg-red-100 text-red-700 border border-red-300 px-2 py-0.5 rounded-md font-black flex items-center gap-1 shadow-2xs">
+                      <span className="text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/35 px-2 py-0.5 rounded-md font-black flex items-center gap-1">
                         🔒 FROZEN
                       </span>
                     )}
                     {customer.batchNo && (
-                      <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.5 rounded-md uppercase tracking-wider font-extrabold">
+                      <span className="text-[10px] bg-[#221f21] border border-[#383336] text-[#ced4da] px-2 py-0.5 rounded-md uppercase tracking-wider font-extrabold">
                         {customer.batchNo}
                       </span>
                     )}
                     {customer.cardUid && (
-                      <span className="text-[10px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
+                      <span className="text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-md font-bold">
                         💳 {customer.cardUid}
                       </span>
                     )}
                     {customer.phone && (
-                      <span className="text-xs text-slate-500 font-medium">
+                      <span className="text-xs text-[#adb5bd] font-medium">
                         📞 {customer.phone}
                       </span>
                     )}
                     {customer.card_type === 'DIGITAL_PASS' ? (
-                      <span className="text-[10px] bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-md font-bold">
+                      <span className="text-[10px] bg-[#221f21] text-[#ced4da] border border-[#383336] px-2 py-0.5 rounded-md font-bold">
                         Digital Pass
                       </span>
                     ) : (() => {
                       const dep = getDepositInfo(customer);
                       return (
-                        <span className={`text-[10px] border px-2 py-0.5 rounded-md font-bold uppercase tracking-wider ${dep.badgeClass}`} title={dep.shortStatusText}>
+                        <span className="text-[10px] border border-[#383336] bg-[#221f21] text-[#ced4da] px-2 py-0.5 rounded-md font-bold uppercase tracking-wider" title={dep.shortStatusText}>
                           {dep.badgeText}
                         </span>
                       );
                     })()}
                     {Number(customer.cash_advance_balance || 0) > 0 && (
-                      <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md font-black">
-                        💵 Salfah: BD {Number(customer.cash_advance_balance).toFixed(3)}
+                      <span className="text-[10px] bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 px-2 py-0.5 rounded-md font-black">
+                        Salfah: BD {Number(customer.cash_advance_balance).toFixed(3)}
                       </span>
                     )}
                     {customer.payday_day_of_month && (
-                      <span className="text-[10px] bg-slate-100 text-slate-600 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
-                        📅 Pay: {customer.payday_day_of_month}th
+                      <span className="text-[10px] bg-[#221f21] text-[#adb5bd] border border-[#383336] px-1.5 py-0.5 rounded font-mono">
+                        Pay: {customer.payday_day_of_month}th
                       </span>
                     )}
                   </div>
@@ -3705,10 +3705,10 @@ function SettleBalanceView({
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={(e) => e.stopPropagation()}
-                        className="p-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg border border-emerald-300 active:scale-90 transition-transform cursor-pointer shadow-2xs"
+                        className="p-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 rounded-lg border border-emerald-500/30 active:scale-90 transition-transform cursor-pointer"
                         title="Send WhatsApp Dual-Balance Reminder"
                       >
-                        <MessageCircle size={16} className="fill-emerald-600/20" />
+                        <MessageCircle size={16} />
                       </a>
                     )}
                     {/* Manual Send Official WhatsApp Onboarding Button */}
@@ -3721,7 +3721,7 @@ function SettleBalanceView({
                           handleSendCustomerOnboarding(customer);
                         }}
                         title="Send Official WhatsApp Onboarding Message (Template)"
-                        className="p-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg border border-indigo-300 active:scale-90 transition-transform cursor-pointer shadow-2xs disabled:opacity-50"
+                        className="p-2 bg-[#221f21] hover:bg-[#2b272a] text-indigo-300 rounded-lg border border-[#383336] active:scale-90 transition-transform cursor-pointer disabled:opacity-50"
                       >
                         <Send size={16} />
                       </button>
@@ -3734,7 +3734,7 @@ function SettleBalanceView({
                         setAlertSetupCustomer(customer);
                       }}
                       title="Setup Instant Alerts on Customer Phone (QR & WhatsApp)"
-                      className="p-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg border border-blue-300 active:scale-90 transition-transform cursor-pointer shadow-2xs"
+                      className="p-2 bg-[#221f21] hover:bg-[#2b272a] text-[#ced4da] rounded-lg border border-[#383336] active:scale-90 transition-transform cursor-pointer"
                     >
                       <Bell size={16} />
                     </button>
@@ -3745,7 +3745,7 @@ function SettleBalanceView({
                         setEditingCustomer(customer);
                       }}
                       title="Edit Customer"
-                      className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg active:scale-90 transition-transform cursor-pointer border border-slate-200"
+                      className="p-2 bg-[#221f21] hover:bg-[#2b272a] text-[#ced4da] rounded-lg active:scale-90 transition-transform cursor-pointer border border-[#383336]"
                     >
                       <Settings size={16} />
                     </button>
@@ -3753,14 +3753,14 @@ function SettleBalanceView({
                 </div>
 
                 {/* Middle Row: Balances Breakdown */}
-                <div className={`grid grid-cols-1 ${hasMess ? 'sm:grid-cols-5' : 'sm:grid-cols-3'} gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200`}>
+                <div className={`grid grid-cols-1 ${hasMess ? 'sm:grid-cols-5' : 'sm:grid-cols-3'} gap-2 bg-[#0b090a] p-2.5 rounded-xl border border-[#2b272a]`}>
                   {/* Personal Balance */}
-                  <div className="bg-white p-2 rounded-lg border border-slate-200">
-                    <div className="text-[10px] text-slate-500 font-black uppercase tracking-wider flex items-center gap-1">
-                      <User size={12} className="text-emerald-600" />
+                  <div className="bg-[#161416] p-2 rounded-lg border border-[#2b272a]">
+                    <div className="text-[10px] text-[#adb5bd] font-black uppercase tracking-wider flex items-center gap-1">
+                      <User size={12} className="text-emerald-400" />
                       <span>Personal Tab (شخصي)</span>
                     </div>
-                    <div className={`text-base font-black mt-0.5 ${personalBal > 0 ? 'text-slate-800' : 'text-slate-400'}`}>
+                    <div className={`text-base font-black mt-0.5 ${personalBal > 0 ? 'text-[#f8f9fa]' : 'text-[#6c757d]'}`}>
                       BD {personalBal.toFixed(3)}
                     </div>
                   </div>
@@ -3769,22 +3769,22 @@ function SettleBalanceView({
                   {(() => {
                     const depInfo = getDepositInfo(customer);
                     return (
-                      <div className="bg-white p-2 rounded-lg border border-slate-200">
-                        <div className="text-[10px] text-slate-500 font-black uppercase tracking-wider flex items-center gap-1">
-                          <ShieldCheck size={12} className={depInfo.isInCredit ? 'text-amber-600' : 'text-emerald-600'} />
+                      <div className="bg-[#161416] p-2 rounded-lg border border-[#2b272a]">
+                        <div className="text-[10px] text-[#adb5bd] font-black uppercase tracking-wider flex items-center gap-1">
+                          <ShieldCheck size={12} className={depInfo.isInCredit ? 'text-indigo-400' : 'text-emerald-400'} />
                           <span>Card Deposit (تأمين)</span>
                         </div>
-                        <div className={`text-base font-black mt-0.5 ${depInfo.isInCredit ? 'text-amber-800' : depInfo.isHeld ? 'text-emerald-800' : 'text-slate-400'
+                        <div className={`text-base font-black mt-0.5 ${depInfo.isInCredit ? 'text-indigo-300' : depInfo.isHeld ? 'text-emerald-400' : 'text-[#6c757d]'
                           }`}>
                           BD {depInfo.amount.toFixed(3)}
                         </div>
                         <div className="text-[9px] font-black uppercase tracking-wider">
                           {depInfo.isInCredit ? (
-                            <span className="text-amber-800">Credit Deposit</span>
+                            <span className="text-indigo-300">Credit Deposit</span>
                           ) : depInfo.isHeld ? (
-                            <span className="text-emerald-800">Deposited</span>
+                            <span className="text-emerald-400">Deposited</span>
                           ) : (
-                            <span className="text-slate-400">No Deposit</span>
+                            <span className="text-[#6c757d]">No Deposit</span>
                           )}
                         </div>
                       </div>
@@ -3793,12 +3793,12 @@ function SettleBalanceView({
 
                   {/* My Mess Share */}
                   {hasMess && (
-                    <div className="bg-white p-2 rounded-lg border border-slate-200">
-                      <div className="text-[10px] text-indigo-700 font-black uppercase tracking-wider flex items-center gap-1">
-                        <Users size={12} className="text-indigo-600" />
+                    <div className="bg-[#161416] p-2 rounded-lg border border-[#2b272a]">
+                      <div className="text-[10px] text-indigo-300 font-black uppercase tracking-wider flex items-center gap-1">
+                        <Users size={12} className="text-indigo-400" />
                         <span>My Mess Share</span>
                       </div>
-                      <div className={`text-base font-black mt-0.5 ${messBal > 0 ? 'text-indigo-700' : 'text-slate-400'}`}>
+                      <div className={`text-base font-black mt-0.5 ${messBal > 0 ? 'text-indigo-300' : 'text-[#6c757d]'}`}>
                         BD {messBal.toFixed(3)}
                       </div>
                     </div>
@@ -3806,34 +3806,34 @@ function SettleBalanceView({
 
                   {/* Full Mess Room Balance */}
                   {hasMess && (
-                    <div className="bg-purple-50/70 p-2 rounded-lg border border-purple-200">
-                      <div className="text-[10px] text-purple-700 font-black uppercase tracking-wider flex items-center gap-1">
-                        <Users size={12} className="text-purple-600" />
+                    <div className="bg-[#161416] p-2 rounded-lg border border-[#4f46e5]/40">
+                      <div className="text-[10px] text-indigo-300 font-black uppercase tracking-wider flex items-center gap-1">
+                        <Users size={12} className="text-indigo-400" />
                         <span>Full Mess Room</span>
                       </div>
-                      <div className={`text-base font-black mt-0.5 ${messGroupTotal > 0 ? 'text-purple-800' : 'text-slate-400'}`}>
+                      <div className={`text-base font-black mt-0.5 ${messGroupTotal > 0 ? 'text-[#f8f9fa]' : 'text-[#6c757d]'}`}>
                         BD {messGroupTotal.toFixed(3)}
                       </div>
-                      <div className="text-[9px] text-purple-600 font-bold truncate">
-                        👥 {messName}
+                      <div className="text-[9px] text-[#adb5bd] font-bold truncate">
+                        {messName}
                       </div>
                     </div>
                   )}
 
                   {/* Total Combined Due */}
-                  <div className="bg-white p-2 rounded-lg border border-slate-200">
-                    <div className="text-[10px] text-slate-500 font-black uppercase tracking-wider flex items-center gap-1">
-                      <CreditCard size={12} className="text-red-500" />
+                  <div className="bg-[#161416] p-2 rounded-lg border border-[#2b272a]">
+                    <div className="text-[10px] text-[#adb5bd] font-black uppercase tracking-wider flex items-center gap-1">
+                      <CreditCard size={12} className="text-rose-400" />
                       <span>Total Due (الإجمالي)</span>
                     </div>
-                    <div className={`text-base font-black mt-0.5 ${totalBal > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                    <div className={`text-base font-black mt-0.5 ${totalBal > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                       BD {totalBal.toFixed(3)}
                     </div>
                   </div>
                 </div>
 
                 {/* Bottom Row: Direct Action & Statement Buttons */}
-                <div className="flex items-center justify-between flex-wrap gap-2 pt-1 border-t border-slate-100">
+                <div className="flex items-center justify-between flex-wrap gap-2 pt-1.5 border-t border-[#2b272a]">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {/* Direct to Personal Statement */}
                     <button
@@ -3847,11 +3847,11 @@ function SettleBalanceView({
                           loadStatement(customer.id, false);
                         }
                       }}
-                      className="px-3 py-1.5 bg-teal-50 hover:bg-teal-100 active:scale-95 text-teal-800 font-bold text-xs rounded-lg transition-all border border-teal-200 flex items-center gap-1 cursor-pointer"
+                      className="px-3 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-[#f8f9fa] font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer"
                       title="Open Chronological Personal Statement"
                     >
-                      <FileText size={14} />
-                      <span>📄 Personal Statement</span>
+                      <FileText size={14} className="text-emerald-400" />
+                      <span>Statement</span>
                     </button>
 
                     {/* Add Book Balance to Existing Member */}
@@ -3861,11 +3861,11 @@ function SettleBalanceView({
                         e.stopPropagation();
                         onOpenBookBalance?.(customer);
                       }}
-                      className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 active:scale-95 text-amber-800 font-bold text-xs rounded-lg transition-all border border-amber-200 flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-[#ced4da] font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer"
                       title="Add previous physical paper notebook balance to this customer"
                     >
                       <BookOpen size={14} />
-                      <span>📖 + Book Bal</span>
+                      <span>+ Book Bal</span>
                     </button>
 
                     {/* Send WhatsApp Digital Card */}
@@ -3876,11 +3876,11 @@ function SettleBalanceView({
                         handleSendCustomerWhatsAppOnboarding(customer);
                       }}
                       disabled={isSendingWhatsApp}
-                      className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-800 font-bold text-xs rounded-lg transition-all border border-emerald-200 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      className="px-2.5 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-emerald-400 font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer disabled:opacity-50"
                       title="Send digital Khata card via WhatsApp"
                     >
                       <MessageCircle size={14} />
-                      <span>📲 WhatsApp Card</span>
+                      <span>WhatsApp Card</span>
                     </button>
 
                     {/* Direct to Mess Group Statement */}
@@ -3897,11 +3897,11 @@ function SettleBalanceView({
                             loadStatement(customer.id, true);
                           }
                         }}
-                        className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 active:scale-95 text-indigo-800 font-bold text-xs rounded-lg transition-all border border-indigo-200 flex items-center gap-1 cursor-pointer"
+                        className="px-3 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-indigo-300 font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer"
                         title={`Open ${messName} Communal Room Statement`}
                       >
                         <Users size={14} />
-                        <span>👥 {messName} Mess</span>
+                        <span>{messName} Mess</span>
                       </button>
                     )}
                   </div>
@@ -3915,11 +3915,11 @@ function SettleBalanceView({
                           e.stopPropagation();
                           onOpenWizard(customer, 'SALFAH_DISPENSE');
                         }}
-                        className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 active:scale-95 text-indigo-700 font-bold text-xs rounded-lg transition-all border border-indigo-200 flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-[#ced4da] font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer"
                         title={`Dispense Cash Advance (Salfah) to ${customer.name}`}
                       >
                         <Banknote size={13} />
-                        <span>💵 Salfah</span>
+                        <span>Salfah</span>
                       </button>
                     )}
 
@@ -3934,13 +3934,13 @@ function SettleBalanceView({
                             : 'DEPOSIT_COLLECT';
                           onOpenWizard(customer, mode);
                         }}
-                        className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 font-bold text-xs rounded-lg transition-all border border-blue-200 flex items-center gap-1 cursor-pointer"
+                        className="px-2.5 py-1.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-[#ced4da] font-bold text-xs rounded-lg transition-all border border-[#383336] flex items-center gap-1 cursor-pointer"
                         title={(Number(customer.card_deposit_amount || 0) > 0 || customer.card_deposit_status === 'HELD')
                           ? `Refund BD ${Number(customer.card_deposit_amount || 3).toFixed(3)} deposit for ${customer.name}`
                           : `Collect Card Deposit for ${customer.name}`}
                       >
                         <ShieldCheck size={13} />
-                        <span>{(Number(customer.card_deposit_amount || 0) > 0 || customer.card_deposit_status === 'HELD') ? '💸 Refund' : '🛡️ Deposit'}</span>
+                        <span>{(Number(customer.card_deposit_amount || 0) > 0 || customer.card_deposit_status === 'HELD') ? 'Refund' : 'Deposit'}</span>
                       </button>
                     )}
 
@@ -3953,7 +3953,7 @@ function SettleBalanceView({
                           onSelectCustomerForCart(customer);
                           onClose?.();
                         }}
-                        className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs rounded-lg transition-all shadow-xs flex items-center gap-1 cursor-pointer"
+                        className="px-3 py-1.5 bg-[#4f46e5] hover:bg-indigo-500 active:scale-95 text-white font-bold text-xs rounded-lg transition-all flex items-center gap-1 cursor-pointer"
                         title={`Link ${customer.name} to active cart`}
                       >
                         <ShoppingCart size={13} />
@@ -3970,7 +3970,7 @@ function SettleBalanceView({
                         setPayAmount(totalBal > 0 ? totalBal.toFixed(3) : '');
                         setViewMode('PAY');
                       }}
-                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs rounded-lg transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-1.5 bg-[#10b981] hover:bg-emerald-400 active:scale-95 text-[#0b090a] font-black text-xs rounded-lg transition-all flex items-center gap-1.5 cursor-pointer"
                     >
                       <Banknote size={15} />
                       <span>Settle / Pay (سداد)</span>
@@ -3986,14 +3986,14 @@ function SettleBalanceView({
               <button
                 type="button"
                 onClick={() => setVisibleCustomerCount((prev) => prev + 30)}
-                className="px-5 py-2.5 bg-slate-200 hover:bg-slate-300 active:scale-95 text-slate-800 font-bold text-xs rounded-xl transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
+                className="px-5 py-2.5 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] active:scale-95 text-[#f8f9fa] font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
               >
                 <span>Show More Customers ({filtered.length - displayedCustomers.length} remaining)</span>
               </button>
             </div>
           )}
           {filtered.length === 0 && (
-            <div className="text-center text-slate-400 py-10 font-bold">
+            <div className="text-center text-[#adb5bd] py-10 font-bold">
               No customers found{search ? ` for "${search}"` : ''}.
             </div>
           )}
@@ -4402,43 +4402,43 @@ function NewCustomerView({
       <div className="flex-1 overflow-y-auto scroll-zone pr-2 space-y-6 max-h-[50vh]">
 
         {/* SECTION 1: Identity */}
-        <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
-          <h4 className="flex items-center gap-2 text-sm font-bold text-slate-500 uppercase tracking-wider mb-4">
+        <div className="bg-[#161416] p-5 rounded-xl border border-[#2b272a]">
+          <h4 className="flex items-center gap-2 text-sm font-bold text-[#adb5bd] uppercase tracking-wider mb-4">
             <IdCard size={18} /> Identity
           </h4>
           <div className="grid grid-cols-2 gap-4">
             <div className="col-span-2">
-              <label className="block text-slate-700 font-bold mb-1">Full Name *</label>
+              <label className="block text-[#ced4da] font-bold mb-1">Full Name *</label>
               <input
                 type="text"
                 name="name"
                 required
                 value={formData.name}
                 onChange={handleChange}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 transition-colors"
+                className="w-full text-lg p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] transition-colors"
                 placeholder="e.g. Mohammed Yaseen"
               />
             </div>
             <div>
-              <label className="block text-slate-700 font-bold mb-1">CPR Number</label>
+              <label className="block text-[#ced4da] font-bold mb-1">CPR Number</label>
               <input
                 type="text"
                 name="cpr"
                 value={formData.cpr}
                 onChange={handleChange}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 font-mono transition-colors"
+                className="w-full text-lg p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] font-mono transition-colors"
                 placeholder="XXXXXXXXX"
                 maxLength={9}
               />
             </div>
             <div>
-              <label className="block text-slate-700 font-bold mb-1">Batch / Group No.</label>
+              <label className="block text-[#ced4da] font-bold mb-1">Batch / Group No.</label>
               <input
                 type="text"
                 name="batchNo"
                 value={formData.batchNo}
                 onChange={handleChange}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 transition-colors"
+                className="w-full text-lg p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] transition-colors"
                 placeholder="e.g. B-452"
               />
             </div>
@@ -4446,28 +4446,28 @@ function NewCustomerView({
         </div>
 
         {/* SECTION 2: Contact, Book Balance & Details */}
-        <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
-          <h4 className="flex items-center gap-2 text-sm font-bold text-slate-500 uppercase tracking-wider mb-4">
-            <Phone size={18} /> Contact & Book Debt
+        <div className="bg-[#161416] p-5 rounded-xl border border-[#2b272a]">
+          <h4 className="flex items-center gap-2 text-sm font-bold text-[#adb5bd] uppercase tracking-wider mb-4">
+            <Phone size={18} /> Contact &amp; Book Debt
           </h4>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-slate-700 font-bold mb-1">Phone Number</label>
+              <label className="block text-[#ced4da] font-bold mb-1">Phone Number</label>
               <input
                 type="tel"
                 name="phone"
                 value={formData.phone}
                 onChange={handleChange}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 transition-colors"
+                className="w-full text-lg p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] transition-colors"
                 placeholder="+973 XXXXXXXX"
               />
             </div>
             <div>
-              <label className="block text-slate-700 font-bold mb-1">
+              <label className="block text-[#ced4da] font-bold mb-1">
                 Previous Book Balance (BD)
               </label>
               <div className="relative flex items-center">
-                <span className="absolute left-3.5 font-bold text-slate-500 text-sm">BD</span>
+                <span className="absolute left-3.5 font-bold text-[#adb5bd] text-sm">BD</span>
                 <input
                   type="number"
                   step="0.005"
@@ -4475,28 +4475,28 @@ function NewCustomerView({
                   name="previousBalance"
                   value={formData.previousBalance}
                   onChange={handleChange}
-                  className="w-full text-lg p-3 pl-12 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 font-bold text-red-600 font-mono transition-colors"
+                  className="w-full text-lg p-3 pl-12 bg-[#0b090a] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] font-bold text-rose-400 font-mono transition-colors"
                   placeholder="0.000"
                 />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1 font-medium">
+              <p className="text-[11px] text-[#adb5bd] mt-1 font-medium">
                 Initial debt from paper notebook. Will post to Khata ledger immediately.
               </p>
             </div>
             <div className="md:col-span-2">
-              <label className="block text-slate-700 font-bold mb-1">Description / Notes</label>
+              <label className="block text-[#ced4da] font-bold mb-1">Description / Notes</label>
               <textarea
                 name="description"
                 value={formData.description}
                 onChange={handleChange}
                 rows={2}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 resize-none transition-colors"
+                className="w-full text-lg p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] resize-none transition-colors"
                 placeholder="e.g. Migrated from physical ledger book Page 34..."
               />
             </div>
           </div>
           {formData.previousBalance && parseFloat(formData.previousBalance) > 0 && (
-            <div className="mt-3 p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs font-bold text-rose-800 flex items-center gap-2">
+            <div className="mt-3 p-3 bg-rose-500/15 border border-rose-500/35 rounded-xl text-xs font-bold text-rose-300 flex items-center gap-2">
               <span>📖</span>
               <span>
                 <strong>Opening Balance:</strong> BD {parseFloat(formData.previousBalance).toFixed(3)} will be posted to the Khata statement upon creation.
@@ -4506,9 +4506,9 @@ function NewCustomerView({
         </div>
 
         {/* SECTION 3: Card Type, Security Deposit & Payday */}
-        <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
-          <h4 className="flex items-center gap-2 text-sm font-bold text-slate-500 uppercase tracking-wider mb-3">
-            <CreditCard size={18} /> Card Type, Deposit & Payday
+        <div className="bg-[#161416] p-5 rounded-xl border border-[#2b272a]">
+          <h4 className="flex items-center gap-2 text-sm font-bold text-[#adb5bd] uppercase tracking-wider mb-3">
+            <CreditCard size={18} /> Card Type, Deposit &amp; Payday
           </h4>
 
           {/* Card Type Buttons */}
@@ -4522,9 +4522,9 @@ function NewCustomerView({
                   depositAmount: prev.depositAmount === '0.000' ? '3.000' : prev.depositAmount
                 }));
               }}
-              className={`p-3 rounded-xl border-2 font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'PHYSICAL_NFC'
-                ? 'bg-blue-50 border-blue-500 text-blue-900 shadow-xs'
-                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+              className={`p-3 rounded-xl border font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'PHYSICAL_NFC'
+                ? 'bg-[#4f46e5]/20 border-[#4f46e5] text-[#f8f9fa]'
+                : 'bg-[#0b090a] border-[#2b272a] text-[#adb5bd] hover:bg-[#221f21]'
                 }`}
             >
               <span>💳 Physical NFC Card</span>
@@ -4540,9 +4540,9 @@ function NewCustomerView({
                 }));
                 setCardStatus({ status: 'idle' });
               }}
-              className={`p-3 rounded-xl border-2 font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'DIGITAL_PASS'
-                ? 'bg-emerald-50 border-emerald-500 text-emerald-900 shadow-xs'
-                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+              className={`p-3 rounded-xl border font-bold text-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${formData.cardType === 'DIGITAL_PASS'
+                ? 'bg-emerald-500/15 border-[#10b981] text-emerald-300'
+                : 'bg-[#0b090a] border-[#2b272a] text-[#adb5bd] hover:bg-[#221f21]'
                 }`}
             >
               <span>📱 Free Digital Pass (0 BD)</span>
@@ -4551,11 +4551,11 @@ function NewCustomerView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             <div>
-              <label className="block text-slate-700 font-bold mb-1">
+              <label className="block text-[#ced4da] font-bold mb-1">
                 Card Deposit (BHD - Custodial Trust)
               </label>
               <div className="relative flex items-center">
-                <span className="absolute left-3.5 font-bold text-slate-500 text-sm">BD</span>
+                <span className="absolute left-3.5 font-bold text-[#adb5bd] text-sm">BD</span>
                 <input
                   type="number"
                   step="0.500"
@@ -4564,14 +4564,14 @@ function NewCustomerView({
                   name="depositAmount"
                   value={formData.depositAmount}
                   onChange={handleChange}
-                  className={`w-full text-lg p-3 pl-12 border-2 rounded-lg outline-none font-bold font-mono transition-colors ${formData.cardType === 'DIGITAL_PASS'
-                    ? 'bg-slate-100 border-slate-200 text-slate-400'
-                    : 'bg-white border-slate-300 focus:border-blue-500 text-emerald-700'
+                  className={`w-full text-lg p-3 pl-12 border rounded-lg outline-none font-bold font-mono transition-colors ${formData.cardType === 'DIGITAL_PASS'
+                    ? 'bg-[#0b090a] border-[#2b272a] text-[#6c757d]'
+                    : 'bg-[#0b090a] border-[#383336] focus:border-[#10b981] text-emerald-400'
                     }`}
                   placeholder="3.000"
                 />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1 font-medium">
+              <p className="text-[11px] text-[#adb5bd] mt-1 font-medium">
                 {formData.cardType === 'DIGITAL_PASS'
                   ? 'Digital passes require 0 BD deposit.'
                   : 'Default 3.000 BD. 100% refundable upon card return in good condition.'}
@@ -4579,14 +4579,14 @@ function NewCustomerView({
             </div>
 
             <div>
-              <label className="block text-slate-700 font-bold mb-1">
+              <label className="block text-[#ced4da] font-bold mb-1">
                 Salary Payday (Day of Month)
               </label>
               <select
                 name="paydayDayOfMonth"
                 value={formData.paydayDayOfMonth}
                 onChange={(e) => setFormData(prev => ({ ...prev, paydayDayOfMonth: e.target.value }))}
-                className="w-full text-lg p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 font-bold text-slate-800 transition-colors cursor-pointer"
+                className="w-full text-lg p-3 bg-[#0b090a] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] font-bold text-[#f8f9fa] transition-colors cursor-pointer"
               >
                 <option value="25">25th of month</option>
                 <option value="26">26th of month</option>
@@ -4598,7 +4598,7 @@ function NewCustomerView({
                 <option value="5">5th of month</option>
                 <option value="10">10th of month</option>
               </select>
-              <p className="text-[11px] text-slate-500 mt-1 font-medium">
+              <p className="text-[11px] text-[#adb5bd] mt-1 font-medium">
                 For payday cash advances (Salfah) and debt collection alerts.
               </p>
             </div>
@@ -4607,9 +4607,9 @@ function NewCustomerView({
           {formData.cardType === 'PHYSICAL_NFC' && (
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="block text-slate-700 font-bold">NFC Khata Card (Touch to Tap)</label>
-                <span className="text-[11px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-ping"></span>
+                <label className="block text-[#ced4da] font-bold">NFC Khata Card (Touch to Tap)</label>
+                <span className="text-[11px] font-bold text-emerald-400 bg-[#221f21] border border-[#383336] px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
                   Antenna Active
                 </span>
               </div>
@@ -4617,21 +4617,21 @@ function NewCustomerView({
               {/* Active Card Pill / Conflict Warning / Tap Indicator */}
               {formData.cardUid ? (
                 <div className={`p-3.5 rounded-xl border mb-3 flex items-center justify-between ${cardStatus.status === 'conflict'
-                  ? 'bg-rose-50 border-rose-300 text-rose-900'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
                   }`}>
                   <div className="flex items-center gap-2.5">
                     <span className="text-xl">💳</span>
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-black text-sm">{formData.cardUid}</span>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${cardStatus.status === 'conflict' ? 'bg-rose-200 text-rose-800' : 'bg-emerald-200 text-emerald-800'
+                        <span className="font-mono font-black text-sm text-[#f8f9fa]">{formData.cardUid}</span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${cardStatus.status === 'conflict' ? 'bg-rose-500/25 text-rose-300' : 'bg-emerald-500/25 text-emerald-300'
                           }`}>
                           {cardStatus.status === 'conflict' ? 'Already in Use' : 'Card Verified'}
                         </span>
                       </div>
                       {cardStatus.message && (
-                        <p className={`text-xs mt-0.5 font-medium ${cardStatus.status === 'conflict' ? 'text-rose-700 font-bold' : 'text-emerald-700'
+                        <p className={`text-xs mt-0.5 font-medium ${cardStatus.status === 'conflict' ? 'text-rose-300 font-bold' : 'text-emerald-300'
                           }`}>
                           {cardStatus.message}
                         </p>
@@ -4644,21 +4644,21 @@ function NewCustomerView({
                       setFormData(prev => ({ ...prev, cardUid: '' }));
                       setCardStatus({ status: 'idle' });
                     }}
-                    className="text-xs font-bold text-slate-500 hover:text-rose-600 bg-white border border-slate-200 px-2.5 py-1.5 rounded-lg active:scale-95 cursor-pointer shadow-xs transition-colors"
+                    className="text-xs font-bold text-[#ced4da] hover:text-rose-400 bg-[#221f21] border border-[#383336] px-2.5 py-1.5 rounded-lg active:scale-95 cursor-pointer transition-colors"
                   >
                     Clear / Retap
                   </button>
                 </div>
               ) : (
-                <div className="p-3.5 mb-3 bg-blue-50 border-2 border-dashed border-blue-300 rounded-xl flex items-center justify-between text-blue-900">
+                <div className="p-3.5 mb-3 bg-[#0b090a] border border-dashed border-[#383336] rounded-xl flex items-center justify-between text-[#f8f9fa]">
                   <div className="flex items-center gap-2.5">
                     <span className="text-xl animate-bounce">📶</span>
                     <div>
-                      <p className="text-xs font-bold text-blue-900">Hold customer NFC card near SUNMI reader</p>
-                      <p className="text-[11px] text-blue-600">The UID will be automatically captured and verified instantly</p>
+                      <p className="text-xs font-bold text-[#f8f9fa]">Hold customer NFC card near SUNMI reader</p>
+                      <p className="text-[11px] text-[#adb5bd]">The UID will be automatically captured and verified instantly</p>
                     </div>
                   </div>
-                  <span className="text-[10px] font-black uppercase tracking-wider bg-blue-200/80 text-blue-800 px-2 py-1 rounded">
+                  <span className="text-[10px] font-black uppercase tracking-wider bg-[#221f21] border border-[#383336] text-emerald-400 px-2 py-1 rounded">
                     0ms Ready
                   </span>
                 </div>
@@ -4674,7 +4674,7 @@ function NewCustomerView({
                     setFormData(prev => ({ ...prev, cardUid: val }));
                     checkCard(val);
                   }}
-                  className="flex-1 text-base p-3 bg-white border-2 border-slate-300 rounded-lg outline-none focus:border-blue-500 font-mono"
+                  className="flex-1 text-base p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-lg outline-none focus:border-[#10b981] font-mono"
                   placeholder="Or type card UID manually (e.g. 04:8A:21:5A)..."
                 />
                 {lastScannedCardUid && formData.cardUid !== lastScannedCardUid && (
@@ -4685,7 +4685,7 @@ function NewCustomerView({
                       setFormData(prev => ({ ...prev, cardUid: uid }));
                       checkCard(uid);
                     }}
-                    className="px-4 bg-emerald-100 text-emerald-700 hover:bg-emerald-200 font-bold rounded-lg active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-xs"
+                    className="px-4 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 font-bold rounded-lg active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 text-xs"
                   >
                     <CheckCircle2 size={16} /> Link Last ({lastScannedCardUid})
                   </button>
@@ -4696,23 +4696,23 @@ function NewCustomerView({
         </div>
 
         {/* SECTION 4: Multi-Mess / Camp Accounts */}
-        <div className="bg-slate-50 p-5 rounded-xl border border-slate-200 space-y-2">
+        <div className="bg-[#161416] p-5 rounded-xl border border-[#2b272a] space-y-2">
           <div className="flex items-center justify-between">
-            <label className="block text-slate-700 font-bold">
+            <label className="block text-[#f8f9fa] font-bold">
               Enroll in Mess / Camp Accounts (Multiple Allowed)
             </label>
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/35 text-indigo-300">
               {selectedMessGroupIds.length} enrolled
             </span>
           </div>
-          <p className="text-[11px] text-slate-500">
+          <p className="text-[11px] text-[#adb5bd]">
             A single member can be enrolled into 2 or more communal mess accounts simultaneously.
           </p>
 
           {messGroupsList.length === 0 ? (
-            <p className="text-xs text-slate-400 italic">No mess groups available yet.</p>
+            <p className="text-xs text-[#6c757d] italic">No mess groups available yet.</p>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-white">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[#2b272a] rounded-xl bg-[#0b090a]">
               {messGroupsList.map((g) => {
                 const isEnrolled = selectedMessGroupIds.includes(g.id);
                 return (
@@ -4725,27 +4725,27 @@ function NewCustomerView({
                       );
                     }}
                     className={`p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${isEnrolled
-                      ? 'bg-purple-50 border-purple-400 text-purple-950 font-bold shadow-xs'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100/70 font-medium'
+                      ? 'bg-[#4f46e5]/20 border-[#4f46e5] text-[#f8f9fa] font-bold'
+                      : 'bg-[#161416] border-[#2b272a] text-[#ced4da] hover:bg-[#221f21] font-medium'
                       }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <div
                         className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${isEnrolled
-                          ? 'bg-purple-600 border-purple-600 text-white'
-                          : 'border-slate-300 bg-white'
+                          ? 'bg-[#4f46e5] border-[#4f46e5] text-white'
+                          : 'border-[#383336] bg-[#0b090a]'
                           }`}
                       >
                         {isEnrolled && <Check size={12} strokeWidth={3} />}
                       </div>
                       <div className="truncate">
-                        <div className="text-xs truncate">{g.group_name}</div>
-                        <div className="text-[10px] text-slate-400 font-normal">
+                        <div className="text-xs truncate text-[#f8f9fa]">{g.group_name}</div>
+                        <div className="text-[10px] text-[#adb5bd] font-normal">
                           {g.memberCount || 0} members
                         </div>
                       </div>
                     </div>
-                    <Users size={14} className={isEnrolled ? 'text-purple-600 shrink-0' : 'text-slate-300 shrink-0'} />
+                    <Users size={14} className={isEnrolled ? 'text-indigo-400 shrink-0' : 'text-[#6c757d] shrink-0'} />
                   </button>
                 );
               })}
@@ -4756,11 +4756,11 @@ function NewCustomerView({
       </div>
 
       {/* Sticky Save Button at the bottom */}
-      <div className="pt-4 border-t mt-auto">
+      <div className="pt-4 border-t border-[#2b272a] mt-auto">
         <button
           type="submit"
           disabled={!formData.name.trim() || isSubmitting}
-          className="w-full h-16 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-300 text-white font-bold text-xl rounded-xl active:scale-95 flex items-center justify-center gap-2 transition-all shadow-md cursor-pointer"
+          className="w-full h-16 bg-[#10b981] hover:bg-emerald-400 disabled:opacity-40 text-[#0b090a] font-black text-xl rounded-xl active:scale-95 flex items-center justify-center gap-2 transition-all cursor-pointer"
         >
           <Save size={24} /> {isSubmitting ? 'Creating...' : 'Create Khata Party'}
         </button>
@@ -5154,34 +5154,33 @@ function KhataEditModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[60] flex flex-col justify-start sm:justify-center items-center bg-black/80 p-2 sm:p-4 overflow-y-auto animate-in fade-in"
+      className="fixed inset-0 z-[60] flex flex-col justify-start sm:justify-center items-center bg-black/85 p-2 sm:p-4 overflow-y-auto animate-in fade-in"
     >
-      <div className="bg-slate-100 rounded-2xl sm:rounded-3xl shadow-2xl w-full max-w-3xl lg:max-w-4xl max-h-[96vh] sm:max-h-[92vh] overflow-hidden border border-slate-300 flex flex-col my-auto">
-        {/* Header - Fixed & Compact with Dual-Action (Back & Quick Save) for Sunmi Screens */}
-        <div className="bg-white px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-200 flex justify-between items-center shrink-0 gap-2">
+      <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] shadow-2xl w-full max-w-3xl lg:max-w-4xl max-h-[96vh] sm:max-h-[92vh] overflow-hidden border border-[#2b272a] flex flex-col my-auto">
+        {/* Header - Fixed & Compact */}
+        <div className="bg-[#161416] px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[#2b272a] flex justify-between items-center shrink-0 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={onClose}
-              className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border border-slate-200 shadow-2xs"
+              className="px-2.5 py-1.5 sm:px-3 sm:py-2 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all cursor-pointer flex items-center gap-1.5 shrink-0 border border-[#383336]"
               title="Close and return"
             >
               <ArrowLeft size={18} />
               <span>Back</span>
             </button>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-black text-slate-800 truncate">Edit Khata Customer</h2>
-              <p className="text-[10px] sm:text-xs text-slate-500 font-mono truncate">ID: {customer.id.slice(0, 16)}...</p>
+              <h2 className="text-base sm:text-lg font-black text-[#f8f9fa] truncate">Edit Khata Customer</h2>
+              <p className="text-[10px] sm:text-xs text-[#adb5bd] font-mono truncate">ID: {customer.id.slice(0, 16)}...</p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Quick Save in Header: immediately reachable even when keyboard covers bottom */}
             <button
               type="button"
               onClick={handleSave}
               disabled={isSaving || !name.trim()}
-              className="px-3.5 sm:px-4 py-1.5 sm:py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black text-xs sm:text-sm rounded-xl active:scale-95 transition-all shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="px-3.5 sm:px-4 py-1.5 sm:py-2 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] font-black text-xs sm:text-sm rounded-xl active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               title="Save Changes"
             >
               <Save size={16} />
@@ -5190,7 +5189,7 @@ function KhataEditModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 sm:p-2 bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-600 rounded-xl active:scale-95 transition-transform cursor-pointer shrink-0 border border-slate-200"
+              className="p-1.5 sm:p-2 bg-[#221f21] hover:bg-[#2b272a] text-[#adb5bd] hover:text-[#f8f9fa] rounded-full active:scale-95 transition-transform cursor-pointer shrink-0 border border-[#383336]"
               title="Close"
             >
               <X size={18} />
@@ -5202,61 +5201,61 @@ function KhataEditModal({
         <div className="p-3 sm:p-5 overflow-y-auto flex-1 overscroll-contain">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 items-start">
             {/* LEFT COLUMN: Customer Personal & Contact Info */}
-            <div className="space-y-3 bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-2xs">
-              <div className="border-b border-slate-100 pb-2">
-                <span className="text-xs font-black uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                  <User size={14} className="text-emerald-600" />
+            <div className="space-y-3 bg-[#161416] p-3.5 sm:p-4 rounded-2xl border border-[#2b272a]">
+              <div className="border-b border-[#2b272a] pb-2">
+                <span className="text-xs font-black uppercase tracking-wider text-[#adb5bd] flex items-center gap-1.5">
+                  <User size={14} className="text-emerald-400" />
                   Account Details
                 </span>
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold text-xs sm:text-sm mb-1">Customer Name *</label>
+                <label className="block text-[#ced4da] font-bold text-xs sm:text-sm mb-1">Customer Name *</label>
                 <input
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Ali Ahmed"
-                  className="w-full text-base p-2.5 sm:p-3 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 font-bold transition-all shadow-2xs"
+                  className="w-full text-base p-2.5 sm:p-3 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] font-bold transition-all"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold text-xs sm:text-sm mb-1">Phone Number</label>
+                <label className="block text-[#ced4da] font-bold text-xs sm:text-sm mb-1">Phone Number</label>
                 <input
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="e.g. 39991234"
-                  className="w-full text-sm sm:text-base p-2.5 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 transition-all font-mono shadow-2xs"
+                  className="w-full text-sm sm:text-base p-2.5 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] transition-all font-mono"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-slate-700 font-bold text-xs mb-1">CPR / ID</label>
+                  <label className="block text-[#ced4da] font-bold text-xs mb-1">CPR / ID</label>
                   <input
                     type="text"
                     value={cpr}
                     onChange={(e) => setCpr(e.target.value)}
                     placeholder="Bahrain CPR"
-                    className="w-full text-xs sm:text-sm p-2 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 transition-all font-mono shadow-2xs"
+                    className="w-full text-xs sm:text-sm p-2 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] transition-all font-mono"
                   />
                 </div>
                 <div>
-                  <label className="block text-slate-700 font-bold text-xs mb-1">Batch / Area</label>
+                  <label className="block text-[#ced4da] font-bold text-xs mb-1">Batch / Area</label>
                   <input
                     type="text"
                     value={batchNo}
                     onChange={(e) => setBatchNo(e.target.value)}
                     placeholder="Zone / Batch"
-                    className="w-full text-xs sm:text-sm p-2 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 transition-all shadow-2xs"
+                    className="w-full text-xs sm:text-sm p-2 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] transition-all"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-700 font-bold text-xs sm:text-sm mb-1">
+                <label className="block text-[#ced4da] font-bold text-xs sm:text-sm mb-1">
                   Hard Credit Limit (BHD)
                 </label>
                 <input
@@ -5265,48 +5264,48 @@ function KhataEditModal({
                   value={creditLimit}
                   onChange={(e) => setCreditLimit(e.target.value)}
                   placeholder="e.g. 30.000"
-                  className="w-full text-sm sm:text-base p-2 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 font-mono transition-all font-bold shadow-2xs"
+                  className="w-full text-sm sm:text-base p-2 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] font-mono transition-all font-bold"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">POS freezes sales when debt exceeds limit without Manager PIN.</p>
+                <p className="text-[10px] text-[#adb5bd] mt-1">POS freezes sales when debt exceeds limit without Manager PIN.</p>
               </div>
             </div>
 
             {/* RIGHT COLUMN: Financial Standing & Communal Mess */}
             <div className="space-y-3">
               {/* Balance Card */}
-              <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 flex justify-between items-center shadow-2xs">
+              <div className="bg-[#161416] p-3.5 sm:p-4 rounded-2xl border border-[#2b272a] flex justify-between items-center">
                 <div>
-                  <span className="text-[11px] text-slate-500 font-black uppercase tracking-wider block">Current Balance</span>
-                  <p className="text-[10px] text-slate-400 mt-0.5">
+                  <span className="text-[11px] text-[#adb5bd] font-black uppercase tracking-wider block">Current Balance</span>
+                  <p className="text-[10px] text-[#6c757d] mt-0.5">
                     {Number(customer.currentBalance ?? customer.balance ?? 0) > 0
                       ? 'Must be zero balance to archive/delete'
                       : 'Zero balance: eligible for archive'}
                   </p>
                 </div>
-                <div className={`text-xl sm:text-2xl font-black ${Number(customer.currentBalance ?? customer.balance ?? 0) > 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                <div className={`text-xl sm:text-2xl font-black ${Number(customer.currentBalance ?? customer.balance ?? 0) > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                   BD {Number(customer.currentBalance ?? customer.balance ?? 0).toFixed(3)}
                 </div>
               </div>
 
               {/* Communal Mess Accounts Membership */}
-              <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 space-y-2 shadow-2xs">
+              <div className="bg-[#161416] p-3.5 sm:p-4 rounded-2xl border border-[#2b272a] space-y-2">
                 <div className="flex items-center justify-between">
-                  <label className="block text-slate-700 font-bold text-xs sm:text-sm flex items-center gap-1.5">
-                    <Users size={14} className="text-purple-600" />
+                  <label className="block text-[#f8f9fa] font-bold text-xs sm:text-sm flex items-center gap-1.5">
+                    <Users size={14} className="text-indigo-400" />
                     Communal Mess / Camp Accounts
                   </label>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/35">
                     {selectedMessGroupIds.length} enrolled
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-500">
+                <p className="text-[10px] text-[#adb5bd]">
                   Select communal mess rooms this customer belongs to:
                 </p>
 
                 {messGroupsList.length === 0 ? (
-                  <p className="text-xs text-slate-400 italic py-2">No mess groups available.</p>
+                  <p className="text-xs text-[#6c757d] italic py-2">No mess groups available.</p>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50 overscroll-contain">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-1 border border-[#2b272a] rounded-xl bg-[#0b090a] overscroll-contain">
                     {messGroupsList.map((g) => {
                       const isEnrolled = selectedMessGroupIds.includes(g.id);
                       return (
@@ -5319,27 +5318,27 @@ function KhataEditModal({
                             );
                           }}
                           className={`p-2 rounded-xl border text-left transition flex items-center justify-between gap-1.5 cursor-pointer ${isEnrolled
-                            ? 'bg-purple-50 border-purple-400 text-purple-950 font-bold shadow-2xs'
-                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100/70 font-medium'
+                            ? 'bg-[#4f46e5]/20 border-[#4f46e5] text-[#f8f9fa] font-bold'
+                            : 'bg-[#161416] border-[#2b272a] text-[#ced4da] hover:bg-[#221f21] font-medium'
                             }`}
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
                             <div
                               className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${isEnrolled
-                                ? 'bg-purple-600 border-purple-600 text-white'
-                                : 'border-slate-300 bg-white'
+                                ? 'bg-[#4f46e5] border-[#4f46e5] text-white'
+                                : 'border-[#383336] bg-[#0b090a]'
                                 }`}
                             >
                               {isEnrolled && <Check size={12} strokeWidth={3} />}
                             </div>
                             <div className="truncate">
-                              <div className="text-xs truncate">{g.group_name}</div>
-                              <div className="text-[9px] text-slate-400 font-normal">
+                              <div className="text-xs truncate text-[#f8f9fa]">{g.group_name}</div>
+                              <div className="text-[9px] text-[#adb5bd] font-normal">
                                 {g.memberCount || 0} members
                               </div>
                             </div>
                           </div>
-                          <Users size={12} className={isEnrolled ? 'text-purple-600 shrink-0' : 'text-slate-300 shrink-0'} />
+                          <Users size={12} className={isEnrolled ? 'text-indigo-400 shrink-0' : 'text-[#6c757d] shrink-0'} />
                         </button>
                       );
                     })}
@@ -5349,47 +5348,47 @@ function KhataEditModal({
 
               {/* NFC Card info if exists */}
               {customer.cardUid && (
-                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
-                  <span className="text-slate-500 font-medium">Bound NFC Card:</span>
-                  <span className="font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                <div className="bg-[#161416] p-2.5 rounded-xl border border-[#2b272a] flex items-center justify-between text-xs">
+                  <span className="text-[#adb5bd] font-medium">Bound NFC Card:</span>
+                  <span className="font-mono font-bold text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/35">
                     💳 {customer.cardUid}
                   </span>
                 </div>
               )}
 
               {/* Security Deposit Management for Existing Customer */}
-              <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 space-y-3 shadow-2xs">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <label className="block text-slate-800 font-bold text-xs sm:text-sm flex items-center gap-1.5">
-                    <ShieldCheck size={16} className="text-emerald-600" />
+              <div className="bg-[#161416] p-3.5 sm:p-4 rounded-2xl border border-[#2b272a] space-y-3">
+                <div className="flex items-center justify-between border-b border-[#2b272a] pb-2">
+                  <label className="block text-[#f8f9fa] font-bold text-xs sm:text-sm flex items-center gap-1.5">
+                    <ShieldCheck size={16} className="text-emerald-400" />
                     <span>Security Deposit Management</span>
                   </label>
                   {depositStatus === 'IN_CREDIT' || depositStatus === 'DEFERRED_CREDIT' || depositStatus === 'DEFERRED_PAYDAY' || (parseFloat(depositAmount) > 0 && depositStatus !== 'HELD' && depositStatus !== 'REFUNDED' && depositStatus !== 'NONE') ? (
-                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-300">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/35">
                       IN CREDIT (DUE)
                     </span>
                   ) : depositStatus === 'HELD' ? (
-                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-300">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
                       HELD IN TRUST
                     </span>
                   ) : (
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 border border-slate-200">
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#221f21] text-[#adb5bd] border border-[#383336]">
                       NO DEPOSIT
                     </span>
                   )}
                 </div>
 
                 <div>
-                  <label className="block text-slate-600 font-bold text-xs mb-1">Deposit Amount (BHD)</label>
+                  <label className="block text-[#ced4da] font-bold text-xs mb-1">Deposit Amount (BHD)</label>
                   <input
                     type="number"
                     step="0.5"
                     value={depositAmount}
                     onChange={(e) => setDepositAmount(e.target.value)}
                     disabled={isProcessingDeposit}
-                    className="w-full text-sm p-2 bg-slate-50 focus:bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-emerald-500 font-mono font-bold"
+                    className="w-full text-sm p-2 bg-[#0b090a] text-[#f8f9fa] border border-[#383336] rounded-xl outline-none focus:border-[#10b981] font-mono font-bold"
                   />
-                  <p className="text-[10px] text-slate-500 mt-1">Standard physical NFC card deposit is BD 3.000.</p>
+                  <p className="text-[10px] text-[#adb5bd] mt-1">Standard physical NFC card deposit is BD 3.000.</p>
                 </div>
 
                 {/* Action Buttons */}
@@ -5399,30 +5398,30 @@ function KhataEditModal({
                     disabled={isProcessingDeposit || depositStatus === 'HELD'}
                     onClick={() => handleChargeDepositAction('CHARGE_CREDIT')}
                     className={`p-2.5 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition active:scale-95 ${depositStatus === 'IN_CREDIT'
-                      ? 'bg-amber-100 border-amber-400 text-amber-950 font-black'
-                      : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900'
+                      ? 'bg-[#4f46e5]/20 border-[#4f46e5] text-[#f8f9fa] font-black'
+                      : 'bg-[#221f21] hover:bg-[#2b272a] border-[#383336] text-[#ced4da]'
                       }`}
                     title="Charge deposit to customer credit tab. Collected when customer pays credit debt."
                   >
                     <div className="flex items-center gap-1">
-                      <CreditCard size={14} className="text-amber-700" />
+                      <CreditCard size={14} className="text-indigo-400" />
                       <span>+ Charge to Credit</span>
                     </div>
-                    <span className="text-[9px] text-amber-700 font-normal">Collect with tab payment</span>
+                    <span className="text-[9px] text-[#adb5bd] font-normal">Collect with tab payment</span>
                   </button>
 
                   <button
                     type="button"
                     disabled={isProcessingDeposit || depositStatus === 'HELD'}
                     onClick={() => handleChargeDepositAction('COLLECT_CASH')}
-                    className="p-2.5 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition active:scale-95"
+                    className="p-2.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition active:scale-95"
                     title="Collect deposit in cash now at counter"
                   >
                     <div className="flex items-center gap-1">
-                      <ShieldCheck size={14} className="text-emerald-700" />
+                      <ShieldCheck size={14} className="text-emerald-400" />
                       <span>💵 Collect in Cash</span>
                     </div>
-                    <span className="text-[9px] text-emerald-700 font-normal">Paid upfront at till</span>
+                    <span className="text-[9px] text-emerald-300/80 font-normal">Paid upfront at till</span>
                   </button>
                 </div>
 
@@ -5432,14 +5431,14 @@ function KhataEditModal({
                     disabled={isProcessingDeposit || Number(customer.currentBalance ?? customer.balance ?? 0) > 0}
                     onClick={() => handleChargeDepositAction('REFUND')}
                     className={`w-full p-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${Number(customer.currentBalance ?? customer.balance ?? 0) > 0
-                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                      : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-300 cursor-pointer active:scale-95'
+                      ? 'bg-[#221f21] text-[#6c757d] border-[#2b272a] cursor-not-allowed'
+                      : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35 cursor-pointer active:scale-95'
                       }`}
                     title={Number(customer.currentBalance ?? customer.balance ?? 0) > 0 ? 'Debt must be 0 to refund deposit' : 'Refund deposit upon card return'}
                   >
-                    <span>💸 Refund Deposit in Cash</span>
+                    <span>Refund Deposit in Cash</span>
                     {Number(customer.currentBalance ?? customer.balance ?? 0) > 0 && (
-                      <span className="text-[9px] text-slate-400 font-normal">(Blocked: owes debt)</span>
+                      <span className="text-[9px] text-[#adb5bd] font-normal">(Blocked: owes debt)</span>
                     )}
                   </button>
                 )}
@@ -5448,12 +5447,12 @@ function KhataEditModal({
           </div>
         </div>
 
-        {/* Sticky Action Footer: ALWAYS visible & accessible with 3 clear choices */}
-        <div className="p-2.5 sm:p-3 bg-white border-t border-slate-200 flex items-center gap-2 sm:gap-3 shrink-0 shadow-lg">
+        {/* Sticky Action Footer */}
+        <div className="p-2.5 sm:p-3 bg-[#161416] border-t border-[#2b272a] flex items-center gap-2 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 min-h-[44px] sm:min-h-[48px] bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-700 font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all border border-slate-300 flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs"
+            className="flex-1 min-h-[44px] sm:min-h-[48px] bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] font-bold text-xs sm:text-sm rounded-xl active:scale-95 transition-all border border-[#383336] flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <ArrowLeft size={16} />
             <span>Cancel</span>
@@ -5462,7 +5461,7 @@ function KhataEditModal({
             type="button"
             onClick={handleDeleteClick}
             disabled={isDeleting}
-            className="flex-1 min-h-[44px] sm:min-h-[48px] bg-red-50 hover:bg-red-100 active:bg-red-200 border border-red-300 text-red-700 font-black text-xs sm:text-sm rounded-xl active:scale-95 transition-all shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="flex-1 min-h-[44px] sm:min-h-[48px] bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 font-black text-xs sm:text-sm rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Trash2 size={16} />
             <span>{isDeleting ? 'Archiving...' : 'Delete'}</span>
@@ -5471,7 +5470,7 @@ function KhataEditModal({
             type="button"
             onClick={handleSave}
             disabled={isSaving || !name.trim()}
-            className="flex-[2] min-h-[44px] sm:min-h-[48px] bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-black text-sm sm:text-base rounded-xl active:scale-95 transition-all shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            className="flex-[2] min-h-[44px] sm:min-h-[48px] bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] font-black text-sm sm:text-base rounded-xl active:scale-95 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Save size={18} />
             <span>{isSaving ? 'Saving...' : 'Save Changes'}</span>
@@ -5481,24 +5480,24 @@ function KhataEditModal({
         {/* Manager PIN Modal (9999) */}
         {showPinModal && (
           <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-2 sm:p-4 animate-in fade-in">
-            <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-2xl w-full max-w-sm text-center border-2 border-red-300 max-h-[95dvh] overflow-y-auto">
-              <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto mb-2.5 shadow-inner">
+            <div className="bg-[#0b090a] text-[#f8f9fa] rounded-3xl p-5 sm:p-6 shadow-2xl w-full max-w-sm text-center border border-[#2b272a] max-h-[95dvh] overflow-y-auto">
+              <div className="w-14 h-14 bg-rose-500/15 text-rose-400 border border-rose-500/35 rounded-full flex items-center justify-center mx-auto mb-2.5">
                 <ShieldAlert size={28} />
               </div>
-              <h4 className="text-xl sm:text-2xl font-black text-slate-800">Manager Authorization</h4>
-              <p className="text-xs text-slate-500 mt-1 mb-3 leading-relaxed">
-                Enter Manager PIN to authorize soft-deletion of account <strong>{customer.name}</strong>.
+              <h4 className="text-xl sm:text-2xl font-black text-[#f8f9fa]">Manager Authorization</h4>
+              <p className="text-xs text-[#adb5bd] mt-1 mb-3 leading-relaxed">
+                Enter Manager PIN to authorize soft-deletion of account <strong className="text-[#f8f9fa]">{customer.name}</strong>.
               </p>
 
               {/* Masked PIN Display */}
-              <div className="bg-slate-100 border-2 border-slate-300 rounded-2xl py-2.5 px-4 mb-2.5">
-                <div className="text-2xl sm:text-3xl font-mono tracking-widest text-slate-900 font-black min-h-[32px] flex items-center justify-center">
-                  {pinInput ? '•'.repeat(pinInput.length) : <span className="text-slate-400 text-base tracking-normal">Enter 4-Digit PIN</span>}
+              <div className="bg-[#161416] border border-[#383336] rounded-2xl py-2.5 px-4 mb-2.5">
+                <div className="text-2xl sm:text-3xl font-mono tracking-widest text-[#f8f9fa] font-black min-h-[32px] flex items-center justify-center">
+                  {pinInput ? '•'.repeat(pinInput.length) : <span className="text-[#6c757d] text-base tracking-normal">Enter 4-Digit PIN</span>}
                 </div>
               </div>
 
               {pinError && (
-                <div className="text-red-600 text-xs sm:text-sm font-bold mb-2.5 bg-red-50 py-1.5 px-3 rounded-lg border border-red-200">
+                <div className="text-rose-300 text-xs sm:text-sm font-bold mb-2.5 bg-rose-500/15 py-1.5 px-3 rounded-lg border border-rose-500/35">
                   {pinError}
                 </div>
               )}
@@ -5525,7 +5524,7 @@ function KhataEditModal({
                         }
                       }
                     }}
-                    className="h-12 sm:h-14 bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-800 font-black text-xl rounded-xl active:scale-90 transition-transform cursor-pointer border border-slate-200 shadow-2xs"
+                    className="h-12 sm:h-14 bg-[#161416] hover:bg-[#221f21] text-[#f8f9fa] font-black text-xl rounded-xl active:scale-90 transition-transform cursor-pointer border border-[#2b272a]"
                   >
                     {k}
                   </button>
@@ -5536,14 +5535,14 @@ function KhataEditModal({
                 <button
                   type="button"
                   onClick={() => setShowPinModal(false)}
-                  className="flex-1 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold rounded-xl active:scale-95 transition-all cursor-pointer text-sm sm:text-base min-h-[48px]"
+                  className="flex-1 py-3 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] font-bold rounded-xl active:scale-95 transition-all cursor-pointer text-sm sm:text-base min-h-[48px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={() => handleVerifyPinAndDelete(pinInput)}
-                  className="flex-1 py-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl active:scale-95 transition-all cursor-pointer text-sm sm:text-base shadow-sm min-h-[48px]"
+                  className="flex-1 py-3 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl active:scale-95 transition-all cursor-pointer text-sm sm:text-base min-h-[48px]"
                 >
                   Confirm Delete
                 </button>

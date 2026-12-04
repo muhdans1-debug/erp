@@ -135,44 +135,44 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
+      <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] shadow-2xl max-w-md w-full border border-[#2b272a] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="bg-gradient-to-r from-indigo-900 to-indigo-800 text-white p-5 flex items-center justify-between">
+        <div className="bg-[#161416] border-b border-[#2b272a] text-[#f8f9fa] p-5 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-white/10 flex items-center justify-center text-indigo-200">
-              <BookOpen size={22} />
+            <div className="w-10 h-10 rounded-xl bg-[#4f46e5]/20 border border-[#4f46e5]/40 flex items-center justify-center text-indigo-400">
+              <BookOpen size={20} />
             </div>
             <div>
-              <h3 className="font-black text-lg">Add Book Balance</h3>
-              <p className="text-xs text-indigo-200 font-medium">Physical Ledger Migration to Khata</p>
+              <h3 className="font-black text-lg text-[#f8f9fa]">Add Book Balance</h3>
+              <p className="text-xs text-[#adb5bd] font-medium">Physical Ledger Migration to Khata</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer"
+            className="w-8 h-8 rounded-full bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#adb5bd] hover:text-[#f8f9fa] flex items-center justify-center transition cursor-pointer"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Customer Identity Banner */}
-        <div className="bg-slate-50 border-b border-slate-200 px-5 py-3.5 flex items-center justify-between">
+        <div className="bg-[#161416] border-b border-[#2b272a] px-5 py-3.5 flex items-center justify-between">
           <div>
-            <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Customer</span>
-            <span className="font-black text-slate-900 text-sm">{customer.name}</span>
-            {customer.phone && <span className="text-xs text-slate-500 ml-2 font-mono">{customer.phone}</span>}
+            <span className="text-[10px] uppercase font-bold tracking-wider text-[#adb5bd] block">Customer</span>
+            <span className="font-black text-[#f8f9fa] text-sm">{customer.name}</span>
+            {customer.phone && <span className="text-xs text-[#adb5bd] ml-2 font-mono">{customer.phone}</span>}
           </div>
           <div className="text-right">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">Current Balance</span>
-            <span className="font-mono font-black text-sm text-slate-800">BD {currentBalance.toFixed(3)}</span>
+            <span className="text-[10px] uppercase font-bold tracking-wider text-[#adb5bd] block">Current Balance</span>
+            <span className="font-mono font-black text-sm text-[#f8f9fa]">BD {currentBalance.toFixed(3)}</span>
           </div>
         </div>
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {errorMessage && (
-            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs flex items-center gap-2">
+            <div className="p-3 bg-rose-500/15 border border-rose-500/35 text-rose-300 rounded-xl text-xs flex items-center gap-2">
               <AlertCircle size={16} className="shrink-0" />
               <span>{errorMessage}</span>
             </div>
@@ -180,7 +180,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
 
           {/* Amount Input */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
+            <label className="block text-xs font-bold text-[#adb5bd] mb-1.5 uppercase tracking-wider">
               Amount to Add (BD) *
             </label>
             <input
@@ -193,7 +193,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0.000"
-              className="w-full text-2xl font-black font-mono px-4 py-3 bg-white border-2 border-slate-300 rounded-2xl focus:border-indigo-600 focus:outline-none transition"
+              className="w-full text-2xl font-black font-mono px-4 py-3 bg-[#161416] text-[#f8f9fa] border border-[#383336] rounded-2xl focus:border-[#4f46e5] focus:outline-none transition"
             />
             {/* Quick Increment Chips */}
             <div className="flex gap-2 mt-2">
@@ -202,7 +202,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
                   type="button"
                   key={inc}
                   onClick={() => handleQuickAdd(inc)}
-                  className="flex-1 py-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 border border-slate-200 text-slate-700 text-xs font-bold rounded-xl transition cursor-pointer"
+                  className="flex-1 py-1.5 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] hover:border-[#4f46e5] text-[#f8f9fa] text-xs font-bold rounded-xl transition cursor-pointer"
                 >
                   +{inc} BD
                 </button>
@@ -212,7 +212,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
 
           {/* Book Reference & Notes */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider">
+            <label className="block text-xs font-bold text-[#adb5bd] mb-1.5 uppercase tracking-wider">
               Reference / Notebook Page
             </label>
             <input
@@ -220,14 +220,14 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
               value={reference}
               onChange={(e) => setReference(e.target.value)}
               placeholder="e.g. Page 14 Red Notebook, Carried Forward"
-              className="w-full text-xs font-medium px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl focus:border-indigo-600 focus:outline-none transition"
+              className="w-full text-xs font-medium px-3.5 py-2.5 bg-[#161416] text-[#f8f9fa] border border-[#383336] rounded-xl focus:border-[#4f46e5] focus:outline-none transition"
             />
           </div>
 
           {/* Manager PIN */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wider flex items-center gap-1">
-              <ShieldCheck size={14} className="text-indigo-600" />
+            <label className="block text-xs font-bold text-[#adb5bd] mb-1.5 uppercase tracking-wider flex items-center gap-1">
+              <ShieldCheck size={14} className="text-indigo-400" />
               <span>Manager Authorization PIN</span>
             </label>
             <input
@@ -236,28 +236,28 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
               value={managerPin}
               onChange={(e) => setManagerPin(e.target.value)}
               placeholder="1234"
-              className="w-full text-xs font-mono font-bold px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl focus:border-indigo-600 focus:outline-none transition"
+              className="w-full text-xs font-mono font-bold px-3.5 py-2.5 bg-[#161416] text-[#f8f9fa] border border-[#383336] rounded-xl focus:border-[#4f46e5] focus:outline-none transition"
             />
           </div>
 
           {/* Impact Preview Card */}
-          <div className="p-3.5 bg-indigo-50/70 border border-indigo-200 rounded-2xl flex items-center justify-between">
+          <div className="p-3.5 bg-[#161416] border border-[#4f46e5]/40 rounded-2xl flex items-center justify-between">
             <div>
-              <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider block">New Updated Balance</span>
-              <span className="text-xs text-indigo-900 font-medium">BD {currentBalance.toFixed(3)} + BD {(validAmount ? parsedAmount : 0).toFixed(3)}</span>
+              <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider block">New Updated Balance</span>
+              <span className="text-xs text-[#ced4da] font-medium">BD {currentBalance.toFixed(3)} + BD {(validAmount ? parsedAmount : 0).toFixed(3)}</span>
             </div>
-            <span className="text-lg font-black font-mono text-indigo-900">
+            <span className="text-lg font-black font-mono text-[#f8f9fa]">
               BD {newBalance.toFixed(3)}
             </span>
           </div>
 
           {/* Thermal Slip Checkbox */}
-          <label className="flex items-center gap-2 text-xs font-medium text-slate-600 cursor-pointer pt-1">
+          <label className="flex items-center gap-2 text-xs font-medium text-[#adb5bd] cursor-pointer pt-1">
             <input
               type="checkbox"
               checked={printSlip}
               onChange={(e) => setPrintSlip(e.target.checked)}
-              className="rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4"
+              className="rounded accent-[#4f46e5] w-4 h-4"
             />
             <span>Print 58mm verification slip for customer signature</span>
           </label>
@@ -268,14 +268,14 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
-              className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-2xl transition cursor-pointer"
+              className="flex-1 py-3 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#f8f9fa] text-xs font-bold rounded-2xl transition cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting || !validAmount}
-              className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-black rounded-2xl shadow-md transition cursor-pointer flex items-center justify-center gap-1.5"
+              className="flex-1 py-3 bg-[#4f46e5] hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-black rounded-2xl transition cursor-pointer flex items-center justify-center gap-1.5"
             >
               {isSubmitting ? (
                 <span>Adding...</span>

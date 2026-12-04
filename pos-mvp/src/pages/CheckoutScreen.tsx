@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense, useDeferredValue } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { Search, Plus, PlusCircle, MinusCircle, Trash2, Wifi, HardDrive, RefreshCw, ScanLine, ShoppingCart, UserPlus, Lock, Unlock, Truck, Receipt, Banknote, FileText, Printer, X, Tag, RotateCcw, Coins, Settings, CreditCard, Radio, Users, Monitor, Smartphone, Laptop, ChevronDown, Maximize2, Menu, Bell } from 'lucide-react';
+import { Plus, PlusCircle, Trash2, RefreshCw, HardDrive, ShoppingCart, UserPlus, Lock, Unlock, Truck, Receipt, Banknote, FileText, Printer, X, Tag, RotateCcw, Settings, CreditCard, Radio, Users, Menu, Bell } from 'lucide-react';
 import { printFullReceipt, printKhataStatement, printRefundReceipt } from '../utils/printer';
 import { openCashDrawer } from '../services/cashDrawerService';
 import { processSecureRefund } from '../services/salesService';
@@ -40,10 +40,10 @@ const PrinterStyleConfigModal = lazy(() => import('../components/PrinterStyleCon
 
 import { QuickCategory, DEFAULT_CATEGORIES } from '../types/quickCategories';
 import PaymentModal from '../components/PaymentModal';
+import CreditCheckoutModal from '../components/CreditCheckoutModal';
 import { saveRecentSale, getLastSale } from '../services/recentSalesService';
 import PredictiveOmniPad, { DEFAULT_OMNI_ITEMS, OmniItem } from '../components/PredictiveOmniPad';
 import CartTable from '../components/CartTable';
-import LiveTypedBufferBar from '../components/LiveTypedBufferBar';
 import PosKeypadOverlay from '../components/PosKeypadOverlay';
 import F12SearchOverlay from '../components/F12SearchOverlay';
 import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL } from '../utils/apiConfig';
@@ -109,51 +109,6 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [emergencyPinInput, setEmergencyPinInput] = useState('');
   const [emergencyPinError, setEmergencyPinError] = useState(false);
 
-  // Dynamic Multi-Terminal Fleet Switcher (T1 Sunmi, T2 F100, T3 Desktop 1, T4 Desktop 2, M1/M2 Mobile Phones)
-  const [currentTerminal, setCurrentTerminal] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      const tid = localStorage.getItem('terminal_id');
-      if (tid === 'T1' || tid === 'T2' || tid === 'T3' || tid === 'T4' || tid === 'M1' || tid === 'M2') return tid;
-      if (tid === 'LAPTOP-01' || tid === 'WEB-POS') return 'T3';
-      if (tid === 'LAPTOP-02' || tid === 'WEB-POS-2' || tid === '4') return 'T4';
-      if (tid === 'PHONE-01' || tid === 'MOBILE-01') return 'M1';
-      if (tid === 'PHONE-02' || tid === 'MOBILE-02') return 'M2';
-      const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
-      const isNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
-      return isMobile && !isNative ? 'M1' : (!isMobile && !isNative) ? 'T3' : 'T1';
-    }
-    return 'T3';
-  });
-  const [showTerminalMenu, setShowTerminalMenu] = useState(false);
-
-  const handleSwitchTerminal = (targetId: 'T1' | 'T2' | 'T3' | 'T4' | 'M1' | 'M2') => {
-    localStorage.setItem('terminal_id', targetId);
-    localStorage.setItem('REGISTER_PREFIX', targetId);
-    setCurrentTerminal(targetId);
-    setShowTerminalMenu(false);
-    window.dispatchEvent(new CustomEvent('terminal-switched', { detail: { terminalId: targetId } }));
-    window.dispatchEvent(new CustomEvent('sunmi-cart-broadcast', {
-      detail: { cart, total, customer, activeCartId, terminalId: targetId }
-    }));
-    const label = targetId === 'T1' ? 'Counter 1 (Sunmi D2 Mini)' :
-      targetId === 'T2' ? 'Counter 2 (Feitian F100)' :
-        targetId === 'T3' ? 'Counter 3 (Desktop Web POS 1)' :
-          targetId === 'T4' ? 'Counter 4 (Desktop Web POS 2)' :
-            targetId === 'M1' ? 'Floor Phone 1 (Mobile Web POS)' :
-              'Floor Phone 2 (Mobile Web POS)';
-    showToast(`⚡ Active Register set to: ${label}`, 'info');
-  };
-
-  useEffect(() => {
-    const onSwitched = (e: any) => {
-      if (e?.detail?.terminalId) {
-        setCurrentTerminal(e.detail.terminalId);
-      }
-    };
-    window.addEventListener('terminal-switched', onSwitched);
-    return () => window.removeEventListener('terminal-switched', onSwitched);
-  }, []);
-
   const [catalog, setCatalog] = useState<Product[]>(DEFAULT_PRODUCTS);
 
   // 🛒 Decoupled Global Zustand Cart Store via useCheckoutProcessor
@@ -162,11 +117,16 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     carts,
     activeCartId,
     activeCart,
+    customer,
     cartTotals,
     clearCart: storeClearCart,
     addNewTab: storeAddNewTab,
     closeTab: storeCloseTab,
-    setActiveCartId
+    setActiveCartId,
+    setCustomer,
+    attachNfcCustomerSmart,
+    refreshCustomerAcrossCarts,
+    updateCustomersAcrossCarts
   } = useCheckoutProcessor();
 
   // Tab Management Functions bound to global store
@@ -181,14 +141,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const closeTab = (idToClose: string, e?: React.MouseEvent) => {
     e?.stopPropagation(); // Prevent clicking tab underneath X
     storeCloseTab(idToClose);
-    if (carts.length <= 1) {
-      setCustomer(null);
-    }
   };
 
   const clearActiveCart = () => {
     storeClearCart();
-    setCustomer(null);
     setIsReturnMode(false);
   };
   const [apiBase, setApiBase] = useState<string>(() => {
@@ -203,10 +159,6 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     initPushNotifications().catch(() => { });
     const perm = getNotificationPermissionStatus();
     setNotifPermission(perm);
-    const dismissed = typeof localStorage !== 'undefined' && localStorage.getItem('dismiss_notif_banner') === 'true';
-    if (perm !== 'granted' && perm !== 'unsupported' && !dismissed) {
-      setShowNotifBanner(true);
-    }
 
     const onTx = (e: any) => {
       const payload = e?.detail;
@@ -293,9 +245,30 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const {
     pendingCount: offlinePendingCount,
     isDraining: isDrainingOfflineSales,
+    lastError: offlineSyncError,
     drainQueue: drainOfflineQueue,
     updatePendingCount: updateOfflinePendingCount,
+    getQueueDetails,
+    dismissQueueItem,
   } = useOfflineSync(apiBase);
+
+  const [showQueueModal, setShowQueueModal] = useState(false);
+  const [queueDetails, setQueueDetails] = useState<{
+    sales: any[];
+    settlements: any[];
+    products: any[];
+    khataEvents: any[];
+  }>({ sales: [], settlements: [], products: [], khataEvents: [] });
+
+  const refreshQueueDetails = useCallback(async () => {
+    const details = await getQueueDetails();
+    setQueueDetails(details);
+  }, [getQueueDetails]);
+
+  const openQueueInspector = useCallback(async () => {
+    await refreshQueueDetails();
+    setShowQueueModal(true);
+  }, [refreshQueueDetails]);
 
   // Master Back-Office Server Configuration State
   const [showServerConfigModal, setShowServerConfigModal] = useState(false);
@@ -304,8 +277,11 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [showPrinterStyleModal, setShowPrinterStyleModal] = useState(false);
   const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
 
-  // Active Linked Customer for Checkout
-  const [customer, setCustomer] = useState<Customer | null>(null);
+  // Active Linked Customer is stored per CartTab in useCartStore
+  const [nfcConflictPrompt, setNfcConflictPrompt] = useState<{
+    scannedCustomer: Customer;
+    previousCustomer: Customer;
+  } | null>(null);
   const [customerAtCounter, setCustomerAtCounter] = useState<Customer | any | null>(null);
   const [showMultiMessPickerModal, setShowMultiMessPickerModal] = useState(false);
 
@@ -333,6 +309,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     showKhataHubRef.current = showKhataHub;
   }, [showKhataHub]);
   const [showMessModal, setShowMessModal] = useState(false);
+  const [showCreditCheckoutModal, setShowCreditCheckoutModal] = useState(false);
   const [showZReportModal, setShowZReportModal] = useState(false);
   const [showBlindCloseModal, setShowBlindCloseModal] = useState(false);
   const [showCashOutModal, setShowCashOutModal] = useState(false);
@@ -1003,7 +980,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     }
   };
 
-  const getCategoryTheme = (cat?: string) => {
+  const getCategoryTheme = useCallback((cat?: string) => {
     const raw = (cat || 'ESSENTIALS').toUpperCase();
     const matched = quickCategories.find((c) => (c?.id || '').toUpperCase() === raw);
     const color = matched?.color || (
@@ -1018,48 +995,37 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     switch (color) {
       case 'emerald':
         return {
-          card: 'bg-emerald-50/90 hover:bg-emerald-100 border-emerald-200 text-emerald-950',
-          badge: 'bg-emerald-200/80 text-emerald-800',
+          card: 'bg-[#283618] hover:bg-[#31421e] border-[rgba(163,190,128,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(40,54,24,0.65),inset_0_1px_0_rgba(205,224,174,0.22)]',
+          badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(248,247,244,0.22)]',
           label,
         };
       case 'amber':
         return {
-          card: 'bg-amber-50/90 hover:bg-amber-100 border-amber-200 text-amber-950',
-          badge: 'bg-amber-200/80 text-amber-800',
+          card: 'bg-[#dda15e] hover:bg-[#e5ad6e] border-[rgba(255,224,178,0.55)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(221,161,94,0.34),inset_0_1px_0_rgba(255,244,224,0.55)]',
+          badge: 'bg-[rgba(29,29,31,0.14)] text-[#1D1D1F] border border-[rgba(29,29,31,0.18)]',
           label,
         };
       case 'sky':
         return {
-          card: 'bg-sky-50/90 hover:bg-sky-100 border-sky-200 text-sky-950',
-          badge: 'bg-sky-200/80 text-sky-800',
+          card: 'bg-[#F8F7F4] hover:bg-[#ffffff] border-[rgba(255,255,255,0.9)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(248,247,244,0.24),inset_0_1px_0_rgba(255,255,255,0.98)]',
+          badge: 'bg-[rgba(29,29,31,0.09)] text-[#1D1D1F] border border-[rgba(29,29,31,0.15)]',
           label,
         };
       case 'rose':
-        return {
-          card: 'bg-rose-50/90 hover:bg-rose-100 border-rose-200 text-rose-950',
-          badge: 'bg-rose-200/80 text-rose-800',
-          label,
-        };
       case 'purple':
         return {
-          card: 'bg-purple-50/90 hover:bg-purple-100 border-purple-200 text-purple-950',
-          badge: 'bg-purple-200/80 text-purple-800',
-          label,
-        };
-      case 'teal':
-        return {
-          card: 'bg-teal-50/90 hover:bg-teal-100 border-teal-200 text-teal-950',
-          badge: 'bg-teal-200/80 text-teal-800',
+          card: 'bg-[#011b4c] hover:bg-[#022463] border-[rgba(96,165,250,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(1,27,76,0.78),inset_0_1px_0_rgba(147,197,253,0.22)]',
+          badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(147,197,253,0.28)]',
           label,
         };
       default:
         return {
-          card: 'bg-slate-100/90 hover:bg-slate-200/80 border-slate-200 text-slate-900',
-          badge: 'bg-slate-200 text-slate-700',
+          card: 'bg-[#1D1D1F] hover:bg-[#262629] border-[rgba(248,247,244,0.16)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_4px_12px_-2px_rgba(248,247,244,0.08),inset_0_1px_0_rgba(255,255,255,0.15)]',
+          badge: 'bg-[rgba(248,247,244,0.11)] text-[#F8F7F4] border border-[rgba(248,247,244,0.16)]',
           label,
         };
     }
-  };
+  }, [quickCategories]);
 
   // Quick Add Product Form State
   const [showPosAddModal, setShowPosAddModal] = useState(false);
@@ -1735,30 +1701,6 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     return () => clearInterval(interval);
   }, [apiBase]);
 
-  const handleManualSync = async () => {
-    showToast("🔄 Syncing offline sales & pulling price updates...", 'info');
-    try {
-      const res = await fetch(`${apiBase}/api/sync/trigger`);
-      const data = await res.json();
-      if (data.status === 'success') {
-        const parts = [];
-        if (data.salesPushed > 0) parts.push(`Pushed ${data.salesPushed} sales`);
-        if (data.productsPulled > 0) parts.push(`Pulled ${data.productsPulled} updated prices`);
-        if (parts.length === 0) parts.push("Everything up to date with Master PC");
-        showToast(`✅ ${parts.join(' & ')}!`, 'success');
-      } else {
-        showToast("⚠️ Master PC unreachable (running offline)", 'info');
-      }
-      checkSyncStatus();
-      // refreshCatalogNow fetches both catalog and quick products, invalidating the cache
-      refreshCatalogNow();
-    } catch {
-      showToast("⚠️ Master PC unreachable (running offline)", 'info');
-    }
-  };
-
-
-
   // Bind a scanned UID to a customer
   const handleBindCard = async (customerId: string, uidToBind: string, depositAmount?: number) => {
     clearScan();
@@ -1788,6 +1730,44 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       showToast("❌ Error saving card binding to backend.", 'error');
     }
   };
+
+  // Smart Multi-Cart NFC Router: resumes existing cart, attaches cleanly, or auto-parks busy carts
+  const applySmartNfcCustomer = useCallback((cust: any) => {
+    const res = attachNfcCustomerSmart(cust);
+
+    if (res.action === 'FULL_CONFLICT' && res.previousCustomer) {
+      setNfcConflictPrompt({
+        scannedCustomer: cust,
+        previousCustomer: res.previousCustomer
+      });
+      showToast(`⚠️ All 4 carts are occupied — choose how to assign ${cust.name}`, 'info');
+      return false;
+    }
+
+    if ((res.action === 'PARKED_NEW' || res.action === 'REUSED_EMPTY') && showPaymentModal) {
+      setShowPaymentModal(false);
+    }
+
+    const bal = Number(cust.personalBalance ?? cust.currentBalance ?? cust.balance ?? 0);
+    const rawLim = Number(cust.creditLimit ?? cust.credit_limit);
+    const lim = rawLim > 0 ? rawLim : 30.0;
+
+    if (res.action === 'RESUMED') {
+      showToast(`🛒 Resumed ${cust.name}'s ${res.tabName} (Balance: BD ${bal.toFixed(3)})`, 'success');
+    } else if (res.action === 'PARKED_NEW' || res.action === 'REUSED_EMPTY') {
+      const prevName = res.previousCustomer?.name || 'Previous Cart';
+      showToast(`🛒 Parked ${prevName} → Opened ${res.tabName} for ${cust.name}`, 'success');
+    } else if (bal > lim) {
+      showToast(`⚠️ Warning: ${cust.name} has exceeded Khata limit (Owed: BD ${bal.toFixed(3)} / Limit: BD ${lim.toFixed(3)})`, 'error');
+    } else if (cust.hasMessGroup && cust.isDual) {
+      showToast(`💳 ${cust.name} (Personal) & 👥 ${cust.group_name} linked!`, 'success');
+    } else if (cust.isMess) {
+      showToast(`👥 Linked to Mess Group: ${cust.group_name} (${cust.members?.length || 0} members)`, 'success');
+    } else {
+      showToast(`💳 Linked to ${cust.name} (Khata Balance: BD ${bal.toFixed(3)})`, 'success');
+    }
+    return true;
+  }, [attachNfcCustomerSmart, showPaymentModal, showToast]);
 
   // Lookup customer by Card UID, Customer ID, or Digital Khata Pass QR Code (Instant non-blocking response)
   const fetchCustomerByCard = async (uid: string) => {
@@ -1866,10 +1846,9 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       });
       if (localMatch) {
         try { playNfcChime(); } catch { }
-        setCustomer(localMatch);
+        applySmartNfcCustomer(localMatch);
 
-        // Immediate background re-fetch from primary server so if the customer just settled/paid their debt,
-        // their personalBalance and balance are guaranteed fresh (eliminating stale previous debt on receipts)
+        // Immediate background re-fetch from primary server scoped strictly by customer ID across all tabs
         const primaryBase = getApiBaseUrl() || apiBase || DEFAULT_EDGE_API_URL;
         fetch(`${primaryBase}/api/customers/${encodeURIComponent(localMatch.id)}`, {
           headers: { 'x-pos-client': 'store-pos' },
@@ -1877,21 +1856,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         }).then(r => r.ok ? r.json() : null).then(fresh => {
           if (fresh && (fresh.id || fresh.name)) {
             const activeCust = fresh.customer || fresh.data || fresh;
-            setCustomer(activeCust);
+            refreshCustomerAcrossCarts(activeCust);
             setCustomersList(prev => prev.map(c => c.id === activeCust.id ? { ...c, ...activeCust } : c));
           }
         }).catch(() => { });
-
-        const bal = Number(localMatch.personalBalance ?? localMatch.currentBalance ?? localMatch.balance ?? 0);
-        const rawLim = Number(localMatch.creditLimit ?? localMatch.credit_limit);
-        const lim = rawLim > 0 ? rawLim : 30.0;
-        if (bal > lim) {
-          showToast(`⚠️ Warning: ${localMatch.name} has exceeded Khata limit (Owed: BD ${bal.toFixed(3)} / Limit: BD ${lim.toFixed(3)})`, 'error');
-        } else if (localMatch.hasMessGroup && localMatch.isDual) {
-          showToast(`💳 ${localMatch.name} (Personal) & 👥 ${localMatch.group_name} linked!`, 'success');
-        } else {
-          showToast(`💳 Linked to ${localMatch.name} (Khata Balance: BD ${bal.toFixed(3)})`, 'success');
-        }
         return;
       }
     }
@@ -1934,21 +1902,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       if (foundCust) {
         const activeCust = foundCust;
         try { playNfcChime(); } catch { }
-        setCustomer(activeCust);
-
-        const bal = Number(activeCust.personalBalance ?? activeCust.currentBalance ?? activeCust.balance ?? 0);
-        const rawLim = Number(activeCust.creditLimit ?? activeCust.credit_limit);
-        const lim = rawLim > 0 ? rawLim : 30.0;
-
-        if (bal > lim) {
-          showToast(`⚠️ Warning: ${activeCust.name} has exceeded Khata limit (Owed: BD ${bal.toFixed(3)} / Limit: BD ${lim.toFixed(3)})`, 'error');
-        } else if (activeCust.hasMessGroup && activeCust.isDual) {
-          showToast(`💳 ${activeCust.name} (Personal) & 👥 ${activeCust.group_name} (${activeCust.members?.length || 0} members) linked!`, 'success');
-        } else if (activeCust.isMess) {
-          showToast(`👥 Linked to Mess Group: ${activeCust.group_name} (${activeCust.members?.length || 0} members)`, 'success');
-        } else {
-          showToast(`💳 Linked to ${activeCust.name} (Khata Balance: BD ${bal.toFixed(3)})`, 'success');
-        }
+        applySmartNfcCustomer(activeCust);
       } else {
         showToast(`⚠️ Card/Pass [${cleanTarget}] is not linked to any customer.`, 'info');
       }
@@ -1959,6 +1913,17 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   };
 
   // ✅ Unified Single Authoritative NFC Pipeline Hook (Single network call & chime per tap)
+  const fetchCustomerByCardRef = useRef(fetchCustomerByCard);
+  const handleBindCardRef = useRef(handleBindCard);
+  const activeCartTabRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    fetchCustomerByCardRef.current = fetchCustomerByCard;
+    handleBindCardRef.current = handleBindCard;
+  });
+  useEffect(() => {
+    activeCartTabRef.current?.scrollIntoView({ behavior: 'auto', inline: 'nearest', block: 'nearest' });
+  }, [activeCartId]);
+
   const handleKhataLookup = useCallback((cleanUid: string) => {
     console.log("📡 [Unified NFC Reader]:", cleanUid);
     setLastDetectedUid(cleanUid);
@@ -1977,20 +1942,20 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
     if (bindingCustomerId) {
       // FLOW 2: ENROLLMENT - Manager is binding card to customer
-      handleBindCard(bindingCustomerId, cleanUid);
+      handleBindCardRef.current(bindingCustomerId, cleanUid);
     } else {
       // FLOW 1: TAP-TO-PAY - Customer taps card at register
-      fetchCustomerByCard(cleanUid);
+      fetchCustomerByCardRef.current(cleanUid);
     }
     // Do NOT stop scanning: keep NFC antenna continuously active
-  }, [showKhataHub, showCustomersModal, bindingCustomerId, apiBase]);
+  }, [showCustomersModal, bindingCustomerId, showToast]);
 
   const handleNfcUnavailable = useCallback(() => {
     // Desktop / Laptop: Web NFC is mobile-only; cloud relay poller and USB wedge scanner run in background.
     console.info("ℹ️ [Desktop POS]: Physical Web NFC not present; Cloud Relay & USB Wedge active.");
   }, []);
 
-  const { startScan: startNfcScan, stopScan: stopNfcScan, isScanning: isNfcReaderScanning, nfcError, secondsLeft } = useNfcReader(
+  const { isScanning: isNfcReaderScanning, nfcError } = useNfcReader(
     handleKhataLookup,
     handleNfcUnavailable
   );
@@ -2504,66 +2469,37 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const total = cartTotals.finalTotal;
   const totalSavings = cartTotals.totalSavings;
 
-  // Real-Time Health & Storage Metrics for Cashier Status Bar
-  const [liveHealthMetrics, setLiveHealthMetrics] = useState<{
-    p50Ms: number;
-    walClean: boolean;
-    cloudSynced: boolean;
-    queued: number;
-    lastUpdated: number;
-  }>({
-    p50Ms: 0.4,
-    walClean: true,
-    cloudSynced: true,
-    queued: 0,
-    lastUpdated: Date.now()
-  });
-
   // Unified Master Host resolution via Sovereign Cloudflare Edge
   const masterIp = getServerIp();
 
   // 📡 Decoupled Network & Offline Synchronization Hook with Cloud DR Fallback:
   // Handles WebSocket connection, 10s auto-sync polling loop, 60s outage watchdog, and CRDT Khata balance sync
   const {
-    isServerOnline,
     showDrPrompt,
     isCloudModeActive,
     setIsCloudModeActive,
     activeApiBase
   } = useNetworkSync(masterIp, useCallback((data: any) => {
-    if (data.type === 'HEALTH_TELEMETRY_TICK' || data.type === 'HEALTH_ROLLUP_FLUSH') {
-      const b = data.bucket || {};
-      setLiveHealthMetrics((prev) => ({
-        p50Ms: Number(b.p50Ms || prev.p50Ms || 0.4),
-        walClean: (Number(b.walKb) || 0) < 30720,
-        cloudSynced: (Number(b.errors) === 0),
-        queued: Number(offlinePendingCount || syncInfo?.pendingCount || 0),
-        lastUpdated: Date.now()
-      }));
-    }
     if (data.type === 'KHATA_BALANCE_UPDATED' && data.customerId) {
       const delta = Number(data.delta) || 0;
       const directBalance = data.balance !== undefined ? Number(data.balance) : null;
       const directPersonal = data.personalBalance !== undefined ? Number(data.personalBalance) : null;
       const directMessShare = data.messShare !== undefined ? Number(data.messShare) : null;
 
-      // 1. Update actively linked checkout customer
-      setCustomer((prev) => {
-        if (prev && prev.id === data.customerId) {
-          const oldBal = Number(prev.currentBalance ?? prev.balance ?? 0);
-          const newBal = directBalance !== null ? directBalance : Number((oldBal + delta).toFixed(3));
-          const newPersonal = directPersonal !== null
-            ? directPersonal
-            : (prev.personalBalance !== undefined ? Math.max(0, Number((Number(prev.personalBalance) + delta).toFixed(3))) : newBal);
-          return {
-            ...prev,
-            currentBalance: newBal,
-            balance: newBal,
-            personalBalance: newPersonal,
-            messShare: directMessShare !== null ? directMessShare : (prev as any)?.messShare
-          };
-        }
-        return prev;
+      // 1. Update matching customer across all parked & active carts
+      updateCustomersAcrossCarts(data.customerId, (prev) => {
+        const oldBal = Number(prev.currentBalance ?? prev.balance ?? 0);
+        const newBal = directBalance !== null ? directBalance : Number((oldBal + delta).toFixed(3));
+        const newPersonal = directPersonal !== null
+          ? directPersonal
+          : (prev.personalBalance !== undefined ? Math.max(0, Number((Number(prev.personalBalance) + delta).toFixed(3))) : newBal);
+        return {
+          ...prev,
+          currentBalance: newBal,
+          balance: newBal,
+          personalBalance: newPersonal,
+          messShare: directMessShare !== null ? directMessShare : (prev as any)?.messShare
+        };
       });
 
       // 2. Update cached customers list
@@ -2702,7 +2638,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           previousBalance = Number(customer.personalBalance ?? customer.balance ?? customer.currentBalance ?? 0);
         }
       } else if (isMessCheckout) {
-        previousBalance = Number((customer as any).groupTotal ?? (customer as any).totalBalance ?? (customer as any).messGroup?.totalBalance ?? 0);
+        previousBalance = Number(overrideMessGroup?.totalBalance ?? overrideMessGroup?.groupTotal ?? (customer as any).groupTotal ?? (customer as any).totalBalance ?? (customer as any).messGroup?.totalBalance ?? 0);
       } else {
         previousBalance = Number(customer.balance ?? customer.personalBalance ?? customer.currentBalance ?? 0);
       }
@@ -2945,19 +2881,19 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           cashTendered: paymentMethod === 'CASH' ? activeTendered : undefined,
           changeDue: paymentMethod === 'CASH' ? changeDue : undefined,
           isMess: isMessCheckout,
-          groupName: customer?.group_name || customer?.messGroup?.group_name,
+          groupName: overrideMessGroup?.group_name || customer?.group_name || customer?.messGroup?.group_name,
           shopperName: isMessCheckout ? (customer?.shopper?.name || customer?.name) : undefined,
-          members: data?.splits || customer?.members,
+          members: data?.splits || overrideMessGroup?.members || customer?.members,
           cardUid: customer?.tag_id || customer?.cardUid || lastDetectedUid || undefined,
           customerId: customer?.id || (customer as any)?.customerId || undefined,
           customerUuid: customer?.id || (customer as any)?.customerId || undefined,
-          customerName: isMessCheckout ? (customer?.group_name || customer?.messGroup?.group_name) : (customer?.name || customerName),
+          customerName: isMessCheckout ? (overrideMessGroup?.group_name || customer?.group_name || customer?.messGroup?.group_name) : (customer?.name || customerName),
           customerCardUid: customer?.cardUid || customer?.tag_id || undefined,
           previousBalance: isMessCheckout
-            ? Number((customer as any)?.groupTotal ?? (customer as any)?.totalBalance ?? (customer as any)?.messGroup?.totalBalance ?? 0)
+            ? Number(overrideMessGroup?.totalBalance ?? overrideMessGroup?.groupTotal ?? (customer as any)?.groupTotal ?? (customer as any)?.totalBalance ?? (customer as any)?.messGroup?.totalBalance ?? 0)
             : ((paymentMethod === 'CREDIT' || paymentMethod === 'CREDIT_PERSONAL') ? previousBalance : undefined),
           newBalance: isMessCheckout
-            ? Number(((Number((customer as any)?.groupTotal ?? (customer as any)?.totalBalance ?? (customer as any)?.messGroup?.totalBalance ?? 0)) + total).toFixed(3))
+            ? Number(((Number(overrideMessGroup?.totalBalance ?? overrideMessGroup?.groupTotal ?? (customer as any)?.groupTotal ?? (customer as any)?.totalBalance ?? (customer as any)?.messGroup?.totalBalance ?? 0)) + total).toFixed(3))
             : ((paymentMethod === 'CREDIT' || paymentMethod === 'CREDIT_PERSONAL') ? newBalance : undefined),
           personalBalance: customer?.personalBalance !== undefined ? Number(customer.personalBalance) : undefined,
           messBalance: (customer as any)?.messBalance !== undefined ? Number((customer as any).messBalance) : ((customer as any)?.messShare !== undefined ? Number((customer as any).messShare) : undefined),
@@ -3154,51 +3090,6 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     }
   };
 
-  const deferredSearchQuery = useDeferredValue(searchQuery);
-
-  // O(1) Pre-indexed lookup maps for instant 0ms buffer preview and scan resolution
-  const lookupMaps = useMemo(() => {
-    const pluMap = new Map<string, any>();
-    const barcodeMap = new Map<string, any>();
-
-    if (produceItems && produceItems.length > 0) {
-      for (let i = 0; i < produceItems.length; i++) {
-        const pi = produceItems[i];
-        if (pi.code) pluMap.set(pi.code.trim().toLowerCase(), pi);
-        if (pi.barcode) barcodeMap.set(pi.barcode.trim().toLowerCase(), pi);
-      }
-    }
-
-    if (catalog && catalog.length > 0) {
-      for (let i = 0; i < catalog.length; i++) {
-        const c = catalog[i];
-        const plu = c.plu_code || (c as any).pluCode;
-        if (plu) pluMap.set(String(plu).trim().toLowerCase(), c);
-        if (c.barcode) barcodeMap.set(String(c.barcode).trim().toLowerCase(), c);
-      }
-    }
-
-    return { pluMap, barcodeMap };
-  }, [produceItems, catalog]);
-
-  // Computed live product match for upper buffer bar (O(1) Hashmap - zero blind typing)
-  const matchedBufferPreview = useMemo(() => {
-    const clean = deferredSearchQuery.trim().toLowerCase();
-    if (!clean || clean.length < 1) return null;
-
-    const produce = lookupMaps.pluMap.get(clean);
-    if (produce && produce.pricePerKg !== undefined) {
-      return `${produce.icon || '🍅'} ${produce.name} (${Number(produce.pricePerKg).toFixed(3)} BD/KG)`;
-    }
-
-    const item = lookupMaps.pluMap.get(clean) || lookupMaps.barcodeMap.get(clean);
-    if (item) {
-      const price = Number(item.sellingPrice ?? item.price ?? 0);
-      return `📦 ${item.name} (${price.toFixed(3)} BD)`;
-    }
-    return null;
-  }, [deferredSearchQuery, lookupMaps]);
-
   const handleBufferDigit = useCallback((d: string) => {
     setSearchQuery((prev) => prev + d);
   }, []);
@@ -3228,12 +3119,49 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     }
   }, [searchQuery, setLastItemQty, showToast]);
 
+  // Ref-backed stable callbacks so QuickProductGrid and CartTable stay memoized
+  // across NFC countdowns and modal toggles.
+  const quickItemClickRef = useRef(handleQuickItemClick);
+  quickItemClickRef.current = handleQuickItemClick;
+  const onQuickProductClickStable = useCallback((item: Product) => {
+    quickItemClickRef.current(item);
+  }, []);
+
+  const adjustItemQtyRef = useRef(adjustItemQtyByIndex);
+  adjustItemQtyRef.current = adjustItemQtyByIndex;
+  const onCartAdjustQtyStable = useCallback((index: number, delta: number) => {
+    adjustItemQtyRef.current(index, delta);
+  }, []);
+
+  const onCartRemoveItemStable = useCallback((index: number, item: any) => {
+    useCartStore.getState().removeItem(index);
+    showToast(`🗑️ Removed "${item.name}" from cart`, 'info');
+  }, [showToast]);
+
+  const onCartPriceOverrideStable = useCallback((item: any, index: number) => {
+    setPriceOverrideItem({ index, product: item as Product });
+  }, []);
+
+  const onCartWeightEditStable = useCallback((item: any) => {
+    setSelectedWeighedItem(item as Product);
+    setIsWeightModalOpen(true);
+  }, []);
+
+  const handleOpenAddQuickModal = useCallback(() => {
+    setShowAddQuickModal(true);
+  }, []);
+
+  const handleSelectAllCategory = useCallback(() => {
+    setSelectedQuickCategory('ALL');
+  }, []);
+
   // Global Keyboard Shortcuts Listener (Decoupled with ref to achieve 0ms render latency)
   const shortcutStateRef = useRef({
     viewMode,
     cart,
     customer,
     setCustomer,
+    applySmartNfcCustomer,
     customerAtCounter,
     setCustomerAtCounter,
     priceOverrideItem,
@@ -3278,6 +3206,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       cart,
       customer,
       setCustomer,
+      applySmartNfcCustomer,
       customerAtCounter,
       setCustomerAtCounter,
       priceOverrideItem,
@@ -3465,14 +3394,13 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         return;
       }
 
-      // 4a2. F4: Link Customer at Counter Beacon to Active Cart
+      // 4a2. F4: Link Customer at Counter Beacon to Cart (Smart Multi-Cart Router)
       if (e.key === 'F4' || e.code === 'F4') {
         if (s.customerAtCounter) {
           e.preventDefault();
           const arrived = s.customerAtCounter;
-          s.setCustomer(arrived);
+          s.applySmartNfcCustomer(arrived);
           s.setCustomerAtCounter(null);
-          s.showToast(`💳 Linked ${arrived.name} to active cart!`, 'success');
           return;
         }
       }
@@ -3823,13 +3751,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   }
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-slate-100 overflow-hidden font-sans select-none text-slate-900 relative">
-
-      {/* Live Master Network Sync Status Indicator */}
-      <div
-        className={`absolute top-2 right-2 w-3 h-3 rounded-full z-50 transition-colors ${isServerOnline ? 'bg-green-500 shadow-xs shadow-green-500/50' : 'bg-red-500 shadow-xs shadow-red-500/50'}`}
-        title={isServerOnline ? "Master PC Online (Real-Time Sync Active)" : "Master PC Offline (Standalone POS Mode)"}
-      />
+    <div className="flex flex-col h-screen w-screen bg-[#0b090a] overflow-hidden font-sans select-none text-[#f8f9fa] relative">
 
       {/* Instant Non-blocking Toast Notification */}
       {toast && (
@@ -3857,7 +3779,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       {/* Cloud Mode Active Indicator */}
       {isCloudModeActive && (
-        <div className="bg-red-600 text-white p-2 text-center font-bold text-xs tracking-widest animate-pulse shadow-md flex items-center justify-center gap-3 z-50">
+        <div className="bg-red-600 text-white p-1.5 text-center font-bold text-xs tracking-widest shadow-md flex items-center justify-center gap-3 z-50">
           <span>⚡ EMERGENCY CLOUD MODE ACTIVE ⚡</span>
           <button
             type="button"
@@ -3871,10 +3793,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       {/* TOP FULL-WIDTH HEADER */}
       {showNotifBanner && (
-        <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white px-4 py-2.5 flex items-center justify-between border-b border-blue-500/30 z-40 shadow-md animate-in slide-in-from-top-2">
+        <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white px-4 py-2 flex items-center justify-between border-b border-blue-500/30 z-40 shadow-md">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center text-blue-300 shrink-0">
-              <Bell size={16} className="animate-bounce" />
+              <Bell size={16} />
             </div>
             <div>
               <p className="text-xs font-black tracking-tight flex items-center gap-2">
@@ -3892,7 +3814,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             <button
               type="button"
               onClick={handleEnablePushNotifications}
-              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-md transition active:opacity-85 cursor-pointer flex items-center gap-1.5"
+              className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-md transition-colors duration-75 active:opacity-85 cursor-pointer flex items-center gap-1.5"
             >
               <Bell size={13} />
               <span>Enable Alerts</span>
@@ -3900,7 +3822,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             <button
               type="button"
               onClick={handleDismissNotifBanner}
-              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+              className="p-1.5 text-slate-400 hover:text-white rounded-lg transition-colors duration-75 cursor-pointer"
               title="Dismiss"
             >
               <X size={15} />
@@ -3908,190 +3830,28 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           </div>
         </div>
       )}
-      <header className="h-14 bg-white border-b border-slate-200/90 flex items-center justify-between px-3 md:px-4 shrink-0 z-20 shadow-xs select-none">
-        {/* Left: Brand & Status Capsule */}
+      <header className="h-12 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between px-3.5 shrink-0 z-20 select-none">
+        {/* Left: Hamburger + Brand Only */}
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            {/* Hamburger Operations Menu Trigger */}
-            <button
-              type="button"
-              onClick={() => setShowHamburgerMenu(true)}
-              className="h-9 w-9 flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 active:opacity-85 text-slate-750 transition cursor-pointer shadow-xs border border-slate-200/90"
-              title="Open Operations & Tools Menu [Esc to close]"
-            >
-              <Menu size={18} />
-            </button>
-
-            <h1
-              onDoubleClick={() => setShowDevPanel((prev) => !prev)}
-              className="font-black text-xl tracking-tight text-slate-800 cursor-pointer select-none whitespace-nowrap"
-              title="Double-click to toggle Dev Tools (or Ctrl+Shift+D)"
-            >
-              Layali
-            </h1>
-
-            {/* Interactive Fleet Terminal Switcher */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setShowTerminalMenu(!showTerminalMenu)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold transition border cursor-pointer shadow-xs ${currentTerminal === 'T1' ? 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100' :
-                  currentTerminal === 'T2' ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100' :
-                    currentTerminal === 'T4' ? 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100' :
-                      currentTerminal === 'M1' || currentTerminal === 'M2' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' :
-                        'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
-                  }`}
-                title="Click to switch active POS terminal (Sunmi / Handheld / Laptop / Mobile Phone)"
-              >
-                {currentTerminal === 'T1' ? <Monitor size={13} className="text-blue-600" /> :
-                  currentTerminal === 'T2' ? <Smartphone size={13} className="text-amber-600" /> :
-                    currentTerminal === 'T4' ? <Laptop size={13} className="text-teal-600" /> :
-                      currentTerminal === 'M1' || currentTerminal === 'M2' ? <Smartphone size={13} className="text-emerald-600" /> :
-                        <Laptop size={13} className="text-purple-600" />}
-                <span className="font-mono text-[11px] font-black">
-                  {currentTerminal === 'T1' ? 'T1: Sunmi' :
-                    currentTerminal === 'T2' ? 'T2: F100' :
-                      currentTerminal === 'T4' ? 'T4: Desktop 2' :
-                        currentTerminal === 'M1' ? 'M1: Phone 1' :
-                          currentTerminal === 'M2' ? 'M2: Phone 2' :
-                            'T3: Desktop 1'}
-                </span>
-                <ChevronDown size={11} className="text-slate-500" />
-              </button>
-
-              {showTerminalMenu && (
-                <div className="absolute top-full left-0 mt-1.5 w-64 bg-slate-900 border border-slate-700/90 rounded-2xl shadow-2xl py-2 z-50 text-white animate-in fade-in zoom-in-95">
-                  <div className="px-3 py-1.5 border-b border-slate-800 text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
-                    <span>Active POS Terminal</span>
-                    <span className="text-[9px] font-mono text-emerald-400">FLEET LINK</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('T1')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'T1' ? 'text-blue-400 bg-blue-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Monitor size={14} className="text-blue-400" />
-                      <span>Counter 1 (Sunmi D2 Mini)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">T1</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('T2')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'T2' ? 'text-amber-400 bg-amber-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Smartphone size={14} className="text-amber-400" />
-                      <span>Counter 2 (Feitian F100)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">T2</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('T3')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'T3' ? 'text-purple-400 bg-purple-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Laptop size={14} className="text-purple-400" />
-                      <span>Counter 3 (Desktop Web POS 1)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">T3</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('T4')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'T4' ? 'text-teal-400 bg-teal-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Laptop size={14} className="text-teal-400" />
-                      <span>Counter 4 (Desktop Web POS 2)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">T4</span>
-                  </button>
-                  <div className="my-1 border-t border-slate-800" />
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('M1')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'M1' ? 'text-emerald-400 bg-emerald-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Smartphone size={14} className="text-emerald-400" />
-                      <span>Floor Phone 1 (Mobile Web POS)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">M1</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTerminal('M2')}
-                    className={`w-full flex items-center justify-between px-3 py-2 text-xs font-bold hover:bg-slate-800 transition cursor-pointer ${currentTerminal === 'M2' ? 'text-emerald-400 bg-emerald-950/40' : 'text-slate-200'}`}
-                  >
-                    <span className="flex items-center gap-2">
-                      <Smartphone size={14} className="text-emerald-400" />
-                      <span>Floor Phone 2 (Mobile Web POS)</span>
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">M2</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <span className="hidden sm:inline-block px-2 py-0.5 rounded-md text-[10px] font-black bg-slate-100 text-slate-600 uppercase tracking-wider border border-slate-200/60">
-              Scan-First
-            </span>
-          </div>
-
-          <div className="h-5 w-px bg-slate-200 mx-0.5"></div>
-
-          {/* System Status Tray Capsule */}
-          <div className="flex items-center gap-2 px-2.5 py-1 bg-slate-50 border border-slate-200/80 rounded-xl text-slate-400">
-            <span
-              className={`w-2 h-2 rounded-full transition-colors ${isServerOnline ? 'bg-emerald-500 shadow-xs shadow-emerald-500/50' : 'bg-red-500 shadow-xs shadow-red-500/50'}`}
-              title={isServerOnline ? "Master Server Online (WebSocket Active)" : "Master Server Offline (Standalone Mode)"}
-            />
-            <span title={hardwareSupported ? "Wi-Fi & Hardware Online" : "Network Standalone"}>
-              <Wifi size={14} className={hardwareSupported ? "text-emerald-500" : "text-slate-400"} />
-            </span>
-            <span title="Zero-Touch Scanner Hardware Ready (Listening globally)">
-              <ScanLine size={14} className="text-emerald-500" />
-            </span>
-            <span title={syncInfo && syncInfo.pendingCount > 0 ? `${syncInfo.pendingCount} offline transactions queued` : "Local SQLite Database in Sync"}>
-              <HardDrive size={14} className={syncInfo && syncInfo.pendingCount > 0 ? "text-amber-500" : "text-slate-400"} />
-            </span>
-            <button
-              type="button"
-              onClick={handleManualSync}
-              className="p-0.5 hover:text-slate-700 transition-colors cursor-pointer"
-              title="Push offline sales to Master PC"
-            >
-              <RefreshCw size={13} />
-            </button>
-          </div>
-
-          {/* CASHIER MINI-HEALTH BAR (HIGH-CONTRAST NON-INTRUSIVE ASSURANCE) */}
-          <div
-            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-mono font-bold tracking-tight border transition-colors select-none ${!isServerOnline
-              ? 'bg-rose-50 text-rose-700 border-rose-300 animate-pulse'
-              : (offlinePendingCount > 0 || (syncInfo?.pendingCount || 0) > 0)
-                ? 'bg-amber-50 text-amber-800 border-amber-300'
-                : 'bg-emerald-50/90 text-emerald-900 border-emerald-300/80 shadow-xs'
-              }`}
-            title="Real-Time Store Health & Hardware Telemetry (Sub-millisecond Edge Parity)"
+          <button
+            type="button"
+            onClick={() => setShowHamburgerMenu(true)}
+            className="h-9 w-9 flex items-center justify-center rounded-lg bg-transparent hover:bg-white/5 active:opacity-80 text-[#f8f9fa] transition cursor-pointer border-0"
+            title="Open Operations & Tools Menu [Esc to close]"
           >
-            <span className={`w-2 h-2 rounded-full ${!isServerOnline ? 'bg-rose-500 animate-ping' : ((offlinePendingCount > 0 || (syncInfo?.pendingCount || 0) > 0) ? 'bg-amber-500' : 'bg-emerald-500')}`} />
-            <span>Edge: {liveHealthMetrics.p50Ms}ms</span>
-            <span className="text-slate-300 dark:text-slate-600">•</span>
-            <span>WAL: {liveHealthMetrics.walClean ? 'Clean' : 'Flush'}</span>
-            <span className="text-slate-300 dark:text-slate-600">•</span>
-            <span>Cloud: {isServerOnline ? 'Synced' : 'Offline'}</span>
-            <span className="text-slate-300 dark:text-slate-600">•</span>
-            <span className={(offlinePendingCount > 0 || (syncInfo?.pendingCount || 0) > 0) ? 'text-amber-700 font-black' : ''}>
-              {(offlinePendingCount || syncInfo?.pendingCount || 0)} Queued
-            </span>
-          </div>
+            <Menu size={20} />
+          </button>
+
+          <h1
+            onDoubleClick={() => setShowDevPanel((prev) => !prev)}
+            className="font-black text-xl tracking-tight text-[#f8f9fa] cursor-pointer select-none whitespace-nowrap"
+            title="Double-click to toggle Dev Tools (or Ctrl+Shift+D)"
+          >
+            Layali
+          </h1>
         </div>
 
-        {/* Right: Quick Actions & Navigation */}
+        {/* Right: Borderless Text Actions & ONLINE Indicator */}
         <div className="flex items-center gap-1.5">
           {/* F12 SEARCH TRIGGER BUTTON */}
           <button
@@ -4100,12 +3860,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               fetchCatalog();
               setShowF12SearchModal(true);
             }}
-            className="h-9 flex items-center gap-1.5 px-3 bg-blue-50/90 hover:bg-blue-100 active:opacity-85 text-blue-700 font-bold rounded-xl text-xs border border-blue-200/80 transition-all cursor-pointer whitespace-nowrap shadow-xs"
+            className="h-9 flex items-center gap-1.5 px-3 bg-transparent hover:bg-white/5 active:opacity-80 text-[#f8f9fa] font-bold rounded-lg text-xs border-0 transition-colors duration-75 cursor-pointer whitespace-nowrap"
             title="Manual item search overlay [F12]"
           >
-            <Search size={14} className="text-blue-600" />
             <span>Search</span>
-            <kbd className="bg-blue-200/80 px-1.5 py-0.5 rounded text-[10px] font-mono text-blue-900 leading-none">F12</kbd>
           </button>
 
           {/* KHATA (F3) */}
@@ -4115,27 +3873,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               setShowKhataHub(true);
               loadCustomers();
             }}
-            className="h-9 flex items-center gap-1.5 px-3 bg-indigo-50 hover:bg-indigo-100 active:opacity-85 text-indigo-700 font-bold rounded-xl text-xs border border-indigo-200/90 transition-all cursor-pointer whitespace-nowrap shadow-xs"
+            className="h-9 flex items-center gap-1.5 px-3 bg-transparent hover:bg-white/5 active:opacity-80 text-[#f8f9fa] font-bold rounded-lg text-xs border-0 transition-colors duration-75 cursor-pointer whitespace-nowrap"
             title="Khata Hub & Customer Ledger [F3]"
           >
-            <CreditCard size={14} className="text-indigo-600" />
             <span>Khata</span>
-            <kbd className="bg-indigo-200/80 px-1.5 py-0.5 rounded text-[10px] font-mono text-indigo-900 leading-none">F3</kbd>
-          </button>
-
-          {/* DEPOSIT & SALFAH QUICK WIZARD */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowDepositSalfahWizard(true);
-              loadCustomers();
-            }}
-            className="h-9 flex items-center gap-1.5 px-3 bg-amber-50 hover:bg-amber-100 active:opacity-85 text-amber-900 font-bold rounded-xl text-xs border border-amber-300 transition-all cursor-pointer whitespace-nowrap shadow-xs"
-            title="Deposit & Salfah Touch Wizard (أمانة وسلفة)"
-          >
-            <Banknote size={14} className="text-amber-700" />
-            <span>Deposit / Salfah</span>
-            <span className="text-[10px] bg-amber-200 text-amber-900 font-black px-1 py-0.2 rounded font-sans">⚡</span>
           </button>
 
           {/* EXPENSE / CASH OUT */}
@@ -4144,28 +3885,27 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             onClick={() => {
               setShowCashOutModal(true);
             }}
-            className="h-9 flex items-center gap-1.5 px-3 bg-rose-50 hover:bg-rose-100 active:opacity-85 text-rose-800 font-bold rounded-xl text-xs border border-rose-300 transition-all cursor-pointer whitespace-nowrap shadow-xs"
-            title="Record Expense / Drawer Cash-Out (Rent, Electricity, Supplies, Owner Draw)"
+            className="h-9 flex items-center gap-1.5 px-3 bg-transparent hover:bg-white/5 active:opacity-80 text-[#f8f9fa] font-bold rounded-lg text-xs border-0 transition-colors duration-75 cursor-pointer whitespace-nowrap"
+            title="Record Expense / Drawer Cash-Out"
           >
-            <MinusCircle size={14} className="text-rose-600" />
             <span>Expense</span>
           </button>
 
-          {/* OFFLINE SALES QUEUE DRAIN BADGE */}
+          {/* OFFLINE SALES QUEUE DRAIN BADGE (Only when queued items > 0) */}
           {offlinePendingCount > 0 && (
             <button
               type="button"
-              onClick={() => drainOfflineQueue()}
+              onClick={openQueueInspector}
               disabled={isDrainingOfflineSales}
-              className="h-9 flex items-center gap-1.5 px-2.5 bg-amber-500 hover:bg-amber-600 active:opacity-85 text-white rounded-xl font-bold text-xs transition-all shadow-xs cursor-pointer animate-pulse select-none"
-              title="Offline sales queued in device memory. Tap to sync immediately."
+              className="h-8 flex items-center gap-1.5 px-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-400/40 rounded-lg font-bold text-xs transition-colors duration-75 cursor-pointer select-none"
+              title="Offline items queued in device memory. Tap to inspect or sync."
             >
               <RefreshCw size={12} className={isDrainingOfflineSales ? "animate-spin" : ""} />
               <span>{offlinePendingCount} Queued</span>
             </button>
           )}
 
-          {/* THE OFFLINE SYNC TRAFFIC LIGHT (TOP-RIGHT CORNER) */}
+          {/* BORDERLESS FULL-CAPS ONLINE STATUS */}
           <SyncTrafficLight
             status={syncStatus}
             lastSyncTime={lastSyncTime}
@@ -4173,36 +3913,36 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             onSyncNow={performSync}
             onBackupNow={exportDatabaseBackup}
             isExporting={isExporting}
-            className="h-9 px-3 rounded-xl"
+            className="h-9 px-2"
           />
         </div>
       </header>
 
-      {/* ☰ HAMBURGER OPERATIONS & BACK-OFFICE DRAWER (LEFT SLIDE-OUT) */}
+      {/* ☰ HAMBURGER OPERATIONS & BACK-OFFICE DRAWER (OBSIDIAN DARK) */}
       {showHamburgerMenu && (
         <div className="fixed inset-0 z-50 overflow-hidden select-none">
           {/* Backdrop */}
           <div
-            className="fixed inset-0 bg-black/60 transition-opacity animate-in fade-in duration-200"
+            className="fixed inset-0 bg-black/70 backdrop-blur-[2px] transition-opacity animate-in fade-in duration-200"
             onClick={() => setShowHamburgerMenu(false)}
           />
 
           {/* Slide-out Drawer Panel */}
-          <aside className="fixed inset-y-0 left-0 w-84 sm:w-96 bg-slate-900 border-r border-slate-800 text-white shadow-2xl flex flex-col z-50 animate-in slide-in-from-left duration-200">
+          <aside className="fixed inset-y-0 left-0 w-[392px] max-w-[92vw] bg-[#0b090a] border-r border-[#2b272a] text-[#f8f9fa] shadow-2xl flex flex-col z-50 animate-in slide-in-from-left duration-200">
             {/* Drawer Header */}
-            <div className="p-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
+            <div className="px-4 py-3.5 border-b border-[#2b272a] flex items-center justify-between bg-[#161416] shrink-0">
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-400 font-black text-sm">
+                <div className="w-9 h-9 rounded-xl bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] font-black text-xs">
                   AP
                 </div>
                 <div>
-                  <h2 className="font-black text-base tracking-tight text-white flex items-center gap-2">
+                  <h2 className="font-black text-base tracking-tight text-[#f8f9fa] flex items-center gap-2">
                     Layali Tools
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                    <span className="text-[9px] font-mono font-black px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/40">
                       LIVE
                     </span>
                   </h2>
-                  <p className="text-[11px] text-slate-400 font-medium">
+                  <p className="text-[11px] text-[#adb5bd] font-medium">
                     {localStorage.getItem('active_shift_cashier') || 'Register 01'} • Active Shift
                   </p>
                 </div>
@@ -4210,174 +3950,115 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               <button
                 type="button"
                 onClick={() => setShowHamburgerMenu(false)}
-                className="w-8 h-8 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition cursor-pointer"
                 title="Close Menu [Esc]"
               >
                 <X size={16} />
               </button>
             </div>
 
-            {/* Scrollable Content */}
+            {/* Content Area */}
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* FLEET TERMINAL SELECTOR */}
+              {/* GROUP 1: CASHIER & OPERATIONS (TOP SLOT) */}
               <div>
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                  <span>Active Terminal</span>
-                  <span className="text-[9px] font-mono text-emerald-400">FLEET SYNC</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSwitchTerminal('T1');
-                      setShowHamburgerMenu(false);
-                    }}
-                    className={`flex items-center justify-between p-2 rounded-xl text-xs font-bold border transition cursor-pointer ${currentTerminal === 'T1'
-                      ? 'bg-blue-950/60 text-blue-300 border-blue-700 ring-1 ring-blue-500'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800'
-                      }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Monitor size={14} className="text-blue-400 shrink-0" />
-                      <span className="truncate">T1: Sunmi D2</span>
-                    </span>
-                    <span className="text-[10px] font-mono opacity-60">Counter 1</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSwitchTerminal('T2');
-                      setShowHamburgerMenu(false);
-                    }}
-                    className={`flex items-center justify-between p-2 rounded-xl text-xs font-bold border transition cursor-pointer ${currentTerminal === 'T2'
-                      ? 'bg-amber-950/60 text-amber-300 border-amber-700 ring-1 ring-amber-500'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800'
-                      }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Smartphone size={14} className="text-amber-400 shrink-0" />
-                      <span className="truncate">T2: F100</span>
-                    </span>
-                    <span className="text-[10px] font-mono opacity-60">Counter 2</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSwitchTerminal('T3');
-                      setShowHamburgerMenu(false);
-                    }}
-                    className={`flex items-center justify-between p-2 rounded-xl text-xs font-bold border transition cursor-pointer ${currentTerminal === 'T3'
-                      ? 'bg-purple-950/60 text-purple-300 border-purple-700 ring-1 ring-purple-500'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800'
-                      }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Laptop size={14} className="text-purple-400 shrink-0" />
-                      <span className="truncate">T3: Desktop 1</span>
-                    </span>
-                    <span className="text-[10px] font-mono opacity-60">Counter 3</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleSwitchTerminal('T4');
-                      setShowHamburgerMenu(false);
-                    }}
-                    className={`flex items-center justify-between p-2 rounded-xl text-xs font-bold border transition cursor-pointer ${currentTerminal === 'T4'
-                      ? 'bg-teal-950/60 text-teal-300 border-teal-700 ring-1 ring-teal-500'
-                      : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800'
-                      }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Laptop size={14} className="text-teal-400 shrink-0" />
-                      <span className="truncate">T4: Desktop 2</span>
-                    </span>
-                    <span className="text-[10px] font-mono opacity-60">Counter 4</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* GROUP 1: HARDWARE & CASH DRAWER */}
-              <div>
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                  <span>Hardware & Peripherals</span>
-                  <span className="text-amber-400 font-mono text-[9px]">DEVICES</span>
+                <div className="text-[10px] font-black uppercase tracking-wider text-[#adb5bd] mb-2 flex items-center justify-between">
+                  <span>Cashier &amp; Operations</span>
+                  <span className="text-[#6c757d] font-mono text-[9px]">REGISTER</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {/* CASH DRAWER KICK */}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setShowHamburgerMenu(false);
-                      await openCashDrawer({ reason: 'HAMBURGER_TRIGGER' });
-                    }}
-                    className="flex flex-col gap-1 p-3 bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/60 rounded-xl transition cursor-pointer text-left group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <Coins size={18} className="text-amber-400 group-hover:scale-110 transition-transform" />
-                      <kbd className="text-[9px] font-mono bg-amber-900/80 text-amber-200 px-1.5 py-0.5 rounded">F10</kbd>
-                    </div>
-                    <span className="text-xs font-black text-amber-200 mt-1">Open Drawer</span>
-                    <span className="text-[10px] text-amber-400/80">Kick RJ11 Drawer</span>
-                  </button>
-
-                  {/* AUTO-PRINT TOGGLE */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      toggleAutoPrint();
-                    }}
-                    className={`flex flex-col gap-1 p-3 border rounded-xl transition cursor-pointer text-left ${isAutoPrintEnabled
-                      ? 'bg-emerald-950/40 hover:bg-emerald-900/60 border-emerald-800/60 text-emerald-200'
-                      : 'bg-slate-800/60 hover:bg-slate-800 border-slate-700/60 text-slate-300'
-                      }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <Printer size={18} className={isAutoPrintEnabled ? 'text-emerald-400' : 'text-slate-400'} />
-                      <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${isAutoPrintEnabled ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-slate-700 text-slate-400'
-                        }`}>
-                        {isAutoPrintEnabled ? 'ON' : 'OFF'}
-                      </span>
-                    </div>
-                    <span className="text-xs font-black mt-1">Auto-Print</span>
-                    <span className="text-[10px] opacity-70">
-                      {isAutoPrintEnabled ? 'Print on Tender' : 'Demand Only'}
-                    </span>
-                  </button>
-
-                  {/* RECEIPT STYLE & ROLL (58mm / 80mm) */}
+                  {/* RECEIVING */}
                   <button
                     type="button"
                     onClick={() => {
                       setShowHamburgerMenu(false);
-                      setShowPrinterStyleModal(true);
+                      setShowOrderHistoryDrawer(false);
+                      setShowReceivingDrawer(true);
                     }}
-                    className="col-span-2 flex items-center justify-between p-3 bg-sky-950/40 hover:bg-sky-900/50 border border-sky-800/50 rounded-xl transition cursor-pointer text-left"
+                    className="p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <Settings size={16} className="text-sky-400" />
-                      <div>
-                        <div className="text-xs font-bold text-sky-200">Thermal Receipt Style</div>
-                        <div className="text-[10px] text-sky-400/80">Paper roll, font size & density</div>
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded bg-sky-900/80 text-sky-300 border border-sky-700 font-mono text-[11px] font-black">
-                      {receiptFormat.toUpperCase()}
+                    <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                      <Truck size={15} />
                     </span>
+                    <span className="text-xs font-extrabold text-[#f8f9fa]">Receiving</span>
+                  </button>
+
+                  {/* REFUND */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHamburgerMenu(false);
+                      setIsReturnMode(false);
+                      setShowRefundModal(true);
+                    }}
+                    className="p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                      <RotateCcw size={15} />
+                    </span>
+                    <span className="text-xs font-extrabold text-[#f8f9fa]">Refund</span>
+                  </button>
+
+                  {/* CASH OUT */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHamburgerMenu(false);
+                      setShowCashOutModal(true);
+                    }}
+                    className="p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                      <Banknote size={15} />
+                    </span>
+                    <span className="text-xs font-extrabold text-[#f8f9fa]">Cash Out</span>
+                  </button>
+
+                  {/* CLOSE SHIFT */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHamburgerMenu(false);
+                      setShowBlindCloseModal(true);
+                    }}
+                    className="p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                      <Lock size={15} />
+                    </span>
+                    <span className="text-xs font-extrabold text-[#f8f9fa]">Close Shift</span>
                   </button>
                 </div>
               </div>
 
-              {/* GROUP 2: REPRINTS & HISTORY */}
+              {/* GROUP 2: SALES, KHATA & REPRINTS */}
               <div>
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                  <span>Sales & Reprints</span>
-                  <span className="text-blue-400 font-mono text-[9px]">HISTORY</span>
+                <div className="text-[10px] font-black uppercase tracking-wider text-[#adb5bd] mb-2 flex items-center justify-between">
+                  <span>Sales, Khata &amp; Reprints</span>
+                  <span className="text-[#6c757d] font-mono text-[9px]">HISTORY</span>
                 </div>
-                <div className="space-y-1.5">
+                <div className="space-y-2">
+                  {/* DEPOSIT / SALFAH */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHamburgerMenu(false);
+                      setShowDepositSalfahWizard(true);
+                      loadCustomers();
+                    }}
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                        <Banknote size={15} />
+                      </span>
+                      <div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Deposit / Salfah</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Card security deposit &amp; cash advance wizard</div>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[#221f21] border border-[#383336] text-[10px] font-mono font-bold text-[#ced4da]">⚡</span>
+                  </button>
+
                   {/* PREVIOUS BILLS (F9) */}
                   <button
                     type="button"
@@ -4385,16 +4066,18 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                       setShowHamburgerMenu(false);
                       setShowPreviousBillsModal(true);
                     }}
-                    className="w-full flex items-center justify-between p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left group"
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <Receipt size={16} className="text-green-400 group-hover:scale-110 transition-transform" />
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                        <Receipt size={15} />
+                      </span>
                       <div>
-                        <div className="text-xs font-bold text-white">Previous Bills & Reprints</div>
-                        <div className="text-[10px] text-slate-400">Search past invoices & re-issue tax receipt</div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Previous Bills &amp; Reprints</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Search past invoices &amp; re-issue tax receipt</div>
                       </div>
                     </div>
-                    <kbd className="text-[10px] font-mono bg-slate-900 text-green-300 border border-slate-700 px-2 py-0.5 rounded">F9</kbd>
+                    <kbd className="text-[10px] font-mono bg-[#221f21] text-[#ced4da] border border-[#383336] px-2 py-0.5 rounded">F9</kbd>
                   </button>
 
                   {/* ORDER HISTORY DRAWER */}
@@ -4405,13 +4088,15 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                       setShowReceivingDrawer(false);
                       setShowOrderHistoryDrawer(true);
                     }}
-                    className="w-full flex items-center justify-between p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left"
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <FileText size={16} className="text-blue-400" />
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                        <FileText size={15} />
+                      </span>
                       <div>
-                        <div className="text-xs font-bold text-white">Receipts Journal</div>
-                        <div className="text-[10px] text-slate-400">Browse register shift order receipts</div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Receipts Journal</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Browse register shift order receipts</div>
                       </div>
                     </div>
                   </button>
@@ -4423,98 +4108,49 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                       setShowHamburgerMenu(false);
                       setShowMessModal(true);
                     }}
-                    className="w-full flex items-center justify-between p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left"
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left"
                   >
-                    <div className="flex items-center gap-2.5">
-                      <Users size={16} className="text-indigo-400" />
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                        <Users size={15} />
+                      </span>
                       <div>
-                        <div className="text-xs font-bold text-white">Mess & Group Accounts</div>
-                        <div className="text-[10px] text-slate-400">Bulk meal billing & corporate ledger</div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Mess &amp; Group Accounts</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Bulk meal billing &amp; corporate ledger</div>
                       </div>
                     </div>
                   </button>
-                </div>
-              </div>
 
-              {/* GROUP 3: CASHIER OPERATIONS & SHIFT */}
-              <div>
-                <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-2 flex items-center justify-between">
-                  <span>Cashier & Operations</span>
-                  <span className="text-purple-400 font-mono text-[9px]">REGISTER</span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {/* RECEIVING */}
+                  {/* SETTINGS (THERMAL RECEIPT STYLE + DIAGNOSTICS) */}
                   <button
                     type="button"
                     onClick={() => {
                       setShowHamburgerMenu(false);
-                      setShowOrderHistoryDrawer(false);
-                      setShowReceivingDrawer(true);
+                      setShowPrinterStyleModal(true);
                     }}
-                    className="p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left flex items-center gap-2"
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] rounded-xl transition cursor-pointer text-left"
                   >
-                    <Truck size={16} className="text-emerald-400 shrink-0" />
-                    <span className="text-xs font-bold text-slate-200">Receiving</span>
-                  </button>
-
-                  {/* REFUND */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHamburgerMenu(false);
-                      setIsReturnMode(false);
-                      setShowRefundModal(true);
-                    }}
-                    className="p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left flex items-center gap-2"
-                  >
-                    <RotateCcw size={16} className="text-rose-400 shrink-0" />
-                    <span className="text-xs font-bold text-slate-200">Refund</span>
-                  </button>
-
-                  {/* CASH OUT */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHamburgerMenu(false);
-                      setShowCashOutModal(true);
-                    }}
-                    className="p-2.5 bg-slate-800 hover:bg-slate-700/80 border border-slate-700/70 rounded-xl transition cursor-pointer text-left flex items-center gap-2"
-                  >
-                    <Banknote size={16} className="text-amber-400 shrink-0" />
-                    <span className="text-xs font-bold text-slate-200">Cash Out</span>
-                  </button>
-
-                  {/* CLOSE SHIFT */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHamburgerMenu(false);
-                      setShowBlindCloseModal(true);
-                    }}
-                    className="p-2.5 bg-amber-600/30 hover:bg-amber-600/50 border border-amber-500/50 rounded-xl transition cursor-pointer text-left flex items-center gap-2 text-amber-200"
-                  >
-                    <Lock size={16} className="text-amber-400 shrink-0" />
-                    <span className="text-xs font-bold">Close Shift</span>
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa] shrink-0">
+                        <Settings size={15} />
+                      </span>
+                      <div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Settings</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Thermal Receipt Style &amp; Diagnostics</div>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[#221f21] text-[#ced4da] border border-[#383336] font-mono text-[10px] font-black">
+                      {receiptFormat.toUpperCase()} ›
+                    </span>
                   </button>
                 </div>
               </div>
             </div>
 
             {/* Drawer Footer */}
-            <div className="p-3 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowHamburgerMenu(false);
-                  setShowDevPanel(true);
-                }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
-                title="Developer Diagnostics [Ctrl+Shift+D]"
-              >
-                <Settings size={13} />
-                <span>Diagnostics</span>
-              </button>
-              <span className="text-[10px] font-mono text-slate-500">v2.5 • Sunmi D2 Mini</span>
+            <div className="px-4 py-3 border-t border-[#2b272a] bg-[#161416] flex items-center justify-between shrink-0">
+              <span className="text-xs font-bold text-[#adb5bd]">Layali POS</span>
+              <span className="text-[10px] font-mono text-[#6c757d]">v2.5 • Sunmi D2 Mini</span>
             </div>
           </aside>
         </div>
@@ -4636,135 +4272,60 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       {/* MAIN TWO-SECTION WORKSPACE */}
       <div className="flex-1 flex overflow-hidden min-h-0">
 
-        {/* SECTION 1: THE ACTIVE RECEIPT (CART & NUMPAD & PAYMENTS) - LEFT SIDE */}
-        <div className="w-[44%] min-w-[390px] max-w-[480px] bg-white border-r border-slate-200 flex flex-col h-full overflow-hidden shadow-xs">
-          {/* Cart Header */}
-          <div className="h-12 border-b border-slate-200 flex items-center justify-between px-3 shrink-0 bg-slate-50">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div className="flex items-center gap-1 font-bold text-slate-700 text-xs truncate">
-                <ShoppingCart size={15} />
+        {/* SECTION 1: THE ACTIVE RECEIPT (CART & PAYMENTS) - LEFT SIDE */}
+        <div className="w-[44%] min-w-[390px] max-w-[480px] bg-[#0b090a] border-r border-[#2b272a] flex flex-col h-full overflow-hidden">
+          {/* Enlarged Sunmi-friendly Cart Header (56px / 40px touch targets) */}
+          <div className="h-14 border-b border-[#2b272a] flex items-center justify-between gap-2 px-3 shrink-0 bg-[#161416]">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-2 font-extrabold text-[#f8f9fa] text-[15px] truncate">
+                <ShoppingCart size={18} className="text-[#adb5bd] shrink-0" />
                 <span>{activeCart.name}</span>
               </div>
-              {/* Multi-cart switcher tabs */}
-              {carts.length > 1 && (
-                <div className="flex items-center gap-1 ml-0.5">
-                  {carts.map((c, idx) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setActiveCartId(c.id)}
-                      className={`h-5 px-1.5 rounded text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-0.5 ${c.id === activeCartId
-                        ? 'bg-slate-800 text-white'
-                        : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                        }`}
-                    >
-                      <span>{idx + 1}</span>
-                      {carts.length > 1 && (
-                        <span
-                          onClick={(e) => closeTab(c.id, e)}
-                          className="text-slate-400 hover:text-red-400 ml-0.5 text-[10px]"
-                          title="Close tab"
-                        >
-                          ×
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
               {carts.length < 4 && (
                 <button
                   type="button"
                   onClick={addNewTab}
-                  className="p-0.5 text-slate-400 hover:text-slate-800 hover:bg-slate-200 rounded transition-colors cursor-pointer"
+                  className="w-[40px] h-[40px] rounded-[10px] bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#f8f9fa] flex items-center justify-center transition-colors duration-75 cursor-pointer shrink-0 btn-touch"
                   title="Park active cart & open new tab"
                 >
-                  <Plus size={14} />
+                  <Plus size={18} strokeWidth={2.5} />
                 </button>
               )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               {customer ? (
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setCustomer(null);
                       clearScan();
                     }}
-                    className={`px-2 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer border flex items-center gap-1 shadow-xs ${(customer.is_active === 0 || (customer as any).isActive === false || (customer as any).isFrozen)
-                      ? 'bg-red-100 hover:bg-red-200 text-red-900 border-red-400 animate-pulse'
-                      : customer.hasMessGroup && customer.isDual
-                        ? 'bg-indigo-100 hover:bg-red-100 hover:text-red-700 text-indigo-900 border-indigo-300'
-                        : customer.isMess
-                          ? 'bg-emerald-100 hover:bg-red-100 hover:text-red-700 text-emerald-900 border-emerald-300'
-                          : 'bg-emerald-50 hover:bg-red-100 hover:text-red-700 text-emerald-800 border-emerald-300'
+                    className={`h-[40px] px-3 rounded-[10px] text-xs font-extrabold transition-colors duration-75 cursor-pointer border flex items-center gap-1.5 whitespace-nowrap ${(customer.is_active === 0 || (customer as any).isActive === false || (customer as any).isFrozen)
+                      ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-500/60'
+                      : 'bg-[#221f21] hover:bg-rose-500/20 hover:text-rose-200 hover:border-rose-500/40 text-[#f8f9fa] border-[#383336]'
                       }`}
-                    title={
-                      (customer.is_active === 0 || (customer as any).isActive === false || (customer as any).isFrozen)
-                        ? `🚫 KHATA FROZEN: ${customer.name}'s account is locked by customer. Click to unlink.`
-                        : customer.hasMessGroup && customer.isDual
-                          ? `Dual Wallet: ${customer.name} (Personal: BD ${(customer.personalBalance ?? customer.currentBalance ?? customer.balance ?? 0).toFixed(3)}) + 👥 ${customer.group_name} (${customer.members?.length || 0} members). Click to unlink.`
-                          : `Linked: ${customer.name || customer.group_name} (Khata Balance: BD ${Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0).toFixed(3)}). Click to unlink.`
-                    }
+                    title={`Click to unlink ${customer.name}`}
                   >
-                    <span>
+                    <span className="max-w-[140px] truncate">
                       {(customer.is_active === 0 || (customer as any).isActive === false || (customer as any).isFrozen)
-                        ? `🔒 FROZEN: ${customer.name.slice(0, 10)}`
-                        : customer.hasMessGroup && customer.isDual
-                          ? `💳 ${customer.name.slice(0, 8)} | 👥 ${(customer.group_name || 'Mess').slice(0, 8)}`
-                          : customer.isMess
-                            ? `👥 ${(customer.group_name || customer.name).slice(0, 12)}`
-                            : `👤 ${customer.name.slice(0, 10)} (BD ${Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0).toFixed(3)})`}
+                        ? `🔒 ${customer.name.slice(0, 10)}`
+                        : customer.isMess
+                          ? `👥 ${(customer.group_name || customer.name).slice(0, 12)}`
+                          : `${customer.name.slice(0, 12)} (BD ${Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0).toFixed(3)})`}
                     </span>
-                    <span className="text-red-500 font-black ml-1">✕</span>
+                    <span className="text-rose-400 font-black">✕</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => openCustomerStatement(customer)}
-                    className="px-2 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-xs active:opacity-85 whitespace-nowrap"
+                    className="w-[40px] h-[40px] bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border border-[#383336] rounded-[10px] text-xs font-bold transition-colors duration-75 cursor-pointer flex items-center justify-center shrink-0"
                     title="View Customer Khata Statement Ledger"
                   >
-                    <FileText size={13} />
-                    <span>Statement</span>
+                    <FileText size={15} />
                   </button>
-
-                  {/* 3-Tier Debt Aging Badge */}
-                  {Number(customer.currentBalance ?? customer.personalBalance ?? customer.balance ?? 0) > 0 ? (
-                    ((customer as any).agingRisk === 'DELINQUENT' || (customer as any).agingRisk === 'CRITICAL' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 60)) ? (
-                      <span
-                        className="px-2 py-0.5 bg-red-600 text-white rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs animate-pulse whitespace-nowrap"
-                        title={`🔴 Delinquent Debt (61+ Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '>60'} days old. Cashier alert: advise full settlement.`}
-                      >
-                        <span>🔴 Delinquent ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '61d+'})</span>
-                      </span>
-                    ) : ((customer as any).agingRisk === 'WARNING' || ((customer as any).maxDebtAgeDays && (customer as any).maxDebtAgeDays > 30)) ? (
-                      <span
-                        className="px-2 py-0.5 bg-amber-400 text-slate-950 border border-amber-500 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-xs whitespace-nowrap"
-                        title={`🟡 Debt Warning (31–60 Days): Oldest unpaid charge is ${(customer as any).maxDebtAgeDays || '31-60'} days old.`}
-                      >
-                        <span>🟡 Warning ({(customer as any).maxDebtAgeDays ? `${(customer as any).maxDebtAgeDays}d` : '31-60d'})</span>
-                      </span>
-                    ) : (
-                      <span
-                        className="px-2 py-0.5 bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg text-[10px] font-bold flex items-center gap-1 shadow-2xs whitespace-nowrap"
-                        title="🟢 Current Debt (0–30 Days): Healthy standing"
-                      >
-                        <span>🟢 Current</span>
-                      </span>
-                    )
-                  ) : null}
-
-                  {((customer as any).cycleBreakdown?.hasPriorCarryOver || (customer as any).cycleBreakdown?.priorCycleBalance > 0 || (customer as any).priorCycleBalance > 0) && (
-                    <span
-                      className="px-2 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 rounded-lg text-[10px] font-black flex items-center gap-1 shadow-2xs whitespace-nowrap"
-                      title={`Brought Forward Balance from Prior Month: BD ${Number((customer as any).cycleBreakdown?.priorCycleBalance ?? (customer as any).priorCycleBalance ?? 0).toFixed(3)}`}
-                    >
-                      <span>📌 Prior B/F: BD {Number((customer as any).cycleBreakdown?.priorCycleBalance ?? (customer as any).priorCycleBalance ?? 0).toFixed(3)}</span>
-                    </span>
-                  )}
                 </div>
               ) : (
                 <button
@@ -4773,27 +4334,87 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                     loadCustomers();
                     setShowCustomersModal(true);
                   }}
-                  className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 active:opacity-85 text-amber-800 border border-amber-300 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1 shadow-xs"
+                  className="h-[40px] px-3.5 bg-amber-500/15 hover:bg-amber-500/25 active:opacity-80 text-amber-300 border border-amber-400/50 rounded-[10px] text-xs font-extrabold transition-colors duration-75 cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
                   title="Link Khata Customer to Active Cart"
                 >
-                  <UserPlus size={13} />
+                  <UserPlus size={15} />
                   <span>+ Khata</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={clearActiveCart}
-                className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                className="w-[40px] h-[40px] rounded-[10px] bg-[#221f21] hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 border border-[#383336] hover:border-rose-500/40 flex items-center justify-center transition-colors duration-75 cursor-pointer shrink-0"
                 title="Void / Clear Cart"
               >
-                <Trash2 size={16} />
+                <Trash2 size={17} />
               </button>
             </div>
           </div>
 
+          {/* Dedicated Full-Width Touchscreen Finger-Scrollable Multi-Cart Tab Strip */}
+          {carts.length > 1 && (
+            <div
+              className="w-full border-b border-[#2b272a] bg-[#121012] px-3 scroll-px-3 py-2 shrink-0 scroll-zone-x scrollbar-hide flex items-center gap-2"
+              role="tablist"
+              aria-label="Parked and active customer carts"
+            >
+              {carts.map((c, idx) => {
+                const isCurrent = c.id === activeCartId;
+                const tabCustName = c.customer?.group_name || c.customer?.name || '';
+                const itemCount = c.items?.length || 0;
+                return (
+                  <div
+                    key={c.id}
+                    ref={isCurrent ? activeCartTabRef : undefined}
+                    onClick={() => setActiveCartId(c.id)}
+                    role="tab"
+                    aria-selected={isCurrent}
+                    title={c.customer ? `${c.name}: ${c.customer.name} (${itemCount} items)` : `${c.name} (${itemCount} items)`}
+                    className={`h-[44px] pl-3 pr-1.5 rounded-xl text-xs font-black transition-colors duration-75 cursor-pointer inline-flex items-center gap-2 border shrink-0 whitespace-nowrap select-none btn-touch ${
+                      isCurrent
+                        ? 'bg-[#f8f9fa] text-[#0b090a] border-white shadow-sm'
+                        : 'bg-[#1e1b1d] text-[#f8f9fa] border-[#383336] hover:bg-[#2a2629]'
+                    }`}
+                  >
+                    {c.customer ? (
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${isCurrent ? 'bg-[#4f46e5]' : 'bg-indigo-400'}`} />
+                    ) : (
+                      <ShoppingCart size={13} className={isCurrent ? 'text-[#0b090a]/70 shrink-0' : 'text-[#adb5bd] shrink-0'} />
+                    )}
+                    <span>{idx + 1} · {tabCustName || c.name}</span>
+                    {itemCount > 0 && (
+                      <span
+                        className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-md tabular-nums ${
+                          isCurrent ? 'bg-[#0b090a]/12 text-[#0b090a]' : 'bg-[#0b090a]/70 text-[#adb5bd]'
+                        }`}
+                      >
+                        {itemCount}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => closeTab(c.id, e)}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 text-sm font-black ${
+                        isCurrent
+                          ? 'text-rose-600 hover:bg-rose-500/15'
+                          : 'text-rose-400 hover:bg-rose-500/20'
+                      }`}
+                      title={`Close ${c.name}`}
+                      aria-label={`Close ${c.name}`}
+                    >
+                      ×
+                    </button>
+                  </div>
+                );
+              })}
+              <div className="w-1 shrink-0" aria-hidden="true" />
+            </div>
+          )}
+
           {/* Active Return Mode Warning Banner with 1-Tap Reset */}
           {isReturnMode && (
-            <div className="bg-rose-600 text-white px-3 py-1.5 flex items-center justify-between text-xs font-bold shrink-0 animate-pulse">
+            <div className="bg-rose-600 text-white px-3 py-1.5 flex items-center justify-between text-xs font-bold shrink-0">
               <span>⚠️ RETURN MODE ACTIVE (Items ring up as returns)</span>
               <button
                 type="button"
@@ -4805,139 +4426,58 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             </div>
           )}
 
-          {/* ANCHORED LIVE TYPED BUFFER BAR (Upper Zone - Zero Blind Typing) */}
-          <LiveTypedBufferBar
-            typedValue={searchQuery}
-            onClear={handleBufferClear}
-            onBackspace={handleBufferBackspace}
-            onConfirm={handleBufferConfirm}
-            onToggleKeypad={() => setShowNumpad((prev) => !prev)}
-            isKeypadOpen={showNumpad}
-            mode={bufferMode}
-            matchedPreview={matchedBufferPreview}
-            onSetQty={handleBufferSetQty}
-          />
-
           {/* Active Cart Line Items List (Decoupled Zustand Atomic Component) */}
           <CartTable
-            onAdjustQty={adjustItemQtyByIndex}
-            onRemoveItem={(index, item) => {
-              useCartStore.getState().removeItem(index);
-              showToast(`🗑️ Removed "${item.name}" from cart`, 'info');
-            }}
-            onPriceOverrideClick={(item, index) => {
-              setPriceOverrideItem({ index, product: item as Product });
-            }}
-            onWeightEditClick={(item) => {
-              setSelectedWeighedItem(item as Product);
-              setIsWeightModalOpen(true);
-            }}
+            onAdjustQty={onCartAdjustQtyStable}
+            onRemoveItem={onCartRemoveItemStable}
+            onPriceOverrideClick={onCartPriceOverrideStable}
+            onWeightEditClick={onCartWeightEditStable}
           />
 
-          {/* Bottom Totals & Numpad */}
-          <div className="shrink-0 bg-slate-50 border-t border-slate-200">
-            {/* PREDICTIVE OMNI-PAD FULLSCREEN TRIGGER BUTTON (On Top of On-Screen Numpad) */}
-            <div className="p-2 bg-neutral-900 border-b border-neutral-800">
-              <button
-                type="button"
-                data-testid="toggle-omni-pad-btn"
-                onClick={() => {
-                  setSelectedWeighedItem(null);
-                  setShowOmniPadModal(true);
-                }}
-                className="w-full py-2.5 px-3.5 bg-gradient-to-r from-black via-neutral-900 to-black hover:from-neutral-900 hover:to-neutral-800 active:scale-[0.98] text-white rounded-xl border-2 border-neutral-700 hover:border-green-500 shadow-lg flex items-center justify-between cursor-pointer group transition-all select-none"
-                title="Launch Full-Screen Predictive Omni-Pad (PLU Code & Loose Item Scale) [F8]"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-8 h-8 rounded-lg bg-green-500/20 text-green-400 border border-green-500/40 flex items-center justify-center text-lg font-black group-hover:scale-110 group-hover:bg-green-500 group-hover:text-black transition-all shrink-0">
-                    ⚡
-                  </span>
-                  <div className="text-left min-w-0">
-                    <div className="text-xs font-black tracking-wide text-white flex items-center gap-1.5 truncate">
-                      <span>PREDICTIVE OMNI-PAD</span>
-                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-green-500 text-black uppercase tracking-wider shrink-0 shadow-xs">
-                        FULL SCREEN
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-zinc-400 font-medium truncate">
-                      PLU Short Codes & Scale Weight • Press <kbd className="font-mono text-zinc-300 font-bold bg-neutral-800 px-1 py-0.2 rounded border border-neutral-700">F8</kbd>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 text-zinc-400 group-hover:text-green-400 transition-colors shrink-0 ml-2">
-                  <Maximize2 size={16} strokeWidth={2.5} />
-                </div>
-              </button>
-            </div>
-
-            {/* Keypad Overlay Toggle Bar */}
-            <div className="border-b border-slate-200 bg-slate-100">
-              <button
-                type="button"
-                onClick={() => setShowNumpad(!showNumpad)}
-                className="w-full px-3 py-1.5 flex items-center justify-between text-xs font-bold text-slate-600 hover:bg-slate-200 transition-colors cursor-pointer select-none"
-                title="Toggle on-screen keypad overlay [F8 for Omni-Pad]"
-              >
-                <span className="flex items-center gap-1.5">
-                  <span>⌨️ On-Screen Keypad</span>
-                  <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded font-black ${showNumpad ? 'bg-amber-500 text-slate-950 shadow-xs' : 'bg-slate-200 text-slate-700'
-                    }`}>
-                    {showNumpad ? 'Active ▲' : 'Open ▼'}
-                  </span>
-                </span>
-                <span className="text-[11px] text-slate-500 font-mono">
-                  {searchQuery ? `Buffer: ${searchQuery}` : (cart.length > 0 ? `${cart.length} in cart` : 'Ready')}
-                </span>
-              </button>
-            </div>
-
+          {/* Bottom Totals & Dual Big Tender Buttons */}
+          <div className="shrink-0 bg-[#161416] border-t border-[#2b272a]">
             {/* Financial Breakdown */}
-            <div className="p-2.5 space-y-0.5">
-              <div className="flex justify-between text-slate-500 text-xs font-bold">
-                <span>Subtotal</span>
-                <span className="font-mono">BD {subtotal.toFixed(3)}</span>
+            <div className="px-3.5 py-2 space-y-1">
+              <div className="flex items-center justify-between text-[#adb5bd] text-[11px] font-bold">
+                <span>Subtotal <span className="font-mono text-[#ced4da]">BD {subtotal.toFixed(3)}</span></span>
+                <span>VAT (10%) <span className="font-mono text-[#ced4da]">BD {vat.toFixed(3)}</span></span>
               </div>
               {totalSavings > 0 && (
-                <div className="flex justify-between text-emerald-700 text-xs font-black bg-emerald-50 px-2 py-1 rounded-lg border border-emerald-200">
+                <div className="flex justify-between text-emerald-300 text-xs font-black bg-emerald-500/15 px-2.5 py-1 rounded-lg border border-emerald-500/35">
                   <span className="flex items-center gap-1">
-                    <Tag size={12} className="text-emerald-600" /> Total Discount
+                    <Tag size={12} className="text-emerald-400" /> Total Discount
                   </span>
                   <span className="font-mono">-BD {totalSavings.toFixed(3)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-slate-500 text-xs font-bold">
-                <span>VAT (10%)</span>
-                <span className="font-mono">BD {vat.toFixed(3)}</span>
-              </div>
-              <div className="flex justify-between items-end pt-0.5">
-                <span className="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-0.5">Total Due</span>
-                <span className="text-2xl font-black text-slate-900 tracking-tighter font-mono">BD {total.toFixed(3)}</span>
+              <div className="flex justify-between items-baseline pt-0.5">
+                <span className="text-[11px] font-black text-[#adb5bd] uppercase tracking-widest">Total Due</span>
+                <span className="text-3xl font-black text-[#f8f9fa] tracking-tighter font-mono tabular-nums">BD {total.toFixed(3)}</span>
               </div>
             </div>
 
             {/* Selective Print Bar & Last Receipt Quick Action */}
-            <div className="px-2.5 pb-2 flex items-center justify-between gap-1.5">
+            <div className="px-3.5 pb-2 flex items-center justify-between gap-1.5">
               <button
                 type="button"
                 onClick={toggleAutoPrint}
-                className={`flex-1 py-1 px-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1 transition-all cursor-pointer active:opacity-85 ${isAutoPrintEnabled
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700'
-                  : 'bg-slate-100 border-slate-200 text-slate-600 hover:bg-slate-200'
+                className={`flex-1 py-1.5 px-2.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-colors duration-75 cursor-pointer active:opacity-80 ${isAutoPrintEnabled
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-[#221f21] border-[#383336] text-[#adb5bd] hover:text-white'
                   }`}
                 title="Toggle automatic receipt printing"
               >
-                <Printer size={13} className={isAutoPrintEnabled ? 'text-emerald-600' : 'text-slate-500'} />
-                <span>Receipt: <strong className={isAutoPrintEnabled ? 'text-emerald-700' : 'text-slate-700'}>{isAutoPrintEnabled ? 'ON' : 'OFF'}</strong></span>
+                <Printer size={13} className={isAutoPrintEnabled ? 'text-emerald-400' : 'text-[#adb5bd]'} />
+                <span>Receipt: <strong className={isAutoPrintEnabled ? 'text-emerald-300' : 'text-[#f8f9fa]'}>{isAutoPrintEnabled ? 'ON' : 'OFF'}</strong></span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setShowPrinterStyleModal(true)}
-                className="py-1 px-2 bg-slate-100 hover:bg-sky-100 hover:text-sky-800 text-slate-700 border border-slate-200 rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
-                title="Configure Sunmi Innerprinter & Receipt Style (58mm/80mm, Density, Layout)"
+                className="py-1.5 px-2.5 bg-[#221f21] hover:bg-[#2d292c] text-[#ced4da] border border-[#383336] rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
+                title="Configure Sunmi Innerprinter & Receipt Style"
               >
-                <Settings size={11} className="text-slate-500" />
+                <Settings size={11} className="text-[#adb5bd]" />
                 <span className="text-[10px] font-mono font-black">{receiptFormat}</span>
               </button>
 
@@ -4945,10 +4485,10 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 <button
                   type="button"
                   onClick={handleReprintLastReceipt}
-                  className="py-1 px-2.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
+                  className="py-1.5 px-2.5 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border border-[#383336] rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
                   title={`Print receipt for #${lastCompletedSale.invoiceNo}`}
                 >
-                  <Receipt size={13} className="text-blue-600" />
+                  <Receipt size={13} className="text-emerald-400" />
                   <span>Last (#{lastCompletedSale.invoiceNo.slice(-4)})</span>
                 </button>
               )}
@@ -4956,179 +4496,76 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               <button
                 type="button"
                 onClick={() => setShowPreviousBillsModal(true)}
-                className="py-1 px-2.5 bg-slate-900 hover:bg-slate-800 text-white border border-slate-700 rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
+                className="py-1.5 px-2.5 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border border-[#383336] rounded-lg text-xs font-bold flex items-center gap-1 active:opacity-85 cursor-pointer"
                 title="Browse & Reprint Previous Bills [F9]"
               >
-                <Receipt size={13} className="text-green-400" />
+                <Receipt size={13} className="text-emerald-400" />
                 <span>Bills [F9]</span>
               </button>
             </div>
 
-            {/* Primary Payment Actions */}
-            <div className="p-2.5 pt-0 grid grid-cols-3 gap-2">
+            {/* TWO GIANT SIDE-BY-SIDE PRIMARY TENDER BUTTONS: SALE & CREDIT */}
+            <div className="px-3.5 pb-3 pt-0.5 grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => handlePayment()}
                 disabled={cart.length === 0}
-                className="h-14 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl font-black text-base flex flex-col items-center justify-center active:opacity-85 shadow-md disabled:opacity-50 cursor-pointer"
+                className="h-[72px] bg-[#10b981] hover:bg-emerald-500 text-white rounded-2xl font-black flex flex-col items-center justify-center active:opacity-90 shadow-[0_10px_22px_-6px_rgba(16,185,129,0.45)] disabled:opacity-45 cursor-pointer border border-emerald-400/50 transition-all"
+                title="Open Checkout & Payment Modal (Cash • Card • BenefitPay) [F1]"
               >
-                <span className="text-[10px] opacity-80 mb-0.5 font-normal">[F1] Tender</span>
-                PAY CASH
+                <span className="text-[22px] tracking-wider leading-none">SALE</span>
+                <span className="text-[11px] opacity-90 font-semibold mt-1">Cash • Card • Benefit</span>
               </button>
+
               <button
                 type="button"
                 onClick={() => {
                   if (cart.length === 0) {
-                    showToast("⚠️ Cart is empty!", 'info');
+                    showToast("⚠️ Cart is empty! Add items before charging Credit.", 'info');
                     return;
                   }
-                  setPaymentModalMethod('BENEFIT_PAY');
-                  setShowPaymentModal(true);
+                  loadCustomers();
+                  setShowCreditCheckoutModal(true);
                 }}
-                disabled={cart.length === 0}
-                className="h-14 bg-red-600 hover:bg-red-700 text-white rounded-xl font-black text-base flex flex-col items-center justify-center active:opacity-85 shadow-md disabled:opacity-50 cursor-pointer"
+                className="h-[72px] bg-[#4f46e5] hover:bg-indigo-500 text-white rounded-2xl font-black flex flex-col items-center justify-center active:opacity-90 shadow-[0_10px_22px_-6px_rgba(79,70,229,0.45)] cursor-pointer border border-indigo-400/50 transition-all"
+                title="Open Credit & Khata Checkout (Personal • Mess • Multi-Mess) [F3]"
               >
-                <span className="text-[10px] opacity-80 mb-0.5 font-normal">Fawri+</span>
-                BENEFIT
-              </button>
-              <button
-                type="button"
-                onClick={() => processCheckout('CARD')}
-                disabled={cart.length === 0}
-                className="h-14 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-black text-base flex flex-col items-center justify-center active:opacity-85 shadow-md disabled:opacity-50 cursor-pointer"
-              >
-                <span className="text-[10px] opacity-80 mb-0.5 font-normal">[F2]</span>
-                CARD
+                <span className="text-[22px] tracking-wider leading-none">CREDIT</span>
+                <span className="text-[11px] opacity-90 font-semibold mt-1">
+                  {customer ? customer.name.slice(0, 16) : 'Khata • NFC • Mess'}
+                </span>
               </button>
             </div>
-
-            {/* Optional Khata Credit Buttons */}
-            {customer && (
-              <div className="px-2.5 pb-2.5">
-                {(customer.is_active === 0 || (customer as any).isActive === false || (customer as any).isFrozen) ? (
-                  <div className="w-full py-2.5 px-3 rounded-xl bg-red-500/10 border-2 border-red-500/40 text-red-700 font-bold text-xs flex items-center justify-center gap-2 text-center shadow-xs">
-                    <Lock size={15} className="text-red-600 shrink-0" />
-                    <span>🚫 KHATA FROZEN: In-store credit locked by customer</span>
-                  </div>
-                ) : ((customer.hasMessGroup || (customer.messes && customer.messes.length > 0)) && !customer.isMess) ? (
-                  // MULTI-MESS or DUAL-WALLET BUTTONS: Cashier chooses Personal Khata vs Specific Shared Mess Split
-                  <div className={`grid gap-2 ${customer.messes && customer.messes.length > 1 ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-2'}`}>
-                    <button
-                      type="button"
-                      onClick={() => processCheckout('CREDIT_PERSONAL')}
-                      disabled={cart.length === 0}
-                      className="py-2.5 px-2 bg-amber-500 hover:bg-amber-600 active:opacity-85 rounded-xl font-bold text-xs text-white shadow-sm shadow-amber-500/20 disabled:opacity-50 cursor-pointer flex flex-col items-center justify-center leading-tight"
-                      title={`Charge entirely to ${customer.name}'s Personal Khata (Balance: BD ${(customer.personalBalance ?? customer.currentBalance ?? 0).toFixed(3)})`}
-                    >
-                      <span className="text-[10px] opacity-90 font-normal">Personal [1]</span>
-                      <span className="truncate w-full text-center">👤 {customer.name}</span>
-                    </button>
-                    {((customer.messes && customer.messes.length > 0)
-                      ? customer.messes
-                      : [customer.messGroup || { id: customer.mess_id, group_name: customer.group_name, members: customer.members, memberCount: customer.memberCount }]
-                    ).map((mg: any, idx: number) => (
-                      <button
-                        key={mg.id || idx}
-                        type="button"
-                        onClick={() => {
-                          setCustomer((prev: any) => ({
-                            ...prev,
-                            mess_id: mg.id,
-                            group_name: mg.group_name,
-                            messGroup: mg,
-                            members: mg.members,
-                            memberCount: mg.memberCount || mg.members?.length || 0
-                          }));
-                          processCheckout('CREDIT_MESS', false, undefined, mg);
-                        }}
-                        disabled={cart.length === 0}
-                        className="py-2.5 px-2 bg-emerald-600 hover:bg-emerald-700 active:opacity-85 rounded-xl font-bold text-xs text-white shadow-sm shadow-emerald-600/20 disabled:opacity-50 cursor-pointer flex flex-col items-center justify-center leading-tight"
-                        title={`Split equally across ${mg.group_name} (${mg.members?.length || mg.memberCount || 0} members) with ${customer.name} as shopper`}
-                      >
-                        <span className="text-[10px] opacity-90 font-normal">Split Mess [{idx + 2}]</span>
-                        <span className="truncate w-full text-center">👥 {mg.group_name}</span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  // SINGLE WALLET (Pure Mess or Pure Personal)
-                  <button
-                    type="button"
-                    onClick={() => processCheckout('CREDIT')}
-                    disabled={cart.length === 0}
-                    className={`w-full py-2.5 rounded-xl font-bold text-xs active:opacity-85 flex items-center justify-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50 text-white ${customer.isMess
-                      ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20'
-                      : 'bg-amber-500 hover:bg-amber-600 shadow-amber-500/20'
-                      }`}
-                  >
-                    <span>
-                      {customer.isMess
-                        ? `👥 Charge & Split Mess (${(customer.group_name || customer.name).slice(0, 16)}) [F3]`
-                        : `📒 Charge to Khata (${customer.name.slice(0, 16)}) [F3]`}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Pay with Khata (NFC Reader trigger - Strict On-Demand with 5-min Auto-Off) */}
-            {!customer && (
-              <div className="px-2.5 pb-2.5">
-                <button
-                  type="button"
-                  onClick={isNfcReaderScanning ? stopNfcScan : startNfcScan}
-                  className={`w-full py-2.5 px-3 rounded-xl font-bold text-xs text-white shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer active:opacity-85 ${isNfcReaderScanning
-                    ? 'bg-emerald-600 animate-pulse ring-2 ring-emerald-400'
-                    : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20'
-                    }`}
-                  title={isNfcReaderScanning ? "Click to cancel NFC scan" : "Click to activate NFC reader for 5 minutes"}
-                >
-                  <span>
-                    {isNfcReaderScanning
-                      ? (Boolean((window as any).Capacitor?.isNativePlatform?.())
-                        ? '📡 Tap Khata Card Anytime...'
-                        : `📡 Tap Khata Card Now... (${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')})`)
-                      : '💳 Pay with Khata (NFC)'}
-                  </span>
-                </button>
-                {nfcError && <div className="text-red-500 text-[11px] font-bold mt-1 text-center">{nfcError}</div>}
-              </div>
-            )}
+            {nfcError && <div className="text-rose-400 text-[11px] font-bold pb-2 text-center">{nfcError}</div>}
           </div>
         </div>
 
         {/* SECTION 2: THE QUICK PRODUCTS GRID (RIGHT SIDE) */}
-        <div className="flex-1 bg-slate-50 flex flex-col h-full overflow-hidden">
+        <div className="flex-1 bg-[#0b090a] flex flex-col h-full overflow-hidden relative">
           {/* Quick Header & Category Selector */}
-          <div className="h-12 border-b border-slate-200 bg-white flex items-center justify-between px-4 shrink-0">
-            <div className="flex items-center gap-2 overflow-x-auto scrollbar-hide">
-              <span className="text-xs font-black text-slate-800 flex items-center gap-1.5 shrink-0 bg-slate-100 px-3 py-1.5 rounded-xl border border-slate-200">
-                ⚡ Quick Items
-              </span>
-
-              <div className="flex items-center gap-1 overflow-x-auto max-w-[650px] scrollbar-hide py-0.5">
-                {quickCategories.map((cat) => {
-                  const catId = (cat?.id || (typeof cat === 'string' ? cat : '') || 'ALL').toUpperCase();
-                  const count = quickCategoryCounts[catId] || 0;
-                  return (
-                    <button
-                      key={cat?.id || catId}
-                      type="button"
-                      onClick={() => setSelectedQuickCategory(cat?.id || catId)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-1 ${selectedQuickCategory === (cat?.id || catId)
-                        ? 'bg-slate-800 text-white shadow-xs'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                        }`}
-                    >
-                      <span>{cat?.label || catId}</span>
-                      <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-black ${selectedQuickCategory === (cat?.id || catId) ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'
-                        }`}>
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="h-12 border-b border-[#2b272a] bg-[#161416] flex items-center justify-between px-3.5 shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide py-0.5">
+              {quickCategories.map((cat) => {
+                const catId = (cat?.id || (typeof cat === 'string' ? cat : '') || 'ALL').toUpperCase();
+                const count = quickCategoryCounts[catId] || 0;
+                const isSelected = selectedQuickCategory === (cat?.id || catId);
+                return (
+                  <button
+                    key={cat?.id || catId}
+                    type="button"
+                    onClick={() => setSelectedQuickCategory(cat?.id || catId)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition-colors duration-75 cursor-pointer whitespace-nowrap flex items-center gap-1.5 border-0 ${isSelected
+                      ? 'bg-[#f8f9fa] text-[#0b090a]'
+                      : 'bg-transparent text-[#adb5bd] hover:text-[#f8f9fa]'
+                      }`}
+                  >
+                    <span>{cat?.label || catId}</span>
+                    <span className={`text-[10px] font-black ${isSelected ? 'text-[#0b090a]/75' : 'text-[#6c757d]'}`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -5136,7 +4573,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 <button
                   type="button"
                   onClick={() => setShowEditTabsModal(true)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-all cursor-pointer active:opacity-85"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold bg-[#4f46e5] hover:bg-indigo-500 text-white transition-colors duration-75 cursor-pointer active:opacity-80"
                   title="Rename tabs, reorder, change colors, or add custom category tabs"
                 >
                   <span>✏️ Edit Tabs</span>
@@ -5156,20 +4593,20 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                       return next;
                     });
                   }}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${isEditMode
-                    ? 'bg-amber-500 hover:bg-amber-600 text-white shadow-md ring-2 ring-amber-300'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors duration-75 cursor-pointer border-0 ${isEditMode
+                    ? 'bg-amber-500 text-[#0b090a] font-black'
+                    : 'bg-transparent hover:bg-white/5 text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                   title={isEditMode ? "Exit Edit Mode" : "Unlock Quick Grid to customize items"}
                 >
                   {isEditMode ? (
                     <>
-                      <Unlock size={14} className="text-white" />
+                      <Unlock size={14} />
                       <span>Done Editing</span>
                     </>
                   ) : (
                     <>
-                      <Lock size={14} className="text-slate-500" />
+                      <Lock size={14} />
                       <span>Edit Grid</span>
                     </>
                   )}
@@ -5183,20 +4620,33 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                     setUnassignedBarcode(null);
                     setShowPosAddModal(true);
                   }}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap active:opacity-85"
+                  className="flex items-center gap-1 px-2.5 py-1.5 bg-transparent hover:bg-white/5 text-amber-300 border-0 rounded-lg text-xs font-extrabold transition-colors duration-75 cursor-pointer whitespace-nowrap active:opacity-80"
                   title="Quick Add Product to Catalog [Sunmi Touch]"
                 >
-                  <PlusCircle size={13} className="text-amber-600" />
+                  <PlusCircle size={13} />
                   <span>+ Product</span>
                 </button>
               )}
-
-              <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                Zero-Touch Scanner Ready
-              </span>
             </div>
           </div>
+
+          {/* Circular Floating Bottom-Right OMNI-PAD FAB */}
+          {rightPaneMode !== 'OMNIPAD' && (
+            <button
+              type="button"
+              data-testid="toggle-omni-pad-btn"
+              onClick={() => {
+                setSelectedWeighedItem(null);
+                setShowOmniPadModal(true);
+              }}
+              className="fixed bottom-12 right-5 z-40 w-[68px] h-[68px] rounded-full bg-gradient-to-br from-[#10b981] to-[#059669] border-2 border-emerald-200/55 text-[#052e16] flex flex-col items-center justify-center shadow-[0_14px_28px_-4px_rgba(0,0,0,0.92),0_6px_18px_rgba(16,185,129,0.45)] hover:scale-105 active:scale-95 transition-transform cursor-pointer select-none"
+              title="Launch Full-Screen Predictive Omni-Pad (PLU Code & Loose Item Scale) [F8]"
+            >
+              <span className="text-lg font-black leading-none">⚡</span>
+              <span className="text-[10px] font-black tracking-wider mt-0.5 leading-none">OMNI</span>
+              <span className="text-[9px] font-extrabold opacity-85 leading-none mt-0.5">[F8]</span>
+            </button>
+          )}
 
           {/* Quick Items Grid View OR Predictive Omni-Pad (Right Pane Mode) */}
           {rightPaneMode === 'OMNIPAD' ? (
@@ -5235,16 +4685,16 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                     showToast("⚠️ Cart is empty!", 'info');
                     return;
                   }
-                  setShowKhataHub(true);
+                  setShowCreditCheckoutModal(true);
                 }}
               />
             </div>
           ) : (
-            <div className={`flex-1 overflow-y-auto p-3.5 scroll-zone transition-colors ${isEditMode ? 'bg-amber-50/20' : ''
+            <div className={`flex-1 overflow-y-auto p-3.5 scroll-zone bg-[#0b090a] transition-colors ${isEditMode ? 'ring-inset ring-2 ring-amber-500/20' : ''
               }`}>
               {/* Edit Mode Alert Banner */}
               {isEditMode && (
-                <div className="bg-amber-100 border border-amber-300 rounded-2xl px-3.5 py-2.5 mb-3 flex flex-wrap items-center justify-between text-amber-950 text-xs shadow-xs animate-in fade-in gap-2">
+                <div className="bg-[#161416] border border-amber-500/40 rounded-2xl px-3.5 py-2.5 mb-3 flex flex-wrap items-center justify-between text-[#f8f9fa] text-xs gap-2">
                   <div className="flex items-center gap-2 font-bold">
                     <span className="text-base">🛠️</span>
                     <span>
@@ -5269,9 +4719,9 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                           }
                         }
                       }}
-                      className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer ${isPositionSwapActive || swapSourceProduct
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'bg-white text-slate-800 border border-slate-300 hover:bg-slate-50'
+                      className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors duration-75 cursor-pointer ${isPositionSwapActive || swapSourceProduct
+                        ? 'bg-[#f8f9fa] text-[#0b090a]'
+                        : 'bg-[#221f21] text-[#f8f9fa] border border-[#383336] hover:bg-[#2d292c]'
                         }`}
                     >
                       {swapSourceProduct ? 'Cancel' : isPositionSwapActive ? 'Exit Reorder' : '⇄ Reorder Cards'}
@@ -5285,7 +4735,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                         setSwapSourceProduct(null);
                         showToast('🔒 Quick Grid LOCKED: Fast checkout active', 'success');
                       }}
-                      className="px-3.5 py-1.5 bg-amber-800 hover:bg-amber-900 text-white rounded-xl font-bold text-xs shadow-xs cursor-pointer active:opacity-85"
+                      className="px-3.5 py-1.5 bg-[#10b981] hover:bg-emerald-500 text-[#052e16] rounded-xl font-black text-xs cursor-pointer active:opacity-85"
                     >
                       Done Editing
                     </button>
@@ -5296,19 +4746,19 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               <QuickProductGrid
                 products={displayedQuickProducts}
                 catalog={catalog}
-                onProductClick={handleQuickItemClick}
+                onProductClick={onQuickProductClickStable}
                 isEditMode={isEditMode}
                 isPositionSwapActive={isPositionSwapActive}
                 swapSourceProduct={swapSourceProduct}
-                onAddQuickProduct={() => setShowAddQuickModal(true)}
-                onSelectAllCategory={() => setSelectedQuickCategory('ALL')}
+                onAddQuickProduct={handleOpenAddQuickModal}
+                onSelectAllCategory={handleSelectAllCategory}
                 getCategoryTheme={getCategoryTheme}
               />
             </div>
           )}
 
           {/* Quick Shortcuts Bar */}
-          <div className="px-4 py-2 border-t border-slate-200 bg-white/80 flex items-center justify-between text-[11px] text-slate-500 font-medium shrink-0">
+          <div className="px-4 py-2 border-t border-[#2b272a] bg-[#161416] flex items-center justify-between text-[11px] text-[#adb5bd] font-medium shrink-0">
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -5316,24 +4766,24 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   setSelectedWeighedItem(null);
                   setShowOmniPadModal(true);
                 }}
-                className="hover:text-green-600 transition-colors cursor-pointer flex items-center gap-1 font-semibold"
+                className="hover:text-emerald-400 transition-colors cursor-pointer flex items-center gap-1 font-semibold"
               >
-                Press <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-slate-700">F8</kbd> for Omni-Pad
+                Press <kbd className="px-1.5 py-0.5 bg-[#221f21] border border-[#383336] rounded font-mono font-bold text-[#f8f9fa]">F8</kbd> Omni-Pad
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setShowF12SearchModal(true);
                 }}
-                className="hover:text-blue-600 transition-colors cursor-pointer flex items-center gap-1 font-semibold"
+                className="hover:text-[#f8f9fa] transition-colors cursor-pointer flex items-center gap-1 font-semibold"
               >
-                Press <kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-slate-700">F12</kbd> for Full Search
+                Press <kbd className="px-1.5 py-0.5 bg-[#221f21] border border-[#383336] rounded font-mono font-bold text-[#f8f9fa]">F12</kbd> Search
               </button>
-              <span><kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-slate-700">F1</kbd> Cash</span>
-              <span><kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-slate-700">F2</kbd> Card</span>
-              <span><kbd className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded font-mono font-bold text-slate-700">F3</kbd> Khata</span>
+              <span><kbd className="px-1.5 py-0.5 bg-[#221f21] border border-[#383336] rounded font-mono font-bold text-[#f8f9fa]">F1</kbd> Cash</span>
+              <span><kbd className="px-1.5 py-0.5 bg-[#221f21] border border-[#383336] rounded font-mono font-bold text-[#f8f9fa]">F2</kbd> Card</span>
+              <span><kbd className="px-1.5 py-0.5 bg-[#221f21] border border-[#383336] rounded font-mono font-bold text-[#f8f9fa]">F3</kbd> Khata</span>
             </div>
-            <span className="text-slate-400">⚡ High-Volume Scan-First POS</span>
+            <span className="text-[#6c757d]">Sunmi Obsidian Dark Mode</span>
           </div>
         </div>
 
@@ -5441,7 +4891,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             isOpen={showCustomersModal}
             onClose={() => setShowCustomersModal(false)}
             customersList={customersList}
-            onSelectCustomer={(c) => setCustomer(c)}
+            onSelectCustomer={(c) => applySmartNfcCustomer(c)}
             onCreateCustomer={async (name, phone, cardUid, previousBalance, cardDepositAmount, cardType, paydayDayOfMonth, depositPaymentMode) => {
               try {
                 const res = await fetch(`${apiBase}/api/customers`, {
@@ -5552,6 +5002,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           <PrinterStyleConfigModal
             isOpen={showPrinterStyleModal}
             onClose={() => setShowPrinterStyleModal(false)}
+            onOpenDiagnostics={() => setShowDevPanel(true)}
           />
         )}
 
@@ -5567,8 +5018,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 loadCustomers();
               }}
               onSelectCustomerForCart={(selected) => {
-                setCustomer(selected);
-                showToast(`💳 Linked ${selected.name} to active cart (Balance: BD ${Number(selected.currentBalance ?? selected.balance ?? 0).toFixed(3)})`, 'success');
+                applySmartNfcCustomer(selected);
               }}
               showToast={showToast}
             />
@@ -5593,16 +5043,18 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
         {/* MESS GROUPS MODAL (CAMP DINING SPLIT-BILLING) */}
         {showMessModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 animate-in fade-in duration-200">
-            <div className="relative w-full max-w-6xl max-h-[92vh] bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col">
-              <div className="flex items-center justify-between px-6 py-3.5 bg-indigo-950 text-white">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-200">
+            <div className="relative w-full max-w-6xl max-h-[92vh] bg-[#0b090a] border border-[#2b272a] rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+              <div className="flex items-center justify-between px-6 py-3.5 bg-[#161416] border-b border-[#2b272a] text-[#f8f9fa]">
                 <div className="flex items-center gap-2.5">
-                  <Users className="text-indigo-400" size={20} />
-                  <span className="font-bold text-sm tracking-wide">Mess Groups & Labor Camp Dining Split-Billing</span>
+                  <span className="w-8 h-8 rounded-lg bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa]">
+                    <Users size={16} />
+                  </span>
+                  <span className="font-black text-sm tracking-wide">Mess &amp; Group Accounts — Split-Billing</span>
                 </div>
                 <button
                   onClick={() => setShowMessModal(false)}
-                  className="p-1 hover:bg-indigo-900 rounded-lg text-slate-400 hover:text-white transition cursor-pointer"
+                  className="w-9 h-9 bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] rounded-xl text-[#adb5bd] hover:text-white flex items-center justify-center transition cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -5613,9 +5065,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                     apiBase={apiBase}
                     initialTab="MESS_GROUPS"
                     onSelectCustomerForCart={(selectedMess) => {
-                      setCustomer(selectedMess);
+                      applySmartNfcCustomer(selectedMess);
                       setShowMessModal(false);
-                      showToast(`👥 Linked to Mess Group: ${selectedMess.group_name || selectedMess.name} (${selectedMess.members?.length || selectedMess.memberCount || 0} members) - Ready for Split Bill [F3]`, 'success');
                     }}
                     onNavigateToKhata={() => {
                       setShowMessModal(false);
@@ -6273,6 +5724,44 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           />
         )}
 
+        {/* CREDIT / KHATA CHECKOUT MODAL */}
+        {showCreditCheckoutModal && (
+          <CreditCheckoutModal
+            isOpen={showCreditCheckoutModal}
+            onClose={() => setShowCreditCheckoutModal(false)}
+            cart={cart}
+            subtotal={subtotal}
+            vat={vat}
+            totalAmount={total}
+            customer={customer}
+            isAutoPrintEnabled={isAutoPrintEnabled}
+            onToggleAutoPrint={(enabled) => setIsAutoPrintEnabled(enabled)}
+            onSwitchCustomer={() => {
+              setShowCreditCheckoutModal(false);
+              loadCustomers();
+              setShowKhataHub(true);
+            }}
+            onConfirmCredit={(mode, selectedMessGroup) => {
+              setShowCreditCheckoutModal(false);
+              if (selectedMessGroup && mode === 'CREDIT_MESS') {
+                setCustomer((prev: any) =>
+                  prev
+                    ? {
+                        ...prev,
+                        mess_id: selectedMessGroup.id,
+                        group_name: selectedMessGroup.group_name,
+                        messGroup: selectedMessGroup,
+                        members: selectedMessGroup.members,
+                        memberCount: selectedMessGroup.memberCount || selectedMessGroup.members?.length || 0,
+                      }
+                    : prev
+                );
+              }
+              processCheckout(mode, false, undefined, selectedMessGroup);
+            }}
+          />
+        )}
+
         {/* PREVIOUS BILLS & REPRINTS MODAL [F9] */}
         {showPreviousBillsModal && (
           <PreviousBillsModal
@@ -6284,13 +5773,13 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       {/* 🟢 CUSTOMER AT COUNTER BEACON BANNER */}
       {customerAtCounter && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-4 animate-in slide-in-from-top duration-200 border-2 border-emerald-400">
-          <div className="p-2.5 bg-emerald-500/20 text-emerald-400 rounded-xl flex items-center justify-center animate-pulse">
-            <Radio size={28} />
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-4 border-2 border-emerald-400">
+          <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl flex items-center justify-center">
+            <Radio size={26} />
           </div>
           <div>
             <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping inline-block" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
               Customer Standing at Counter
             </div>
             <div className="text-base font-black tracking-tight text-white flex items-center gap-2">
@@ -6307,7 +5796,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 <span className="text-emerald-300 font-semibold">• Mess: BD {Number(customerAtCounter.messShare).toFixed(3)}</span>
               )}
               {((customerAtCounter.agingRisk === 'DELINQUENT' || customerAtCounter.agingRisk === 'CRITICAL' || (customerAtCounter.maxDebtAgeDays && customerAtCounter.maxDebtAgeDays > 60))) ? (
-                <span className="px-2 py-0.5 bg-red-600 text-white rounded-md text-[10px] font-black uppercase tracking-wider animate-pulse border border-red-400">
+                <span className="px-2 py-0.5 bg-red-600 text-white rounded-md text-[10px] font-black uppercase tracking-wider border border-red-400">
                   🔴 Delinquent ({customerAtCounter.maxDebtAgeDays ? `${customerAtCounter.maxDebtAgeDays}d` : '61d+'})
                 </span>
               ) : (customerAtCounter.agingRisk === 'WARNING' || (customerAtCounter.maxDebtAgeDays && customerAtCounter.maxDebtAgeDays > 30)) ? (
@@ -6324,9 +5813,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           <button
             type="button"
             onClick={() => {
-              setCustomer(customerAtCounter);
+              applySmartNfcCustomer(customerAtCounter);
               setCustomerAtCounter(null);
-              showToast(`💳 Linked ${customerAtCounter.name} to active cart!`, 'success');
             }}
             className="ml-2 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider shadow-lg flex items-center gap-1.5 cursor-pointer transition-transform hover:scale-105 active:opacity-85"
           >
@@ -6340,6 +5828,69 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           >
             <X size={18} />
           </button>
+        </div>
+      )}
+
+      {/* 4-CARTS FULL NFC CONFLICT MODAL */}
+      {nfcConflictPrompt && (
+        <div
+          className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setNfcConflictPrompt(null)}
+        >
+          <div
+            className="w-full max-w-[460px] bg-[#0b090a] text-[#f8f9fa] rounded-[22px] border border-[#2b272a] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-[#f8f9fa]">All 4 Carts Are Occupied</h3>
+                <p className="text-xs text-[#adb5bd] mt-0.5">Choose what to do with new NFC tap</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNfcConflictPrompt(null)}
+                className="w-8 h-8 rounded-full bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3">
+                  <div className="text-[10px] font-bold uppercase text-[#adb5bd]">Active Tab ({activeCart.name})</div>
+                  <div className="text-sm font-black text-[#f8f9fa] mt-1 truncate">{nfcConflictPrompt.previousCustomer.name}</div>
+                  <div className="text-xs text-[#adb5bd]">{cart.length} items</div>
+                </div>
+                <div className="bg-[#4f46e5]/15 border border-[#4f46e5]/50 rounded-xl p-3">
+                  <div className="text-[10px] font-bold uppercase text-indigo-300">Just Tapped NFC</div>
+                  <div className="text-sm font-black text-[#f8f9fa] mt-1 truncate">{nfcConflictPrompt.scannedCustomer.name}</div>
+                  <div className="text-xs text-indigo-300">
+                    BD {Number(nfcConflictPrompt.scannedCustomer.personalBalance ?? nfcConflictPrompt.scannedCustomer.currentBalance ?? nfcConflictPrompt.scannedCustomer.balance ?? 0).toFixed(3)}
+                  </div>
+                </div>
+              </div>
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setNfcConflictPrompt(null)}
+                  className="flex-1 py-3 rounded-xl bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] text-xs font-bold cursor-pointer"
+                >
+                  Keep Current Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    attachNfcCustomerSmart(nfcConflictPrompt.scannedCustomer, { allowOverwriteIfFull: true });
+                    showToast(`💳 Switched ${activeCart.name} to ${nfcConflictPrompt.scannedCustomer.name}`, 'info');
+                    setNfcConflictPrompt(null);
+                  }}
+                  className="flex-1 py-3 rounded-xl bg-[#4f46e5] hover:bg-indigo-500 text-white text-xs font-black cursor-pointer"
+                >
+                  Replace Customer Here
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -6478,6 +6029,222 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           <p className="text-[8px] font-bold text-center mt-1">SCAN FOR LIVE STATEMENT & BENEFITPAY</p>
         </div>
       </div>
+
+      {/* OFFLINE QUEUE INSPECTOR MODAL */}
+      {showQueueModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          onClick={() => setShowQueueModal(false)}
+        >
+          <div
+            className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80">
+              <div className="flex items-center gap-2.5">
+                <HardDrive size={18} className="text-amber-500" />
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    Offline Queue Inspector
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Device Queue: {offlinePendingCount} • Server Pending: {syncInfo?.pendingCount || 0}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQueueModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4 text-xs">
+              {offlineSyncError && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium">
+                  Last Sync Error: {offlineSyncError}
+                </div>
+              )}
+
+              {queueDetails.sales.length === 0 &&
+                queueDetails.settlements.length === 0 &&
+                queueDetails.products.length === 0 &&
+                queueDetails.khataEvents.length === 0 && (
+                  <div className="py-8 text-center text-slate-500 dark:text-slate-400">
+                    No unsynced items in this device&apos;s offline queue.
+                  </div>
+                )}
+
+              {queueDetails.sales.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-700 dark:text-slate-300 mb-2">
+                    Offline Sales ({queueDetails.sales.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {queueDetails.sales.map((sale: any, idx: number) => {
+                      const saleId = String(sale.id || sale.localId || idx);
+                      return (
+                        <div
+                          key={saleId}
+                          className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white truncate">
+                              {sale.invoiceNo || saleId} • BD {Number(sale.total ?? sale.totalAmount ?? 0).toFixed(3)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {sale.paymentMethod || 'CASH'} • {sale.createdAt || sale.timestamp || 'Queued'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await dismissQueueItem('sale', saleId);
+                              await refreshQueueDetails();
+                            }}
+                            className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 font-bold"
+                            title="Remove stuck item from device queue"
+                          >
+                            <Trash2 size={12} />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {queueDetails.settlements.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-700 dark:text-slate-300 mb-2">
+                    Offline Khata Settlements ({queueDetails.settlements.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {queueDetails.settlements.map((s: any, idx: number) => {
+                      const sId = String(s.id || idx);
+                      return (
+                        <div
+                          key={sId}
+                          className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white truncate">
+                              {s.customerName || s.customerId || sId} • BD {Number(s.amount ?? 0).toFixed(3)}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              {s.paymentMethod || 'CASH'} • {s.createdAt || 'Queued'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await dismissQueueItem('settlement', sId);
+                              await refreshQueueDetails();
+                            }}
+                            className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 font-bold"
+                            title="Remove stuck settlement from device queue"
+                          >
+                            <Trash2 size={12} />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {queueDetails.products.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-700 dark:text-slate-300 mb-2">
+                    Pending Offline Products ({queueDetails.products.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {queueDetails.products.map((p: any, idx: number) => {
+                      const pId = String(p.id || p.barcode || idx);
+                      return (
+                        <div
+                          key={pId}
+                          className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white truncate">
+                              {p.name || 'Unnamed Product'} ({p.barcode || pId})
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                              BD {Number(p.price ?? 0).toFixed(3)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await dismissQueueItem('product', pId);
+                              await refreshQueueDetails();
+                            }}
+                            className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/40 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 font-bold"
+                            title="Remove stuck product from device queue"
+                          >
+                            <Trash2 size={12} />
+                            <span>Remove</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {queueDetails.khataEvents.length > 0 && (
+                <div>
+                  <h4 className="font-bold text-slate-700 dark:text-slate-300 mb-2">
+                    Offline Khata Events ({queueDetails.khataEvents.length})
+                  </h4>
+                  <div className="space-y-2">
+                    {queueDetails.khataEvents.map((ev: any, idx: number) => (
+                      <div
+                        key={String(ev.id || idx)}
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"
+                      >
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          {ev.type || 'KHATA'} • {ev.customerName || ev.customerId || ev.id} • BD {Number(ev.amount ?? 0).toFixed(3)}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {ev.createdAt || 'Queued'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80">
+              <button
+                type="button"
+                onClick={async () => {
+                  await drainOfflineQueue();
+                  await refreshQueueDetails();
+                }}
+                disabled={isDrainingOfflineSales}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-bold text-xs cursor-pointer"
+              >
+                <RefreshCw size={14} className={isDrainingOfflineSales ? 'animate-spin' : ''} />
+                <span>{isDrainingOfflineSales ? 'Syncing...' : 'Retry Sync Now'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQueueModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* COMPACT SEMI-TRANSPARENT KEYPAD OVERLAY (~34% Screen Height - Zero Squish) */}
       <PosKeypadOverlay

@@ -383,59 +383,59 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-6 animate-fadeIn">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] border border-slate-200">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-fadeIn">
+      <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] shadow-[0_24px_60px_rgba(0,0,0,0.85)] w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] border border-[#2b272a]">
         
         {/* TOP HEADER */}
-        <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between shrink-0">
+        <div className="bg-[#161416] text-[#f8f9fa] px-5 py-4 flex items-center justify-between shrink-0 border-b border-[#2b272a]">
           <div className="flex items-center gap-3">
             {mode !== 'SELECT' && !actionSuccess && (
               <button 
                 onClick={() => setMode('SELECT')}
-                className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-300 transition-colors"
+                className="p-1.5 hover:bg-[#221f21] rounded-lg text-[#adb5bd] hover:text-[#f8f9fa] transition-colors cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
             )}
             <div>
-              <h2 className="text-base sm:text-lg font-black tracking-wide flex items-center gap-2">
-                <span>⚡ Touch Wizard: Deposit & Salfah</span>
-                <span className="text-xs bg-amber-500/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded-full font-sans">
+              <h2 className="text-base sm:text-lg font-black tracking-wide flex items-center gap-2 text-[#f8f9fa]">
+                <span>⚡ Deposit &amp; Salfah</span>
+                <span className="text-xs bg-[#221f21] text-[#ced4da] border border-[#383336] px-2.5 py-0.5 rounded-full font-sans font-bold">
                   معالج الأمانة والسلفة
                 </span>
               </h2>
-              <p className="text-xs text-slate-400">Sunmi POS Guided Quick Actions • Askar Terminal</p>
+              <p className="text-xs text-[#adb5bd]">Sunmi POS Quick Actions • Askar Terminal</p>
             </div>
           </div>
           <button 
             onClick={onClose}
-            className="p-1.5 hover:bg-slate-800 rounded-lg text-slate-400 hover:text-white transition-colors"
+            className="w-8 h-8 rounded-full bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] flex items-center justify-center text-[#adb5bd] hover:text-[#f8f9fa] transition-colors cursor-pointer"
           >
-            <X size={22} />
+            <X size={18} />
           </button>
         </div>
 
-        {/* CUSTOMER SELECTION STRIP (Visible when not in root select or when searching) */}
-        <div className="bg-slate-100 border-b border-slate-200 px-5 py-3 shrink-0">
+        {/* CUSTOMER SELECTION STRIP */}
+        <div className="bg-[#161416] border-b border-[#2b272a] px-5 py-3 shrink-0">
           {selectedCustomer ? (
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-slate-900 text-white font-bold flex items-center justify-center text-sm shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-[#221f21] border border-[#383336] text-[#f8f9fa] font-bold flex items-center justify-center text-sm shrink-0">
                   {selectedCustomer.name.substring(0, 2).toUpperCase()}
                 </div>
                 <div className="min-w-0">
-                  <div className="font-bold text-sm text-slate-900 truncate flex items-center gap-2">
+                  <div className="font-bold text-sm text-[#f8f9fa] truncate flex items-center gap-2">
                     <span>{selectedCustomer.name}</span>
                     {selectedCustomer.cardUid && (
-                      <span className="text-[11px] font-mono bg-blue-100 text-blue-800 px-1.5 py-0.2 rounded border border-blue-200">
+                      <span className="text-[11px] font-mono bg-[#221f21] text-[#ced4da] px-1.5 py-0.5 rounded border border-[#383336]">
                         💳 {selectedCustomer.cardUid}
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-slate-500 flex items-center gap-3 mt-0.5 flex-wrap">
-                    <span>Grocery Debt: <b className="text-slate-800 font-mono">BD {groceryDebt.toFixed(3)}</b></span>
-                    <span>Deposit: <b className="text-emerald-700 font-mono">BD {currentDepositHeld.toFixed(3)}</b></span>
-                    <span>Salfah: <b className="text-amber-700 font-mono">BD {currentSalfahOwed.toFixed(3)}</b></span>
+                  <div className="text-xs text-[#adb5bd] flex items-center gap-3 mt-0.5 flex-wrap">
+                    <span>Grocery Debt: <b className="text-[#f8f9fa] font-mono">BD {groceryDebt.toFixed(3)}</b></span>
+                    <span>Deposit: <b className="text-emerald-400 font-mono">BD {currentDepositHeld.toFixed(3)}</b></span>
+                    <span>Salfah: <b className="text-indigo-400 font-mono">BD {currentSalfahOwed.toFixed(3)}</b></span>
                   </div>
                 </div>
               </div>
@@ -445,7 +445,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   setSelectedCustomer(null);
                   setSearchQuery('');
                 }}
-                className="text-xs text-blue-600 hover:text-blue-800 font-bold shrink-0 underline"
+                className="text-xs bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#f8f9fa] px-2.5 py-1.5 rounded-lg font-bold shrink-0 cursor-pointer"
               >
                 Change
               </button>
@@ -453,12 +453,12 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           ) : (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <User size={14} className="text-blue-600" />
+                <span className="text-xs font-bold text-[#ced4da] uppercase tracking-wider flex items-center gap-1.5">
+                  <User size={14} className="text-emerald-400" />
                   <span>Tap NFC Card or Search Customer:</span>
                 </span>
-                <span className="text-[11px] text-emerald-700 font-medium animate-pulse">
-                  📡 Ready for NFC Tap on Sunmi Glass
+                <span className="text-[11px] text-emerald-400 font-bold">
+                  📡 Ready for NFC Tap
                 </span>
               </div>
               <div className="relative">
@@ -467,10 +467,10 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   placeholder="Type customer name, phone, or CPR..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full text-sm bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full text-sm bg-[#0b090a] text-[#f8f9fa] placeholder-[#6c757d] border border-[#383336] rounded-xl px-3.5 py-2.5 focus:outline-none focus:border-[#f8f9fa]"
                 />
                 {filteredCustomers.length > 0 && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl z-20 overflow-hidden divide-y divide-slate-100">
+                  <div className="absolute top-full left-0 right-0 mt-1 bg-[#161416] border border-[#383336] rounded-xl shadow-2xl z-20 overflow-hidden divide-y divide-[#2b272a]">
                     {filteredCustomers.map(c => (
                       <div
                         key={c.id}
@@ -482,16 +482,16 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                           if (c.payday_day_of_month) setPaydayDay(c.payday_day_of_month);
                           if (c.cash_advance_balance) setRepayAmount(Number(c.cash_advance_balance).toFixed(3));
                         }}
-                        className="px-4 py-2.5 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition-colors"
+                        className="px-4 py-2.5 hover:bg-[#221f21] cursor-pointer flex items-center justify-between transition-colors"
                       >
                         <div>
-                          <div className="font-bold text-sm text-slate-900">{c.name}</div>
-                          <div className="text-xs text-slate-500">{c.phone || c.cpr || 'No Phone'}</div>
+                          <div className="font-bold text-sm text-[#f8f9fa]">{c.name}</div>
+                          <div className="text-xs text-[#adb5bd]">{c.phone || c.cpr || 'No Phone'}</div>
                         </div>
                         <div className="text-right">
-                          <div className="text-xs font-mono font-bold text-slate-700">Debt: BD {Number(c.currentBalance || 0).toFixed(3)}</div>
+                          <div className="text-xs font-mono font-bold text-[#f8f9fa]">Debt: BD {Number(c.currentBalance || 0).toFixed(3)}</div>
                           {Number(c.cash_advance_balance || 0) > 0 && (
-                            <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded font-bold">
+                            <span className="text-[10px] bg-[#221f21] text-indigo-300 border border-[#383336] px-1.5 py-0.5 rounded font-bold">
                               Salfah: BD {Number(c.cash_advance_balance).toFixed(3)}
                             </span>
                           )}
@@ -506,16 +506,16 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
         </div>
 
         {/* BODY CONTENT AREA */}
-        <div className="p-5 sm:p-6 overflow-y-auto flex-1">
+        <div className="p-5 sm:p-6 overflow-y-auto flex-1 bg-[#0b090a]">
 
           {/* ACTION SUCCESS SCREEN */}
           {actionSuccess && (
             <div className="text-center py-8 space-y-4 animate-scaleUp">
-              <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
+              <div className="w-16 h-16 bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 rounded-full flex items-center justify-center mx-auto">
                 <CheckCircle2 size={36} />
               </div>
-              <h3 className="text-xl font-black text-slate-900">{actionSuccess.title}</h3>
-              <p className="text-sm text-slate-600 max-w-md mx-auto">{actionSuccess.subtitle}</p>
+              <h3 className="text-xl font-black text-[#f8f9fa]">{actionSuccess.title}</h3>
+              <p className="text-sm text-[#adb5bd] max-w-md mx-auto">{actionSuccess.subtitle}</p>
               
               <div className="pt-4 flex items-center justify-center gap-3">
                 <button
@@ -524,14 +524,14 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                     setActionSuccess(null);
                     setMode('SELECT');
                   }}
-                  className="px-5 py-3 rounded-xl bg-slate-900 text-white font-bold text-sm hover:bg-slate-800 transition-colors"
+                  className="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#0b090a] font-black text-sm transition-colors cursor-pointer"
                 >
                   ⚡ Perform Another Action
                 </button>
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-5 py-3 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm hover:bg-slate-200 transition-colors"
+                  className="px-5 py-3 rounded-xl bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#f8f9fa] font-bold text-sm transition-colors cursor-pointer"
                 >
                   Close Wizard
                 </button>
@@ -544,16 +544,16 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               
               {/* TRACK A: SECURITY DEPOSIT CARD */}
-              <div className="border-2 border-emerald-200 bg-emerald-50/40 rounded-2xl p-5 flex flex-col justify-between hover:border-emerald-400 transition-all shadow-xs">
+              <div className="border border-[#2b272a] bg-[#161416] rounded-2xl p-5 flex flex-col justify-between hover:border-emerald-500/50 transition-all">
                 <div>
-                  <div className="w-12 h-12 bg-emerald-600 text-white rounded-xl flex items-center justify-center shadow-md mb-4">
+                  <div className="w-12 h-12 bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 rounded-xl flex items-center justify-center mb-4">
                     <ShieldCheck size={26} />
                   </div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-lg font-black text-[#f8f9fa] flex items-center gap-2">
                     <span>Card Security Deposit</span>
                   </h3>
-                  <p className="text-xs font-medium text-emerald-800 mt-0.5">أمانة البطاقة المستردة (0% VAT)</p>
-                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                  <p className="text-xs font-medium text-emerald-400 mt-0.5">أمانة البطاقة المستردة (0% VAT)</p>
+                  <p className="text-xs text-[#adb5bd] mt-2 leading-relaxed">
                     Collect refundable deposit (Default 3 BD) or issue free digital pass. 100% refundable in cash upon card return.
                   </p>
                 </div>
@@ -562,7 +562,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('DEPOSIT_COLLECT')}
-                    className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    className="w-full py-3 px-4 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] rounded-xl font-black text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <CreditCard size={18} />
                     <span>Collect Deposit / Issue Card</span>
@@ -571,25 +571,25 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('DEPOSIT_REFUND')}
-                    className="w-full py-2.5 px-4 bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-2.5 px-4 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] border border-[#383336] rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <Banknote size={16} />
-                    <span>Return Card & Refund Cash</span>
+                    <span>Return Card &amp; Refund Cash</span>
                   </button>
                 </div>
               </div>
 
-              {/* TRACK B: PAYDAY SALFAH CARD */}
-              <div className="border-2 border-amber-200 bg-amber-50/40 rounded-2xl p-5 flex flex-col justify-between hover:border-amber-400 transition-all shadow-xs">
+              {/* TRACK B: PAYDAY SALFAH CARD (Neutral Obsidian, zero yellow tint) */}
+              <div className="border border-[#2b272a] bg-[#161416] rounded-2xl p-5 flex flex-col justify-between hover:border-[#4f46e5]/60 transition-all">
                 <div>
-                  <div className="w-12 h-12 bg-amber-600 text-white rounded-xl flex items-center justify-center shadow-md mb-4">
+                  <div className="w-12 h-12 bg-[#4f46e5]/20 border border-[#4f46e5]/40 text-indigo-400 rounded-xl flex items-center justify-center mb-4">
                     <Banknote size={26} />
                   </div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-lg font-black text-[#f8f9fa] flex items-center gap-2">
                     <span>Payday Cash Advance</span>
                   </h3>
-                  <p className="text-xs font-medium text-amber-800 mt-0.5">سلفة الراتب النقدية (Salfah)</p>
-                  <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+                  <p className="text-xs font-medium text-indigo-300 mt-0.5">سلفة الراتب النقدية (Salfah)</p>
+                  <p className="text-xs text-[#adb5bd] mt-2 leading-relaxed">
                     Dispense emergency cash from the till to worker. Repayable on their company payday with automated salary date tracking.
                   </p>
                 </div>
@@ -598,7 +598,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('SALFAH_DISPENSE')}
-                    className="w-full py-3 px-4 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    className="w-full py-3 px-4 bg-[#4f46e5] hover:bg-indigo-500 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <DollarSign size={18} />
                     <span>Dispense Salfah Cash</span>
@@ -607,7 +607,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('SALFAH_REPAY')}
-                    className="w-full py-2.5 px-4 bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-2.5 px-4 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] border border-[#383336] rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <CheckCircle2 size={16} />
                     <span>Settle Salfah Repayment</span>
@@ -621,19 +621,19 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           {/* 1. TRACK A1: COLLECT DEPOSIT */}
           {!actionSuccess && mode === 'DEPOSIT_COLLECT' && (
             <div className="space-y-5 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-[#2b272a] pb-3">
                 <div>
-                  <h3 className="font-black text-base text-slate-900">Step 1: Choose Card Type & Deposit</h3>
-                  <p className="text-xs text-slate-500">Held in custodial trust • Never mixed into taxable grocery sales</p>
+                  <h3 className="font-black text-base text-[#f8f9fa]">Step 1: Choose Card Type &amp; Deposit</h3>
+                  <p className="text-xs text-[#adb5bd]">Held in custodial trust • Never mixed into taxable grocery sales</p>
                 </div>
-                <span className="text-xs font-mono font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                <span className="text-xs font-mono font-bold bg-[#221f21] border border-[#383336] text-emerald-400 px-2.5 py-0.5 rounded">
                   0% VAT أمانة
                 </span>
               </div>
 
               {/* Card Type Toggle */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider">
+                <label className="text-xs font-bold text-[#adb5bd] mb-2 block uppercase tracking-wider">
                   Card Format:
                 </label>
                 <div className="grid grid-cols-2 gap-3">
@@ -643,10 +643,10 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                       setCardType('PHYSICAL_NFC');
                       if (depositAmount === '0.000') setDepositAmount('3.000');
                     }}
-                    className={`py-3 px-4 rounded-xl font-black text-sm border-2 flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    className={`py-3 px-4 rounded-xl font-black text-sm border flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       cardType === 'PHYSICAL_NFC' 
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-xs' 
-                        : 'border-slate-200 bg-white text-slate-600'
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300' 
+                        : 'border-[#2b272a] bg-[#161416] text-[#adb5bd]'
                     }`}
                   >
                     <CreditCard size={18} />
@@ -659,10 +659,10 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                       setCardType('DIGITAL_PASS');
                       setDepositAmount('0.000');
                     }}
-                    className={`py-3 px-4 rounded-xl font-black text-sm border-2 flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    className={`py-3 px-4 rounded-xl font-black text-sm border flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       cardType === 'DIGITAL_PASS' 
-                        ? 'border-blue-600 bg-blue-50 text-blue-950 shadow-xs' 
-                        : 'border-slate-200 bg-white text-slate-600'
+                        ? 'border-[#f8f9fa] bg-[#221f21] text-[#f8f9fa]' 
+                        : 'border-[#2b272a] bg-[#161416] text-[#adb5bd]'
                     }`}
                   >
                     <Smartphone size={18} />
@@ -673,7 +673,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
 
               {/* Deposit Quick Preset Chips */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider">
+                <label className="text-xs font-bold text-[#adb5bd] mb-2 block uppercase tracking-wider">
                   Select Deposit Amount:
                 </label>
                 <div className="grid grid-cols-5 gap-2">
@@ -686,8 +686,8 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                         onClick={() => setDepositAmount(p.toFixed(3))}
                         className={`py-3 rounded-xl font-black text-xs sm:text-sm border transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-md scale-102'
-                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-[#10b981] text-[#0b090a] border-[#10b981]'
+                            : 'bg-[#161416] text-[#ced4da] border-[#2b272a] hover:bg-[#221f21]'
                         }`}
                       >
                         {p === 0 ? 'FREE (0)' : `${p} BD`}
@@ -696,27 +696,27 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   })}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
-                  <span className="text-xs text-slate-500 font-medium">Or custom:</span>
+                  <span className="text-xs text-[#adb5bd] font-medium">Or custom:</span>
                   <input
                     type="number"
                     step="0.500"
                     min="0"
                     value={depositAmount}
                     onChange={(e) => setDepositAmount(e.target.value)}
-                    className="w-28 text-sm font-bold font-mono px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-800"
+                    className="w-28 text-sm font-bold font-mono px-2.5 py-1.5 bg-[#161416] border border-[#383336] rounded-lg text-[#f8f9fa]"
                   />
-                  <span className="text-xs text-slate-500 font-mono">BHD</span>
+                  <span className="text-xs text-[#adb5bd] font-mono">BHD</span>
                 </div>
               </div>
 
               {/* NFC Card Assignment */}
               {cardType === 'PHYSICAL_NFC' && (
-                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+                <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <label className="text-xs font-bold text-[#f8f9fa] flex items-center gap-1.5">
                       <span>NFC Card Serial UID:</span>
                     </label>
-                    <span className="text-[11px] text-blue-700 font-bold">
+                    <span className="text-[11px] text-emerald-400 font-bold">
                       {cardUidInput ? '✓ Card Assigned' : 'Tap Card to Assign'}
                     </span>
                   </div>
@@ -725,7 +725,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                     placeholder="Tap physical card on Sunmi reader..."
                     value={cardUidInput}
                     onChange={(e) => setCardUidInput(e.target.value.toUpperCase())}
-                    className="w-full text-sm font-mono font-bold bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900"
+                    className="w-full text-sm font-mono font-bold bg-[#0b090a] border border-[#383336] rounded-lg px-3 py-2 text-[#f8f9fa]"
                   />
                 </div>
               )}
@@ -735,7 +735,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                 type="button"
                 disabled={isSubmitting || !selectedCustomer}
                 onClick={handleCollectDeposit}
-                className="w-full py-4 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-black text-base shadow-lg flex items-center justify-center gap-3 transition-all cursor-pointer"
+                className="w-full py-4 px-6 bg-[#10b981] hover:bg-emerald-400 disabled:opacity-40 text-[#0b090a] rounded-xl font-black text-base flex items-center justify-center gap-3 transition-all cursor-pointer"
               >
                 {isSubmitting ? (
                   <RefreshCw className="animate-spin" size={20} />
@@ -743,7 +743,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <>
                     <CreditCard size={22} />
                     <span>
-                      Collect BD {parseFloat(depositAmount || '0').toFixed(3)} Deposit & Open Drawer
+                      Collect BD {parseFloat(depositAmount || '0').toFixed(3)} Deposit &amp; Open Drawer
                     </span>
                   </>
                 )}
@@ -754,38 +754,38 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           {/* 2. TRACK A2: REFUND DEPOSIT */}
           {!actionSuccess && mode === 'DEPOSIT_REFUND' && (
             <div className="space-y-5 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-[#2b272a] pb-3">
                 <div>
-                  <h3 className="font-black text-base text-slate-900">Return Card & Refund Security Deposit</h3>
-                  <p className="text-xs text-slate-500">Card returned to store inventory • Cash refunded from till</p>
+                  <h3 className="font-black text-base text-[#f8f9fa]">Return Card &amp; Refund Security Deposit</h3>
+                  <p className="text-xs text-[#adb5bd]">Card returned to store inventory • Cash refunded from till</p>
                 </div>
-                <span className="text-xs font-mono font-bold bg-purple-100 text-purple-800 px-2 py-0.5 rounded">
+                <span className="text-xs font-mono font-bold bg-[#221f21] border border-[#383336] text-[#ced4da] px-2.5 py-0.5 rounded">
                   Voucher Printed
                 </span>
               </div>
 
               {/* INVARIANT SAFETY AUDIT */}
               <div className="space-y-2.5">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-700">Pre-Refund Audit:</div>
+                <div className="text-xs font-bold uppercase tracking-wider text-[#adb5bd]">Pre-Refund Audit:</div>
                 
                 {/* Check 1: Grocery Debt Check */}
                 <div className={`p-3.5 rounded-xl border flex items-start gap-3 ${
                   groceryDebt > 0.001 
-                    ? 'bg-rose-50 border-rose-300 text-rose-950' 
-                    : 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                    ? 'bg-rose-500/10 border-rose-500/40 text-rose-200' 
+                    : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
                 }`}>
                   {groceryDebt > 0.001 ? (
-                    <AlertTriangle className="text-rose-600 shrink-0 mt-0.5" size={20} />
+                    <AlertTriangle className="text-rose-400 shrink-0 mt-0.5" size={20} />
                   ) : (
-                    <CheckCircle2 className="text-emerald-600 shrink-0 mt-0.5" size={20} />
+                    <CheckCircle2 className="text-emerald-400 shrink-0 mt-0.5" size={20} />
                   )}
                   <div className="text-xs">
-                    <div className="font-black">
+                    <div className="font-black text-[#f8f9fa]">
                       {groceryDebt > 0.001 
-                        ? `❌ Unsettled Grocery Debt: BD ${groceryDebt.toFixed(3)}` 
-                        : '✓ All Grocery Debt Cleared (0.000 BD)'}
+                        ? `Unsettled Grocery Debt: BD ${groceryDebt.toFixed(3)}` 
+                        : 'All Grocery Debt Cleared (0.000 BD)'}
                     </div>
-                    <div className="text-slate-600 mt-0.5">
+                    <div className="text-[#adb5bd] mt-0.5">
                       {groceryDebt > 0.001 
                         ? 'Under store policy, security deposit cannot be refunded while grocery credit is outstanding.'
                         : 'Customer has zero outstanding grocery credit. 100% eligible for cash refund.'}
@@ -794,30 +794,30 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                 </div>
 
                 {/* Check 2: Deposit Held Check */}
-                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs">
+                <div className="p-3.5 bg-[#161416] border border-[#2b272a] rounded-xl flex items-center justify-between text-xs">
                   <div>
-                    <span className="text-slate-600">Custodial Deposit on File:</span>
-                    <div className="font-black text-slate-900 text-sm">
+                    <span className="text-[#adb5bd]">Custodial Deposit on File:</span>
+                    <div className="font-black text-[#f8f9fa] text-sm mt-0.5">
                       BD {currentDepositHeld.toFixed(3)} {selectedCustomer?.card_deposit_status === 'HELD' ? '(HELD)' : ''}
                     </div>
                   </div>
                   {selectedCustomer?.cardUid && (
-                    <span className="font-mono bg-white border border-slate-200 px-2 py-1 rounded text-slate-700">
+                    <span className="font-mono bg-[#221f21] border border-[#383336] px-2.5 py-1 rounded text-[#ced4da]">
                       Card: {selectedCustomer.cardUid}
                     </span>
                   )}
                 </div>
 
                 {/* Check 3: Physical Card Condition & Damage Fee */}
-                <div className="border border-slate-200 rounded-xl p-3.5 space-y-2">
+                <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-800">Physical Card Condition:</span>
+                    <span className="text-xs font-bold text-[#f8f9fa]">Physical Card Condition:</span>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setIsDamagedCard(false)}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                          !isDamagedCard ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600'
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                          !isDamagedCard ? 'bg-[#10b981] text-[#0b090a] border-[#10b981]' : 'bg-[#221f21] text-[#adb5bd] border-[#383336]'
                         }`}
                       >
                         ✓ Intact / Working
@@ -825,19 +825,19 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsDamagedCard(true)}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors ${
-                          isDamagedCard ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-600'
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                          isDamagedCard ? 'bg-rose-600 text-white border-rose-600' : 'bg-[#221f21] text-[#adb5bd] border-[#383336]'
                         }`}
                       >
-                        ⚠️ Broken / Damaged
+                        Broken / Damaged
                       </button>
                     </div>
                   </div>
 
                   {isDamagedCard && (
-                    <div className="pt-2 border-t border-slate-100 space-y-2 text-xs">
+                    <div className="pt-2 border-t border-[#2b272a] space-y-2 text-xs">
                       <div className="flex items-center gap-2">
-                        <span className="text-slate-600">Replacement Card Fee:</span>
+                        <span className="text-[#adb5bd]">Replacement Card Fee:</span>
                         <input
                           type="number"
                           step="0.500"
@@ -845,17 +845,17 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                           max={currentDepositHeld}
                           value={damageDeduction}
                           onChange={(e) => setDamageDeduction(e.target.value)}
-                          className="w-20 font-bold font-mono px-2 py-1 border border-slate-300 rounded text-rose-700"
+                          className="w-20 font-bold font-mono px-2 py-1 bg-[#0b090a] border border-[#383336] rounded text-rose-400"
                         />
-                        <span className="text-slate-500 font-mono">BHD</span>
-                        <span className="text-[11px] text-slate-400 italic">Deducted from refund</span>
+                        <span className="text-[#adb5bd] font-mono">BHD</span>
+                        <span className="text-[11px] text-[#6c757d] italic">Deducted from refund</span>
                       </div>
                       <input
                         type="text"
                         placeholder="Fee reason..."
                         value={damageReason}
                         onChange={(e) => setDamageReason(e.target.value)}
-                        className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-700 bg-white"
+                        className="w-full text-xs px-2.5 py-1.5 border border-[#383336] rounded-lg text-[#f8f9fa] bg-[#0b090a]"
                       />
                     </div>
                   )}
@@ -863,14 +863,14 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
               </div>
 
               {/* Net Cash Refund Display */}
-              <div className="bg-emerald-900 text-white rounded-xl p-4 flex items-center justify-between">
+              <div className="bg-[#161416] border border-emerald-500/40 text-[#f8f9fa] rounded-xl p-4 flex items-center justify-between">
                 <div>
-                  <div className="text-xs text-emerald-300 font-bold uppercase">Cash to Return to Customer:</div>
-                  <div className="text-2xl font-black font-mono">
+                  <div className="text-xs text-emerald-400 font-bold uppercase">Cash to Return to Customer:</div>
+                  <div className="text-2xl font-black font-mono text-[#f8f9fa]">
                     BD {Math.max(0, currentDepositHeld - (isDamagedCard ? (parseFloat(damageDeduction) || 0) : 0)).toFixed(3)}
                   </div>
                 </div>
-                <div className="text-right text-xs text-emerald-200">
+                <div className="text-right text-xs text-[#adb5bd]">
                   <div>100% Cash Drawer Refund</div>
                   <div>Prints Voucher REF-DEP-...</div>
                 </div>
@@ -881,7 +881,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                 type="button"
                 disabled={isSubmitting || !selectedCustomer || groceryDebt > 0.001 || currentDepositHeld <= 0}
                 onClick={handleRefundDeposit}
-                className="w-full py-4 px-6 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white rounded-xl font-black text-base shadow-lg flex items-center justify-center gap-3 transition-all cursor-pointer"
+                className="w-full py-4 px-6 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white rounded-xl font-black text-base flex items-center justify-center gap-3 transition-all cursor-pointer"
               >
                 {isSubmitting ? (
                   <RefreshCw className="animate-spin" size={20} />
@@ -902,19 +902,19 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           {/* 3. TRACK B1: DISPENSE SALFAH */}
           {!actionSuccess && mode === 'SALFAH_DISPENSE' && (
             <div className="space-y-5 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-[#2b272a] pb-3">
                 <div>
-                  <h3 className="font-black text-base text-slate-900">Dispense Payday Salfah (سلفة نقدية)</h3>
-                  <p className="text-xs text-slate-500">Emergency salary cash advance from register till</p>
+                  <h3 className="font-black text-base text-[#f8f9fa]">Dispense Payday Salfah (سلفة نقدية)</h3>
+                  <p className="text-xs text-[#adb5bd]">Emergency salary cash advance from register till</p>
                 </div>
-                <span className="text-xs font-mono font-bold bg-amber-100 text-amber-900 px-2 py-0.5 rounded">
+                <span className="text-xs font-mono font-bold bg-[#221f21] border border-[#383336] text-indigo-300 px-2.5 py-0.5 rounded">
                   Dual Slip Print
                 </span>
               </div>
 
               {/* Salfah Preset Amount Chips */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider">
+                <label className="text-xs font-bold text-[#adb5bd] mb-2 block uppercase tracking-wider">
                   Select Cash Advance Amount:
                 </label>
                 <div className="grid grid-cols-4 gap-2.5">
@@ -927,8 +927,8 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                         onClick={() => setSalfahAmount(p.toFixed(3))}
                         className={`py-3.5 rounded-xl font-black text-sm border transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-amber-600 text-white border-amber-600 shadow-md scale-102'
-                            : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                            ? 'bg-[#4f46e5] text-white border-[#4f46e5]'
+                            : 'bg-[#161416] text-[#f8f9fa] border-[#2b272a] hover:bg-[#221f21]'
                         }`}
                       >
                         {p} BD
@@ -937,23 +937,23 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   })}
                 </div>
                 <div className="mt-2 flex items-center gap-2">
-                  <span className="text-xs text-slate-500 font-medium">Custom advance:</span>
+                  <span className="text-xs text-[#adb5bd] font-medium">Custom advance:</span>
                   <input
                     type="number"
                     step="1"
                     min="1"
                     value={salfahAmount}
                     onChange={(e) => setSalfahAmount(e.target.value)}
-                    className="w-28 text-sm font-bold font-mono px-2.5 py-1.5 border border-slate-300 rounded-lg text-slate-800"
+                    className="w-28 text-sm font-bold font-mono px-2.5 py-1.5 bg-[#161416] border border-[#383336] rounded-lg text-[#f8f9fa]"
                   />
-                  <span className="text-xs text-slate-500 font-mono">BHD</span>
+                  <span className="text-xs text-[#adb5bd] font-mono">BHD</span>
                 </div>
               </div>
 
               {/* Payday Due Date Chips */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider flex items-center gap-1.5">
-                  <Calendar size={14} className="text-amber-700" />
+                <label className="text-xs font-bold text-[#adb5bd] mb-2 block uppercase tracking-wider flex items-center gap-1.5">
+                  <Calendar size={14} className="text-indigo-400" />
                   <span>Customer Salary Day (Payday Due Date):</span>
                 </label>
                 <div className="grid grid-cols-4 gap-2">
@@ -964,11 +964,11 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                       onClick={() => setPaydayDay(d)}
                       className={`py-2 px-3 rounded-lg font-bold text-xs border transition-colors cursor-pointer ${
                         paydayDay === d 
-                          ? 'bg-slate-900 text-white border-slate-900' 
-                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          ? 'bg-[#f8f9fa] text-[#0b090a] border-[#f8f9fa]' 
+                          : 'bg-[#161416] text-[#adb5bd] border-[#2b272a] hover:bg-[#221f21]'
                       }`}
                     >
-                      {d === 28 ? `⭐ ${d}th (Std)` : `${d}th`}
+                      {d === 28 ? `${d}th (Std)` : `${d}th`}
                     </button>
                   ))}
                 </div>
@@ -976,28 +976,28 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
 
               {/* Reason / Memo */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-1.5 block uppercase tracking-wider">
+                <label className="text-xs font-bold text-[#adb5bd] mb-1.5 block uppercase tracking-wider">
                   Advance Memo / Reason:
                 </label>
                 <input
                   type="text"
                   value={salfahReason}
                   onChange={(e) => setSalfahReason(e.target.value)}
-                  className="w-full text-xs bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-800"
+                  className="w-full text-xs bg-[#161416] border border-[#383336] rounded-lg px-3 py-2 text-[#f8f9fa]"
                 />
               </div>
 
               {/* Dual Print Toggle */}
-              <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2 text-amber-950 font-bold">
-                  <PrinterIcon size={16} className="text-amber-700" />
-                  <span>Print Dual Signature Slips (Store Copy & Customer Copy)</span>
+              <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2 text-[#f8f9fa] font-bold">
+                  <PrinterIcon size={16} className="text-[#adb5bd]" />
+                  <span>Print Dual Signature Slips (Store Copy &amp; Customer Copy)</span>
                 </div>
                 <input
                   type="checkbox"
                   checked={isDualCopy}
                   onChange={(e) => setIsDualCopy(e.target.checked)}
-                  className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500"
+                  className="w-4 h-4 rounded accent-[#4f46e5]"
                 />
               </div>
 
@@ -1006,7 +1006,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                 type="button"
                 disabled={isSubmitting || !selectedCustomer}
                 onClick={handleDispenseSalfah}
-                className="w-full py-4 px-6 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-black text-base shadow-lg flex items-center justify-center gap-3 transition-all cursor-pointer"
+                className="w-full py-4 px-6 bg-[#4f46e5] hover:bg-indigo-500 disabled:opacity-40 text-white rounded-xl font-black text-base flex items-center justify-center gap-3 transition-all cursor-pointer"
               >
                 {isSubmitting ? (
                   <RefreshCw className="animate-spin" size={20} />
@@ -1014,7 +1014,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   <>
                     <Banknote size={22} />
                     <span>
-                      Dispense BD {parseFloat(salfahAmount || '0').toFixed(3)} Salfah & Open Drawer
+                      Dispense BD {parseFloat(salfahAmount || '0').toFixed(3)} Salfah &amp; Open Drawer
                     </span>
                   </>
                 )}
@@ -1025,60 +1025,60 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           {/* 4. TRACK B2: SETTLE SALFAH */}
           {!actionSuccess && mode === 'SALFAH_REPAY' && (
             <div className="space-y-5 animate-fadeIn">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center justify-between border-b border-[#2b272a] pb-3">
                 <div>
-                  <h3 className="font-black text-base text-slate-900">Settle Payday Salfah Repayment</h3>
-                  <p className="text-xs text-slate-500">Repayment dedicated to cash advance without disturbing grocery tab</p>
+                  <h3 className="font-black text-base text-[#f8f9fa]">Settle Payday Salfah Repayment</h3>
+                  <p className="text-xs text-[#adb5bd]">Repayment dedicated to cash advance without disturbing grocery tab</p>
                 </div>
-                <span className="text-xs font-mono font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                <span className="text-xs font-mono font-bold bg-[#221f21] border border-[#383336] text-emerald-400 px-2.5 py-0.5 rounded">
                   Instant Clearance
                 </span>
               </div>
 
               {/* Outstanding Salfah Balance Card */}
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 flex items-center justify-between">
+              <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-4 flex items-center justify-between">
                 <div>
-                  <span className="text-xs text-amber-800 font-bold uppercase">Total Salfah Due on Payday:</span>
-                  <div className="text-2xl font-black font-mono text-amber-950">
+                  <span className="text-xs text-[#adb5bd] font-bold uppercase">Total Salfah Due on Payday:</span>
+                  <div className="text-2xl font-black font-mono text-[#f8f9fa]">
                     BD {currentSalfahOwed.toFixed(3)}
                   </div>
                 </div>
-                <div className="text-right text-xs text-amber-700">
+                <div className="text-right text-xs text-indigo-300">
                   <div>Salary Day: <b>{selectedCustomer?.payday_day_of_month || 28}th</b></div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Separate from grocery debt</div>
+                  <div className="text-[11px] text-[#adb5bd] mt-0.5">Separate from grocery debt</div>
                 </div>
               </div>
 
               {/* Payment Method Selector */}
               <div>
-                <label className="text-xs font-bold text-slate-700 mb-2 block uppercase tracking-wider">
+                <label className="text-xs font-bold text-[#adb5bd] mb-2 block uppercase tracking-wider">
                   Payment Received Via:
                 </label>
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
                     onClick={() => setRepayMethod('CASH')}
-                    className={`py-3 px-4 rounded-xl font-black text-sm border-2 flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    className={`py-3 px-4 rounded-xl font-black text-sm border flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       repayMethod === 'CASH' 
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950 shadow-xs' 
-                        : 'border-slate-200 bg-white text-slate-600'
+                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300' 
+                        : 'border-[#2b272a] bg-[#161416] text-[#adb5bd]'
                     }`}
                   >
                     <Banknote size={18} />
-                    <span>💵 Cash in Hand</span>
+                    <span>Cash in Hand</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setRepayMethod('BENEFIT_PAY')}
-                    className={`py-3 px-4 rounded-xl font-black text-sm border-2 flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    className={`py-3 px-4 rounded-xl font-black text-sm border flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       repayMethod === 'BENEFIT_PAY' 
-                        ? 'border-red-600 bg-red-50 text-red-950 shadow-xs' 
-                        : 'border-slate-200 bg-white text-slate-600'
+                        ? 'border-[#FD1D1D] bg-[#FD1D1D]/15 text-red-300' 
+                        : 'border-[#2b272a] bg-[#161416] text-[#adb5bd]'
                     }`}
                   >
                     <Smartphone size={18} />
-                    <span>📱 BenefitPay App</span>
+                    <span>BenefitPay App</span>
                   </button>
                 </div>
               </div>
@@ -1086,11 +1086,11 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
               {/* Amount to Repay */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wider">Amount Paid:</label>
+                  <label className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider">Amount Paid:</label>
                   <button
                     type="button"
                     onClick={() => setRepayAmount(currentSalfahOwed.toFixed(3))}
-                    className="text-xs text-blue-600 hover:text-blue-800 font-bold underline"
+                    className="text-xs text-emerald-400 hover:text-emerald-300 font-bold underline cursor-pointer"
                   >
                     Full Balance (BD {currentSalfahOwed.toFixed(3)})
                   </button>
@@ -1102,7 +1102,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                   max={currentSalfahOwed}
                   value={repayAmount}
                   onChange={(e) => setRepayAmount(e.target.value)}
-                  className="w-full text-base font-bold font-mono px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full text-base font-bold font-mono px-3.5 py-2.5 bg-[#161416] border border-[#383336] rounded-xl text-[#f8f9fa] focus:outline-none focus:border-[#10b981]"
                 />
               </div>
 
@@ -1111,7 +1111,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                 type="button"
                 disabled={isSubmitting || !selectedCustomer || currentSalfahOwed <= 0}
                 onClick={handleSettleSalfah}
-                className="w-full py-4 px-6 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl font-black text-base shadow-lg flex items-center justify-center gap-3 transition-all cursor-pointer"
+                className="w-full py-4 px-6 bg-[#10b981] hover:bg-emerald-400 disabled:opacity-40 text-[#0b090a] rounded-xl font-black text-base flex items-center justify-center gap-3 transition-all cursor-pointer"
               >
                 {isSubmitting ? (
                   <RefreshCw className="animate-spin" size={20} />

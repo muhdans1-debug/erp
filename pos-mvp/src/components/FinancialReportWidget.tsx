@@ -76,7 +76,8 @@ export default function FinancialReportWidget({ apiBase: propApiBase, onRangeCha
     setError(null);
     try {
       const managerPin = getManagerPin();
-      const response = await fetch(`${apiBase}/reports/financial?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, {
+      const cleanBase = apiBase.replace(/\/api\/?$/, '').replace(/\/+$/, '');
+      const response = await fetch(`${cleanBase}/api/reports/financial?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`, {
         headers: {
           'x-manager-pin': managerPin
         }

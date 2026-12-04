@@ -1,5 +1,8 @@
 // pos-mvp/src/store/cartStore.ts
 import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import { calcCartTotals } from '../utils/posMath';
+import { Customer } from '../types/pos';
 
 export interface CartItem {
   id: string;
@@ -33,6 +36,16 @@ export interface CartTab {
   id: string;
   name: string;
   items: CartItem[];
+  customer?: Customer | null;
+  lastNfcTapAt?: number;
+}
+
+export interface NfcAttachResult {
+  action: 'RESUMED' | 'ATTACHED' | 'PARKED_NEW' | 'REUSED_EMPTY' | 'FULL_CONFLICT';
+  tabIndex: number;
+  cartId: string;
+  tabName: string;
+  previousCustomer?: Customer | null;
 }
 
 export interface CartTotals {
@@ -47,50 +60,7 @@ export interface CartTotals {
 }
 
 export function calculateCartTotals(cartItems: CartItem[]): CartTotals {
-  let subtotalFils = 0;
-  let totalVatFils = 0;
-  let finalTotalFils = 0;
-  let totalSavingsFils = 0;
-
-  cartItems.forEach((item) => {
-    const qty = Number(item.qty ?? (item as any).quantity ?? 1);
-    const unitPrice = Number(item.price ?? (item as any).sellingPrice ?? 0);
-    const origPrice = Number(item.originalPrice ?? unitPrice);
-    if (origPrice > unitPrice) {
-      totalSavingsFils += Math.round((origPrice - unitPrice) * qty * 1000);
-    }
-    const lineTotalFils = Math.round(unitPrice * qty * 1000);
-    finalTotalFils += lineTotalFils;
-
-    // Bahrain NBR Tax Rules: 10% standard inclusive VAT, basic food items are 0% (Zero-Rated)
-    const rate = item.vatRate !== undefined
-      ? Number(item.vatRate)
-      : ((item as any).taxRate !== undefined && (item as any).taxRate === 0 ? 0 : 10);
-
-    if (rate === 10) {
-      const lineTaxFils = Math.round(lineTotalFils - Math.round(lineTotalFils / 1.10));
-      totalVatFils += lineTaxFils;
-      subtotalFils += (lineTotalFils - lineTaxFils);
-    } else {
-      subtotalFils += lineTotalFils;
-    }
-  });
-
-  const subtotal = subtotalFils / 1000;
-  const totalVat = totalVatFils / 1000;
-  const finalTotal = finalTotalFils / 1000;
-  const totalSavings = totalSavingsFils / 1000;
-
-  return {
-    subtotal: Number(subtotal.toFixed(3)),
-    totalVat: Number(totalVat.toFixed(3)),
-    finalTotal: Number(finalTotal.toFixed(3)),
-    totalSavings: Number(totalSavings.toFixed(3)),
-    subtotalStr: subtotal.toFixed(3),
-    totalVatStr: totalVat.toFixed(3),
-    finalTotalStr: finalTotal.toFixed(3),
-    totalSavingsStr: totalSavings.toFixed(3)
-  };
+  return calcCartTotals(cartItems);
 }
 
 export interface CartState {
@@ -98,6 +68,7 @@ export interface CartState {
   activeCartId: string;
   carts: CartTab[];
   items: CartItem[]; // Items in currently active cart
+  customer: Customer | null; // Customer bound to currently active cart
   lastScannedProductId: string | null;
 
   // Actions
@@ -110,6 +81,12 @@ export interface CartState {
   clearActiveCart: () => void;
   setCartItems: (items: CartItem[]) => void;
 
+  // Per-Cart Customer & Smart NFC Multi-User Actions
+  setCustomer: (updater: Customer | null | ((prev: Customer | null) => Customer | null), targetCartId?: string) => void;
+  attachNfcCustomerSmart: (cust: Customer, options?: { allowOverwriteIfFull?: boolean }) => NfcAttachResult;
+  refreshCustomerAcrossCarts: (updatedCust: Customer) => void;
+  updateCustomersAcrossCarts: (customerId: string, updater: (prev: Customer) => Customer) => void;
+
   // Parked Cart Tabs Management
   addNewTab: () => void;
   closeTab: (idToClose: string) => void;
@@ -120,11 +97,14 @@ export interface CartState {
   getCartTotal: () => number;
 }
 
-export const useCartStore = create<CartState>((set, get) => ({
-  activeCartId: '1',
-  carts: [{ id: '1', name: 'Cart 1', items: [] }],
-  items: [],
-  lastScannedProductId: null,
+export const useCartStore = create<CartState>()(
+  persist(
+    (set, get) => ({
+      activeCartId: '1',
+      carts: [{ id: '1', name: 'Cart 1', items: [], customer: null }],
+      items: [],
+      customer: null,
+      lastScannedProductId: null,
 
   addItem: (product, quantity = 1, isReturnMode = false) => {
     const state = get();
@@ -294,17 +274,17 @@ export const useCartStore = create<CartState>((set, get) => ({
   resetCart: () => {
     const state = get();
     const updatedCarts = state.carts.map((c) =>
-      c.id === state.activeCartId ? { ...c, items: [] } : c
+      c.id === state.activeCartId ? { ...c, items: [], customer: null, lastNfcTapAt: undefined } : c
     );
-    set({ items: [], carts: updatedCarts, lastScannedProductId: null });
+    set({ items: [], customer: null, carts: updatedCarts, lastScannedProductId: null });
   },
 
   clearActiveCart: () => {
     const state = get();
     const updatedCarts = state.carts.map((c) =>
-      c.id === state.activeCartId ? { ...c, items: [] } : c
+      c.id === state.activeCartId ? { ...c, items: [], customer: null, lastNfcTapAt: undefined } : c
     );
-    set({ items: [], carts: updatedCarts, lastScannedProductId: null });
+    set({ items: [], customer: null, carts: updatedCarts, lastScannedProductId: null });
   },
 
   setCartItems: (items) => {
@@ -315,6 +295,176 @@ export const useCartStore = create<CartState>((set, get) => ({
     set({ items, carts: updatedCarts });
   },
 
+  setCustomer: (updater, targetCartId) => {
+    const state = get();
+    const cartId = targetCartId || state.activeCartId;
+    const targetCart = state.carts.find((c) => c.id === cartId);
+    const prevCustomer = targetCart?.customer ?? (cartId === state.activeCartId ? state.customer : null);
+    const nextCustomer = typeof updater === 'function' ? updater(prevCustomer) : updater;
+
+    const updatedCarts = state.carts.map((c) =>
+      c.id === cartId ? { ...c, customer: nextCustomer } : c
+    );
+
+    set({
+      carts: updatedCarts,
+      ...(cartId === state.activeCartId ? { customer: nextCustomer } : {})
+    });
+  },
+
+  attachNfcCustomerSmart: (cust, options) => {
+    const state = get();
+    const now = Date.now();
+
+    // 1. If this NFC customer already owns any open cart tab, resume that tab cleanly
+    const existingIdx = state.carts.findIndex((c) => c.customer?.id && String(c.customer.id) === String(cust.id));
+    if (existingIdx !== -1) {
+      const existingTab = state.carts[existingIdx];
+      const mergedCustomer = { ...(existingTab.customer || {}), ...cust };
+      const updatedCarts = state.carts.map((c, idx) =>
+        idx === existingIdx ? { ...c, customer: mergedCustomer, lastNfcTapAt: now } : c
+      );
+      set({
+        carts: updatedCarts,
+        activeCartId: existingTab.id,
+        items: existingTab.items,
+        customer: mergedCustomer
+      });
+      return {
+        action: 'RESUMED',
+        tabIndex: existingIdx,
+        cartId: existingTab.id,
+        tabName: existingTab.name
+      };
+    }
+
+    const activeIdx = Math.max(0, state.carts.findIndex((c) => c.id === state.activeCartId));
+    const activeTab = state.carts[activeIdx] || state.carts[0];
+
+    // 2. Active tab has no customer yet -> attach directly
+    if (!activeTab?.customer) {
+      const updatedCarts = state.carts.map((c) =>
+        c.id === activeTab.id ? { ...c, customer: cust, lastNfcTapAt: now } : c
+      );
+      set({
+        carts: updatedCarts,
+        customer: cust
+      });
+      return {
+        action: 'ATTACHED',
+        tabIndex: activeIdx,
+        cartId: activeTab.id,
+        tabName: activeTab.name
+      };
+    }
+
+    // 3. Active tab already belongs to a different customer -> reuse an empty unlinked tab first
+    const emptyIdx = state.carts.findIndex((c) => c.id !== activeTab.id && !c.customer && c.items.length === 0);
+    if (emptyIdx !== -1) {
+      const emptyTab = state.carts[emptyIdx];
+      const updatedCarts = state.carts.map((c, idx) =>
+        idx === emptyIdx ? { ...c, customer: cust, lastNfcTapAt: now } : c
+      );
+      set({
+        carts: updatedCarts,
+        activeCartId: emptyTab.id,
+        items: emptyTab.items,
+        customer: cust
+      });
+      return {
+        action: 'REUSED_EMPTY',
+        tabIndex: emptyIdx,
+        cartId: emptyTab.id,
+        tabName: emptyTab.name,
+        previousCustomer: activeTab.customer
+      };
+    }
+
+    // 4. Open a fresh parked tab automatically if under max 4 carts
+    if (state.carts.length < 4) {
+      const newId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(now);
+      const newTab: CartTab = {
+        id: newId,
+        name: `Cart ${state.carts.length + 1}`,
+        items: [],
+        customer: cust,
+        lastNfcTapAt: now
+      };
+      set({
+        carts: [...state.carts, newTab],
+        activeCartId: newId,
+        items: [],
+        customer: cust
+      });
+      return {
+        action: 'PARKED_NEW',
+        tabIndex: state.carts.length,
+        cartId: newId,
+        tabName: newTab.name,
+        previousCustomer: activeTab.customer
+      };
+    }
+
+    // 5. All 4 tabs are occupied with customers/items
+    if (options?.allowOverwriteIfFull) {
+      const updatedCarts = state.carts.map((c) =>
+        c.id === activeTab.id ? { ...c, customer: cust, lastNfcTapAt: now } : c
+      );
+      set({ carts: updatedCarts, customer: cust });
+      return {
+        action: 'ATTACHED',
+        tabIndex: activeIdx,
+        cartId: activeTab.id,
+        tabName: activeTab.name,
+        previousCustomer: activeTab.customer
+      };
+    }
+
+    return {
+      action: 'FULL_CONFLICT',
+      tabIndex: activeIdx,
+      cartId: activeTab.id,
+      tabName: activeTab.name,
+      previousCustomer: activeTab.customer
+    };
+  },
+
+  refreshCustomerAcrossCarts: (updatedCust) => {
+    const state = get();
+    let changed = false;
+    const updatedCarts = state.carts.map((c) => {
+      if (c.customer?.id && String(c.customer.id) === String(updatedCust.id)) {
+        changed = true;
+        return { ...c, customer: { ...c.customer, ...updatedCust } };
+      }
+      return c;
+    });
+    if (!changed) return;
+    const activeTab = updatedCarts.find((c) => c.id === state.activeCartId);
+    set({
+      carts: updatedCarts,
+      customer: activeTab?.customer ?? state.customer
+    });
+  },
+
+  updateCustomersAcrossCarts: (customerId, updater) => {
+    const state = get();
+    let changed = false;
+    const updatedCarts = state.carts.map((c) => {
+      if (c.customer?.id && String(c.customer.id) === String(customerId)) {
+        changed = true;
+        return { ...c, customer: updater(c.customer) };
+      }
+      return c;
+    });
+    if (!changed) return;
+    const activeTab = updatedCarts.find((c) => c.id === state.activeCartId);
+    set({
+      carts: updatedCarts,
+      customer: activeTab?.customer ?? state.customer
+    });
+  },
+
   addNewTab: () => {
     const state = get();
     if (state.carts.length >= 4) return;
@@ -322,12 +472,14 @@ export const useCartStore = create<CartState>((set, get) => ({
     const newTab: CartTab = {
       id: newId,
       name: `Cart ${state.carts.length + 1}`,
-      items: []
+      items: [],
+      customer: null
     };
     set({
       carts: [...state.carts, newTab],
       activeCartId: newId,
-      items: []
+      items: [],
+      customer: null
     });
   },
 
@@ -335,19 +487,24 @@ export const useCartStore = create<CartState>((set, get) => ({
     const state = get();
     if (state.carts.length <= 1) {
       set({
-        carts: [{ id: state.activeCartId, name: 'Cart 1', items: [] }],
-        items: []
+        carts: [{ id: state.activeCartId, name: 'Cart 1', items: [], customer: null }],
+        items: [],
+        customer: null
       });
       return;
     }
-    const filtered = state.carts.filter((c) => c.id !== idToClose);
+    const filtered = state.carts.filter((c) => c.id !== idToClose).map((c, idx) => ({
+      ...c,
+      name: `Cart ${idx + 1}`
+    }));
     const newActiveId = state.activeCartId === idToClose ? filtered[0].id : state.activeCartId;
     const newActiveTab = filtered.find((c) => c.id === newActiveId) || filtered[0];
 
     set({
       carts: filtered,
       activeCartId: newActiveId,
-      items: newActiveTab.items
+      items: newActiveTab.items,
+      customer: newActiveTab.customer ?? null
     });
   },
 
@@ -357,7 +514,8 @@ export const useCartStore = create<CartState>((set, get) => ({
     if (!targetCart) return;
     set({
       activeCartId: id,
-      items: targetCart.items
+      items: targetCart.items,
+      customer: targetCart.customer ?? null
     });
   },
 
@@ -368,10 +526,28 @@ export const useCartStore = create<CartState>((set, get) => ({
   getCartTotal: () => {
     return calculateCartTotals(get().items).finalTotal;
   }
-}));
+}),
+    {
+      name: 'layali_multi_cart_v1',
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({
+        activeCartId: state.activeCartId,
+        carts: state.carts
+      }),
+      onRehydrateStorage: () => (state) => {
+        if (!state || !Array.isArray(state.carts) || state.carts.length === 0) return;
+        const active = state.carts.find((c) => c.id === state.activeCartId) || state.carts[0];
+        state.activeCartId = active.id;
+        state.items = Array.isArray(active.items) ? active.items : [];
+        state.customer = active.customer ?? null;
+      }
+    }
+  )
+);
 
 // Specialized fine-grained hooks for components to subscribe only to their slice
 export const useCartItems = () => useCartStore((s) => s.items);
+export const useCartCustomer = () => useCartStore((s) => s.customer);
 export const useCartTotal = () => useCartStore((s) => calculateCartTotals(s.items).finalTotal);
 export const useCartTotals = () => useCartStore((s) => calculateCartTotals(s.items));
 

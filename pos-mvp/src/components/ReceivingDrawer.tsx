@@ -340,33 +340,33 @@ export default function ReceivingDrawer({
 
   return (
     <div
-      className={`fixed inset-y-0 right-0 w-full sm:w-2/3 lg:w-1/2 bg-slate-900 text-white z-40 transform transition-transform duration-300 ease-in-out shadow-2xl flex flex-col border-l border-slate-700/80 ${
+      className={`fixed inset-y-0 right-0 w-full sm:w-2/3 lg:w-1/2 bg-[#0b090a] text-[#f8f9fa] z-40 transform transition-transform duration-300 ease-in-out shadow-2xl flex flex-col border-l border-[#2b272a] ${
         isOpen ? 'translate-x-0' : 'translate-x-full'
       }`}
     >
       {/* DRAWER TOP HEADER */}
-      <div className="h-14 bg-slate-950 px-4 flex items-center justify-between border-b border-slate-800 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center border border-emerald-500/30">
+      <div className="h-[60px] bg-[#161416] px-5 flex items-center justify-between border-b border-[#2b272a] shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[#221f21] text-[#f8f9fa] flex items-center justify-center border border-[#383336]">
             <Truck size={18} />
           </div>
           <div>
-            <h2 className="text-sm font-black tracking-wide text-white flex items-center gap-2">
+            <h2 className="text-sm font-black tracking-wide text-[#f8f9fa] flex items-center gap-2">
               RECEIVING DRAWER
               {isUnlocked && (
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
                   MANAGER VERIFIED
                 </span>
               )}
             </h2>
-            <p className="text-[11px] text-slate-400">Front-Counter Delivery & Barcode Verification</p>
+            <p className="text-[11px] text-[#adb5bd]">Front-Counter Delivery &amp; Barcode Verification</p>
           </div>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+          className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
           title="Close Receiving Drawer"
         >
           <X size={18} />
@@ -374,27 +374,27 @@ export default function ReceivingDrawer({
       </div>
 
       {/* BODY CONTENT */}
-      <div className="flex-1 overflow-y-auto flex flex-col p-4">
+      <div className="flex-1 overflow-y-auto flex flex-col p-4 bg-[#0b090a]">
         {/* VIEW 1: PIN AUTHENTICATION REQUIRED */}
         {!isUnlocked ? (
           <div className="flex-1 flex flex-col items-center justify-center max-w-xs mx-auto py-4">
-            <div className="w-14 h-14 rounded-full bg-slate-800 border border-slate-700 text-amber-400 flex items-center justify-center mb-3">
+            <div className="w-14 h-14 rounded-full bg-[#161416] border border-[#2b272a] text-[#f8f9fa] flex items-center justify-center mb-3">
               <ShieldCheck size={28} />
             </div>
-            <h3 className="text-base font-bold text-white mb-1">Manager PIN Required</h3>
-            <p className="text-xs text-slate-400 text-center mb-6">
-              Enter 4-digit Manager PIN to unlock delivery receiving & stock ingestion.
+            <h3 className="text-base font-bold text-[#f8f9fa] mb-1">Manager PIN Required</h3>
+            <p className="text-xs text-[#adb5bd] text-center mb-6">
+              Enter 4-digit Manager PIN to unlock delivery receiving &amp; stock ingestion.
             </p>
 
             {/* PIN Dots */}
-            <div className={`flex items-center gap-3 mb-6 ${pinError ? 'animate-bounce text-red-400' : ''}`}>
+            <div className={`flex items-center gap-3 mb-6 ${pinError ? 'animate-bounce text-rose-400' : ''}`}>
               {[0, 1, 2, 3].map((idx) => (
                 <div
                   key={idx}
                   className={`w-4 h-4 rounded-full border transition-all ${
                     pinInput.length > idx
-                      ? 'bg-emerald-400 border-emerald-300 scale-110 shadow-xs shadow-emerald-500'
-                      : 'border-slate-600 bg-slate-800/80'
+                      ? 'bg-[#10b981] border-emerald-300 scale-110'
+                      : 'border-[#383336] bg-[#161416]'
                   }`}
                 />
               ))}
@@ -413,7 +413,7 @@ export default function ReceivingDrawer({
                   key={digit}
                   type="button"
                   onClick={() => handlePinDigit(digit)}
-                  className="h-14 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-xl font-black text-white active:scale-95 transition-all cursor-pointer shadow-xs"
+                  className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] text-xl font-black text-[#f8f9fa] active:scale-95 transition-all cursor-pointer"
                 >
                   {digit}
                 </button>
@@ -421,21 +421,21 @@ export default function ReceivingDrawer({
               <button
                 type="button"
                 onClick={() => setPinInput('')}
-                className="h-14 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-xs font-bold text-slate-400 border border-slate-700/60 active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#221f21] hover:bg-[#2d292c] text-xs font-bold text-[#adb5bd] border border-[#383336] active:scale-95 transition-all cursor-pointer"
               >
                 CLEAR
               </button>
               <button
                 type="button"
                 onClick={() => handlePinDigit('0')}
-                className="h-14 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-xl font-black text-white active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] text-xl font-black text-[#f8f9fa] active:scale-95 transition-all cursor-pointer"
               >
                 0
               </button>
               <button
                 type="button"
                 onClick={handlePinDelete}
-                className="h-14 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-slate-300 border border-slate-700/60 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border border-[#383336] flex items-center justify-center active:scale-95 transition-all cursor-pointer"
               >
                 <Delete size={20} />
               </button>
@@ -444,14 +444,14 @@ export default function ReceivingDrawer({
         ) : !selectedPO ? (
           /* VIEW 2: IN-TRANSIT PURCHASE ORDERS LIST */
           <div className="flex flex-col gap-3">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            <div className="flex items-center justify-between pb-2.5 border-b border-[#2b272a]">
+              <span className="text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                 In-Transit Shipments ({transitOrders.length})
               </span>
               <button
                 type="button"
                 onClick={fetchTransitPOs}
-                className="flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 font-bold cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 font-extrabold cursor-pointer"
               >
                 <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
                 Refresh
@@ -459,16 +459,16 @@ export default function ReceivingDrawer({
             </div>
 
             {transitOrders.length === 0 ? (
-              <div className="bg-slate-800/60 border border-dashed border-slate-700 rounded-xl p-8 text-center my-6 flex flex-col items-center">
-                <Truck size={36} className="text-slate-500 mb-2" />
-                <h4 className="text-sm font-bold text-slate-300 mb-1">No In-Transit Deliveries</h4>
-                <p className="text-xs text-slate-400 mb-4 max-w-xs">
+              <div className="bg-[#161416] border border-dashed border-[#2b272a] rounded-xl p-8 text-center my-6 flex flex-col items-center">
+                <Truck size={36} className="text-[#6c757d] mb-2" />
+                <h4 className="text-sm font-bold text-[#f8f9fa] mb-1">No In-Transit Deliveries</h4>
+                <p className="text-xs text-[#adb5bd] mb-4 max-w-xs">
                   There are currently no supplier shipments marked as IN_TRANSIT or APPROVED.
                 </p>
                 <button
                   type="button"
                   onClick={handleSeedDemoPO}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-2"
+                  className="px-4 py-2 bg-[#10b981] hover:bg-emerald-500 text-[#052e16] font-black text-xs rounded-lg transition-colors cursor-pointer flex items-center gap-2"
                 >
                   <Plus size={14} /> Create Test Delivery (Almarai Milk)
                 </button>
@@ -486,32 +486,32 @@ export default function ReceivingDrawer({
                     <div
                       key={po.id}
                       onClick={() => handleSelectPO(po)}
-                      className="bg-slate-800/90 hover:bg-slate-750 border border-slate-700/80 hover:border-emerald-500/50 rounded-xl p-4 transition-all cursor-pointer flex items-center justify-between group shadow-xs"
+                      className="bg-[#161416] hover:bg-[#1e1b1e] border border-[#2b272a] hover:border-emerald-500/50 rounded-xl p-4 transition-all cursor-pointer flex items-center justify-between group"
                     >
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center mt-0.5 shrink-0">
-                          <Truck size={20} />
+                        <div className="w-10 h-10 rounded-xl bg-[#221f21] text-[#f8f9fa] border border-[#383336] flex items-center justify-center mt-0.5 shrink-0">
+                          <Truck size={19} />
                         </div>
                         <div>
                           <div className="flex items-center gap-2">
-                            <h4 className="text-sm font-black text-white group-hover:text-emerald-300 transition-colors">
+                            <h4 className="text-sm font-black text-[#f8f9fa] transition-colors">
                               {po.supplierName}
                             </h4>
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#221f21] text-[#ced4da] border border-[#383336] font-mono">
                               {po.status}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-400 mt-0.5">
+                          <p className="text-xs text-[#adb5bd] mt-0.5">
                             PO #{po.id.slice(0, 8).toUpperCase()} • {itemsCount} items expected
                           </p>
-                          <p className="text-[11px] text-slate-500">
+                          <p className="text-[11px] text-[#6c757d] font-mono">
                             Est. Value: BD {Number(po.estimatedCost || 0).toFixed(3)} • {new Date(po.createdAt).toLocaleDateString()}
                           </p>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-emerald-400 group-hover:translate-x-1 transition-transform flex items-center gap-1">
+                        <span className="text-xs font-extrabold text-emerald-400 group-hover:translate-x-1 transition-transform flex items-center gap-1">
                           Receive <ChevronRight size={16} />
                         </span>
                       </div>
@@ -525,11 +525,11 @@ export default function ReceivingDrawer({
           /* VIEW 3: PO ITEM AUDIT & BARCODE SCANNING */
           <div className="flex-1 flex flex-col">
             {/* Top Back & Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-[#2b272a]">
               <button
                 type="button"
                 onClick={() => setSelectedPO(null)}
-                className="text-xs font-bold text-slate-400 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-[#221f21] border border-[#383336] text-xs font-bold text-[#f8f9fa] hover:bg-[#2d292c] flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeft size={14} /> Back to Shipments
               </button>
@@ -537,44 +537,44 @@ export default function ReceivingDrawer({
               <button
                 type="button"
                 onClick={handleVerifyAll}
-                className="text-xs font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20 active:scale-95 transition-all"
+                className="text-xs font-extrabold text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/15 px-3 py-1.5 rounded-lg border border-emerald-500/40 active:scale-95 transition-all"
               >
                 <CheckCircle2 size={13} /> Verify All Expected
               </button>
             </div>
 
             {/* Active PO Banner */}
-            <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-3.5 my-3">
+            <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3.5 my-3">
               <div className="flex items-center justify-between mb-2">
                 <div>
-                  <h3 className="text-sm font-black text-white">{selectedPO.supplierName}</h3>
-                  <p className="text-[11px] text-slate-400">PO #{selectedPO.id.slice(0, 8).toUpperCase()}</p>
+                  <h3 className="text-sm font-black text-[#f8f9fa]">{selectedPO.supplierName}</h3>
+                  <p className="text-[11px] text-[#adb5bd] font-mono">PO #{selectedPO.id.slice(0, 8).toUpperCase()}</p>
                 </div>
                 <div className="text-right">
-                  <span className="text-xs font-bold text-emerald-400">
+                  <span className="text-xs font-black font-mono text-emerald-400">
                     {auditMetrics.totalReceived} / {auditMetrics.totalExpected} Units
                   </span>
-                  <div className="text-[10px] text-slate-400">{auditMetrics.percent}% Verified</div>
+                  <div className="text-[10px] text-[#adb5bd]">{auditMetrics.percent}% Verified</div>
                 </div>
               </div>
 
               {/* Progress bar */}
-              <div className="w-full bg-slate-700 h-2 rounded-full overflow-hidden">
+              <div className="w-full bg-[#221f21] h-2 rounded-full overflow-hidden">
                 <div
-                  className="bg-emerald-500 h-full transition-all duration-300"
+                  className="bg-[#10b981] h-full transition-all duration-300"
                   style={{ width: `${auditMetrics.percent}%` }}
                 />
               </div>
             </div>
 
             {/* Scanner Active Banner */}
-            <div className="bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-3 py-2 mb-3 flex items-center justify-between">
+            <div className="bg-[#161416] border border-emerald-500/35 rounded-lg px-3 py-2 mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs text-emerald-300 font-bold">
-                <Barcode size={16} className="animate-pulse text-emerald-400" />
+                <Barcode size={16} className="text-emerald-400" />
                 <span>Pull SUNMI Scanner trigger on incoming boxes</span>
               </div>
               {lastScannedCode && (
-                <span className="text-[10px] font-mono bg-emerald-900/60 px-2 py-0.5 rounded text-emerald-200 border border-emerald-500/30">
+                <span className="text-[10px] font-mono bg-[#0b090a] px-2 py-0.5 rounded text-[#ced4da] border border-[#2b272a]">
                   Last: {lastScannedCode}
                 </span>
               )}
@@ -583,12 +583,12 @@ export default function ReceivingDrawer({
             {/* Live Status Toast */}
             {statusMessage && (
               <div
-                className={`text-xs font-bold px-3 py-2 rounded-lg mb-3 flex items-center gap-2 ${
+                className={`text-xs font-bold px-3 py-2 rounded-lg mb-3 flex items-center gap-2 border ${
                   statusMessage.type === 'success'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                     : statusMessage.type === 'error'
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                    : 'bg-blue-500/20 text-blue-300 border border-blue-500/40'
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
+                    : 'bg-[#161416] text-[#ced4da] border-[#2b272a]'
                 }`}
               >
                 {statusMessage.type === 'success' ? <Check size={14} /> : <AlertCircle size={14} />}
@@ -608,21 +608,21 @@ export default function ReceivingDrawer({
                     key={item.id || idx}
                     className={`p-3 rounded-xl border transition-all ${
                       isComplete
-                        ? 'bg-emerald-950/30 border-emerald-500/40'
-                        : 'bg-slate-800/80 border-slate-700/80'
+                        ? 'bg-emerald-500/10 border-emerald-500/45'
+                        : 'bg-[#161416] border-[#2b272a]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-1.5">
                           {isComplete && <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />}
-                          <h4 className="text-xs font-bold text-white truncate">{item.name}</h4>
+                          <h4 className="text-xs font-extrabold text-[#f8f9fa] truncate">{item.name}</h4>
                         </div>
                         <div className="flex items-center gap-2 mt-1">
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 bg-slate-900 rounded text-slate-400 border border-slate-700">
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[#0b090a] rounded text-[#ced4da] border border-[#2b272a]">
                             {item.barcode || item.id}
                           </span>
-                          <span className="text-[11px] text-slate-400">
+                          <span className="text-[11px] text-[#adb5bd] font-mono">
                             Cost: BD {Number(item.unitCost || 0).toFixed(3)}
                           </span>
                         </div>
@@ -633,22 +633,22 @@ export default function ReceivingDrawer({
                         <button
                           type="button"
                           onClick={() => handleAdjustQty(idx, -1)}
-                          className="w-8 h-8 rounded-lg bg-slate-700 hover:bg-slate-600 active:scale-95 text-slate-200 flex items-center justify-center cursor-pointer"
+                          className="w-9 h-9 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] active:scale-95 text-[#f8f9fa] flex items-center justify-center cursor-pointer"
                         >
                           <Minus size={14} />
                         </button>
                         <div className="w-12 text-center">
-                          <span className={`text-sm font-black ${isComplete ? 'text-emerald-400' : 'text-white'}`}>
+                          <span className={`text-sm font-black font-mono ${isComplete ? 'text-emerald-400' : 'text-[#f8f9fa]'}`}>
                             {received}
                           </span>
-                          <span className="text-[10px] text-slate-400 block -mt-1">/ {expected}</span>
+                          <span className="text-[10px] text-[#adb5bd] block -mt-1 font-mono">/ {expected}</span>
                         </div>
                         <button
                           type="button"
                           onClick={() => handleAdjustQty(idx, 1)}
-                          className="w-8 h-8 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white flex items-center justify-center cursor-pointer shadow-xs"
+                          className="w-9 h-9 rounded-lg bg-[#10b981] hover:bg-emerald-500 active:scale-95 text-[#052e16] flex items-center justify-center cursor-pointer"
                         >
-                          <Plus size={14} />
+                          <Plus size={14} strokeWidth={3} />
                         </button>
                       </div>
                     </div>
@@ -658,12 +658,12 @@ export default function ReceivingDrawer({
             </div>
 
             {/* Bottom Finalize Button */}
-            <div className="pt-3 border-t border-slate-800 mt-2">
+            <div className="pt-3 border-t border-[#2b272a] mt-2">
               <button
                 type="button"
                 onClick={handleApproveAndReceive}
                 disabled={submitting || auditedItems.length === 0}
-                className="w-full py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-black text-sm tracking-wide transition-all active:scale-[0.99] cursor-pointer shadow-lg shadow-emerald-900/30 flex items-center justify-center gap-2"
+                className="w-full py-4 rounded-xl bg-[#10b981] hover:bg-emerald-500 disabled:bg-[#221f21] disabled:text-[#6c757d] disabled:cursor-not-allowed text-[#052e16] font-black text-sm tracking-wide transition-all active:scale-[0.99] cursor-pointer shadow-lg flex items-center justify-center gap-2"
               >
                 <PackageCheck size={18} />
                 {submitting

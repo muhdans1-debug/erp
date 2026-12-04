@@ -1110,7 +1110,6 @@ fastify.get('/', async (request, reply) => {
 const getServerTimeHandler = async () => getMasterServerTimeInfo();
 fastify.get('/api/time', getServerTimeHandler);
 fastify.get('/api/server-time', getServerTimeHandler);
-fastify.get('/server-time', getServerTimeHandler);
 
 // Rapid Health & Discovery Route (for mDNS / Zero-Config fallback pinging)
 fastify.get('/api/health', async () => {
@@ -2319,21 +2318,24 @@ const start = async () => {
   try {
     await initDatabase();
 
-    await fastify.listen({ port: 3000, host: '0.0.0.0' });
-    console.log('POS Backend running on port 3000');
+    const listenPort = Number(process.env.PORT) || 3000;
+    await fastify.listen({ port: listenPort, host: '0.0.0.0' });
+    console.log(`POS Backend running on port ${listenPort}`);
 
-    // 📡 Initialize Zero-Config mDNS Beacon
-    try {
-      const bonjour = new Bonjour();
-      bonjour.publish({
-        name: 'Askar-POS-Master',
-        type: 'http',
-        port: 3000,
-        host: 'askar-master.local'
-      });
-      fastify.log.info('📡 mDNS Beacon Active: Hardware terminals can now connect to http://askar-master.local:3000');
-    } catch (mdnsErr) {
-      console.warn('⚠️ mDNS Beacon notice (non-fatal):', mdnsErr?.message || mdnsErr);
+    // 📡 Initialize Zero-Config mDNS Beacon (disabled in sandbox test mode)
+    if (process.env.DISABLE_MDNS !== 'true') {
+      try {
+        const bonjour = new Bonjour();
+        bonjour.publish({
+          name: 'Askar-POS-Master',
+          type: 'http',
+          port: listenPort,
+          host: 'askar-master.local'
+        });
+        fastify.log.info(`📡 mDNS Beacon Active: Hardware terminals can now connect to http://askar-master.local:${listenPort}`);
+      } catch (mdnsErr) {
+        console.warn('⚠️ mDNS Beacon notice (non-fatal):', mdnsErr?.message || mdnsErr);
+      }
     }
 
     // Run seeding and background cron in background non-blocking

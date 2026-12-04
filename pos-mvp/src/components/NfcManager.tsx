@@ -894,7 +894,7 @@ export default function NfcManager({
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10">
           <div>
             <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-slate-950 font-black shadow-lg">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-[#f8f9fa] font-black shadow-lg">
                 <CreditCard size={26} />
               </div>
               <div>
@@ -929,7 +929,7 @@ export default function NfcManager({
                 resetAssignmentForm();
                 setShowAssignModal(true);
               }}
-              className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black rounded-2xl shadow-lg transition flex items-center gap-2 cursor-pointer"
+              className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-[#f8f9fa] text-xs font-black rounded-2xl shadow-lg transition flex items-center gap-2 cursor-pointer"
             >
               <Plus size={16} />
               <span>Enroll New Card</span>
@@ -994,12 +994,12 @@ export default function NfcManager({
       {/* Active Card Spotlight (Appears whenever a card is tapped on Sunmi) */}
       {activeScannedCard && (
         <div className={`p-6 rounded-3xl shadow-xl border-2 transition animate-in slide-in-from-top-4 duration-200 ${isUnregisteredTap
-          ? 'bg-amber-50/90 border-amber-500 text-amber-950'
+          ? 'bg-[#161416] border-amber-500 text-[#f8f9fa]'
           : activeScannedCard.card_type === 'MESS' || activeScannedCard.isMess
-            ? 'bg-indigo-50/90 border-indigo-500 text-indigo-950'
+            ? 'bg-indigo-500/15 border-indigo-500 text-indigo-200'
             : activeScannedCard.card_type === 'DUAL' || activeScannedCard.isDual
-              ? 'bg-purple-50/90 border-purple-500 text-purple-950'
-              : 'bg-emerald-50/90 border-emerald-500 text-slate-900'
+              ? 'bg-indigo-500/15 border-purple-500 text-purple-950'
+              : 'bg-emerald-500/15 border-emerald-500 text-[#f8f9fa]'
           }`}>
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="flex items-center gap-5">
@@ -1017,12 +1017,12 @@ export default function NfcManager({
               <div>
                 <div className="flex items-center gap-2">
                   <span className={`px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider rounded-full ${isUnregisteredTap
-                    ? 'bg-amber-200 text-amber-900 border border-amber-300'
+                    ? 'bg-amber-200 text-[#ced4da] border border-[#383336]'
                     : (activeScannedCard.card_type === 'MESS' || activeScannedCard.isMess)
-                      ? 'bg-indigo-200 text-indigo-900 border border-indigo-300'
+                      ? 'bg-indigo-200 text-indigo-300 border border-indigo-300'
                       : (activeScannedCard.card_type === 'DUAL' || activeScannedCard.isDual)
                         ? 'bg-purple-200 text-purple-900 border border-purple-300'
-                        : 'bg-emerald-200 text-emerald-900 border border-emerald-300'
+                        : 'bg-emerald-200 text-emerald-300 border border-emerald-500/40'
                     }`}>
                     {isUnregisteredTap
                       ? '⚠️ Unregistered Card Tapped on Sunmi'
@@ -1032,11 +1032,11 @@ export default function NfcManager({
                           ? '💳 Dual-Wallet Card'
                           : '👤 Personal Customer Card'}
                   </span>
-                  <span className="font-mono text-xs font-bold text-slate-600 flex items-center gap-1.5">
+                  <span className="font-mono text-xs font-bold text-[#adb5bd] flex items-center gap-1.5">
                     UID: {activeScannedCard.tag_id}
                     <button
                       onClick={() => handleCopyTag(activeScannedCard.tag_id)}
-                      className="hover:text-slate-900 transition"
+                      className="hover:text-[#f8f9fa] transition"
                       title="Copy UID"
                     >
                       {copiedTagId === activeScannedCard.tag_id ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
@@ -1053,7 +1053,7 @@ export default function NfcManager({
                 </h2>
 
                 {!isUnregisteredTap && (
-                  <div className="text-xs text-slate-600 mt-1">
+                  <div className="text-xs text-[#adb5bd] mt-1">
                     {(activeScannedCard.card_type === 'MESS' || activeScannedCard.isMess) ? (
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span>Shared Account: <strong>{activeScannedCard.memberCount || activeScannedCard.members?.length || 0} Workers</strong></span>
@@ -1066,13 +1066,13 @@ export default function NfcManager({
                         <span>&bull;</span>
                         <span>Mess Group: <strong>{activeScannedCard.group_name || 'Camp Mess'} ({activeScannedCard.memberCount || activeScannedCard.members?.length || 0} members)</strong></span>
                         <span>&bull;</span>
-                        <span>Group Debt: <strong className="text-indigo-700 font-bold">{(Number(activeScannedCard.messBalance || 0)).toFixed(3)} BHD</strong></span>
+                        <span>Group Debt: <strong className="text-indigo-300 font-bold">{(Number(activeScannedCard.messBalance || 0)).toFixed(3)} BHD</strong></span>
                       </div>
                     ) : (
                       <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span>CPR: <strong className="text-slate-800">{activeScannedCard.cpr || 'N/A'}</strong></span>
+                        <span>CPR: <strong className="text-[#f8f9fa]">{activeScannedCard.cpr || 'N/A'}</strong></span>
                         <span>&bull;</span>
-                        <span>Phone: <strong className="text-slate-800">{activeScannedCard.phone || 'N/A'}</strong></span>
+                        <span>Phone: <strong className="text-[#f8f9fa]">{activeScannedCard.phone || 'N/A'}</strong></span>
                         <span>&bull;</span>
                         <span>Personal Debt: <strong className="text-rose-600 text-sm font-black">{(Number(activeScannedCard.balance || 0)).toFixed(3)} BHD</strong></span>
                       </p>
@@ -1165,14 +1165,14 @@ export default function NfcManager({
                       }
                       setShowAssignModal(true);
                     }}
-                    className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-xl transition cursor-pointer"
+                    className="px-4 py-2 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] text-xs font-bold rounded-xl transition cursor-pointer"
                   >
                     Reassign
                   </button>
 
                   <button
                     onClick={() => handleUnlinkCard(activeScannedCard.tag_id)}
-                    className="p-2 bg-rose-100 hover:bg-rose-200 text-rose-700 rounded-xl transition cursor-pointer"
+                    className="p-2 bg-rose-100 hover:bg-rose-200 text-rose-300 rounded-xl transition cursor-pointer"
                     title="Unlink Card"
                   >
                     <Trash2 size={16} />
@@ -1185,7 +1185,7 @@ export default function NfcManager({
                   setActiveScannedCard(null);
                   setIsUnregisteredTap(false);
                 }}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-2 text-slate-400 hover:text-[#adb5bd] rounded-lg cursor-pointer"
                 title="Dismiss Spotlight"
               >
                 <X size={18} />
@@ -1197,48 +1197,48 @@ export default function NfcManager({
 
       {/* KPI Overview Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm flex items-center gap-4">
           <div className="w-12 h-12 rounded-xl bg-slate-900 text-white flex items-center justify-center font-bold">
             <CreditCard size={22} />
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Total Enrolled</p>
-            <p className="text-2xl font-black text-slate-900 mt-0.5">{stats.totalCards}</p>
+            <p className="text-2xl font-black text-[#f8f9fa] mt-0.5">{stats.totalCards}</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center font-bold">
             <User size={22} />
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Personal Cards</p>
-            <p className="text-2xl font-black text-emerald-700 mt-0.5">{stats.personalCards}</p>
+            <p className="text-2xl font-black text-emerald-400 mt-0.5">{stats.personalCards}</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-purple-100 text-purple-800 flex items-center justify-center font-bold">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-purple-100 text-indigo-300 flex items-center justify-center font-bold">
             <CreditCard size={22} />
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Dual Wallet</p>
-            <p className="text-2xl font-black text-purple-700 mt-0.5">{stats.dualCards || 0}</p>
+            <p className="text-2xl font-black text-indigo-300 mt-0.5">{stats.dualCards || 0}</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl bg-indigo-100 text-indigo-800 flex items-center justify-center font-bold">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm flex items-center gap-4">
+          <div className="w-12 h-12 rounded-xl bg-indigo-100 text-indigo-300 flex items-center justify-center font-bold">
             <Users size={22} />
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Mess Groups</p>
-            <p className="text-2xl font-black text-indigo-700 mt-0.5">{stats.messCards}</p>
+            <p className="text-2xl font-black text-indigo-300 mt-0.5">{stats.messCards}</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4 col-span-2 sm:col-span-1">
-          <div className="w-12 h-12 rounded-xl bg-rose-100 text-rose-800 flex items-center justify-center font-bold">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm flex items-center gap-4 col-span-2 sm:col-span-1">
+          <div className="w-12 h-12 rounded-xl bg-rose-100 text-rose-300 flex items-center justify-center font-bold">
             <Banknote size={22} />
           </div>
           <div>
@@ -1249,12 +1249,12 @@ export default function NfcManager({
       </div>
 
       {/* Primary Navigation Tabs */}
-      <div className="flex border-b border-slate-200 gap-4 mt-2">
+      <div className="flex border-b border-[#2b272a] gap-4 mt-2">
         <button
           onClick={() => setActiveTab('CARDS')}
           className={`pb-3 px-3 font-bold text-sm flex items-center gap-2 border-b-2 transition cursor-pointer ${activeTab === 'CARDS'
-            ? 'border-emerald-600 text-emerald-800'
-            : 'border-transparent text-slate-500 hover:text-slate-800'
+            ? 'border-emerald-600 text-emerald-300'
+            : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa]'
             }`}
         >
           <CreditCard size={18} />
@@ -1264,8 +1264,8 @@ export default function NfcManager({
         <button
           onClick={() => setActiveTab('MESS_GROUPS')}
           className={`pb-3 px-3 font-bold text-sm flex items-center gap-2 border-b-2 transition cursor-pointer ${activeTab === 'MESS_GROUPS'
-            ? 'border-indigo-600 text-indigo-800'
-            : 'border-transparent text-slate-500 hover:text-slate-800'
+            ? 'border-indigo-600 text-indigo-300'
+            : 'border-transparent text-[#adb5bd] hover:text-[#f8f9fa]'
             }`}
         >
           <Users size={18} />
@@ -1274,7 +1274,7 @@ export default function NfcManager({
       </div>
 
       {/* Directory Controls: Search, Filter Tabs & Sort Dropdown */}
-      <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+      <div className="bg-[#161416] rounded-2xl p-4 border border-[#2b272a] shadow-sm flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
         {/* Search */}
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={17} />
@@ -1283,44 +1283,44 @@ export default function NfcManager({
             placeholder={activeTab === 'CARDS' ? "Search by UID, Customer Name, CPR, Phone..." : "Search mess groups by name, card UID, or worker member..."}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            className="w-full pl-10 pr-4 py-2 bg-[#0b090a] border border-[#2b272a] rounded-xl text-xs font-medium text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-emerald-500"
           />
         </div>
 
         {/* Filter Pills (only relevant for CARDS view) */}
         {activeTab === 'CARDS' && (
-          <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl overflow-x-auto text-xs font-bold">
+          <div className="flex items-center gap-1.5 p-1 bg-[#221f21] rounded-xl overflow-x-auto text-xs font-bold">
             <button
               onClick={() => setTypeFilter('ALL')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'ALL' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'ALL' ? 'bg-[#161416] text-[#f8f9fa] shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                 }`}
             >
               All Cards ({cards.length})
             </button>
             <button
               onClick={() => setTypeFilter('PERSONAL')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'PERSONAL' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'PERSONAL' ? 'bg-[#161416] text-emerald-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                 }`}
             >
               Personal ({stats.personalCards})
             </button>
             <button
               onClick={() => setTypeFilter('DUAL')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'DUAL' ? 'bg-white text-purple-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'DUAL' ? 'bg-[#161416] text-indigo-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                 }`}
             >
               Dual Wallet ({stats.dualCards || 0})
             </button>
             <button
               onClick={() => setTypeFilter('MESS')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'MESS' ? 'bg-white text-indigo-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'MESS' ? 'bg-[#161416] text-indigo-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                 }`}
             >
               Mess Groups ({stats.messCards})
             </button>
             <button
               onClick={() => setTypeFilter('DEBTORS')}
-              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'DEBTORS' ? 'bg-white text-rose-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+              className={`px-3 py-1.5 rounded-lg transition cursor-pointer whitespace-nowrap ${typeFilter === 'DEBTORS' ? 'bg-[#161416] text-rose-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                 }`}
             >
               Debtors Only
@@ -1334,7 +1334,7 @@ export default function NfcManager({
           <select
             value={sortOption}
             onChange={(e: any) => setSortOption(e.target.value)}
-            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+            className="px-3 py-2 bg-[#0b090a] border border-[#2b272a] rounded-xl text-xs font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
           >
             <option value="highest">Highest Debt First</option>
             <option value="lowest">Lowest Debt First</option>
@@ -1346,7 +1346,7 @@ export default function NfcManager({
 
           <button
             onClick={handleRefreshAll}
-            className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl transition cursor-pointer"
+            className="p-2 bg-[#221f21] hover:bg-[#221f21] text-[#adb5bd] rounded-xl transition cursor-pointer"
             title="Refresh Directory & Mess Groups"
           >
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
@@ -1357,13 +1357,13 @@ export default function NfcManager({
       {activeTab === 'MESS_GROUPS' ? (
         <div className="space-y-4">
           {/* Mess Groups Header Bar */}
-          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="bg-[#161416] rounded-2xl p-4 border border-[#2b272a] shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+              <h3 className="text-base font-black text-[#f8f9fa] flex items-center gap-2">
                 <Users className="text-indigo-600" size={20} />
                 <span>Mess & Camp Worker Groups</span>
               </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-[#adb5bd] mt-0.5">
                 Organize workers into shared mess accounts with split billing and group NFC cards.
               </p>
             </div>
@@ -1378,15 +1378,15 @@ export default function NfcManager({
 
           {/* Mess Groups Grid */}
           {loading && messGroupsList.length === 0 ? (
-            <div className="bg-white rounded-2xl p-16 text-center border border-slate-200 shadow-sm text-slate-400">
+            <div className="bg-[#161416] rounded-2xl p-16 text-center border border-[#2b272a] shadow-sm text-slate-400">
               <RefreshCw size={36} className="mx-auto mb-3 animate-spin text-indigo-500 opacity-60" />
-              <p className="font-bold text-slate-700">Loading Mess Groups...</p>
+              <p className="font-bold text-[#ced4da]">Loading Mess Groups...</p>
               <p className="text-xs mt-1 text-slate-400">Fetching worker dining rosters from Cloud Edge</p>
             </div>
           ) : messGroupsList.length === 0 ? (
-            <div className="bg-white rounded-2xl p-16 text-center border border-slate-200 shadow-sm text-slate-400">
+            <div className="bg-[#161416] rounded-2xl p-16 text-center border border-[#2b272a] shadow-sm text-slate-400">
               <Users size={40} className="mx-auto mb-3 opacity-30 text-indigo-500" />
-              <p className="font-bold text-slate-700">No Mess Groups Registered Yet</p>
+              <p className="font-bold text-[#ced4da]">No Mess Groups Registered Yet</p>
               <p className="text-xs mt-1">Create your first camp or room mess group to bundle worker dining tabs.</p>
               <button
                 onClick={() => handleOpenMessRosterModal({ id: 'new', group_name: '', assignedCard: '', members: [] })}
@@ -1396,13 +1396,13 @@ export default function NfcManager({
               </button>
             </div>
           ) : filteredAndSortedMessGroups.length === 0 ? (
-            <div className="bg-white rounded-2xl p-12 text-center border border-slate-200 shadow-sm text-slate-400">
+            <div className="bg-[#161416] rounded-2xl p-12 text-center border border-[#2b272a] shadow-sm text-slate-400">
               <Search size={36} className="mx-auto mb-3 opacity-30 text-indigo-500" />
-              <p className="font-bold text-slate-700">No Matching Mess Groups</p>
+              <p className="font-bold text-[#ced4da]">No Matching Mess Groups</p>
               <p className="text-xs mt-1">No mess group matched "{searchQuery}".</p>
               <button
                 onClick={() => setSearchQuery('')}
-                className="mt-3 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition cursor-pointer"
+                className="mt-3 px-3 py-1.5 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-lg text-xs font-bold transition cursor-pointer"
               >
                 Clear Search Filter
               </button>
@@ -1415,16 +1415,16 @@ export default function NfcManager({
                 const boundCard = group.assignedCard || group.cardTag || '';
 
                 return (
-                  <div key={group.id} className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm hover:border-indigo-300 transition flex flex-col justify-between">
+                  <div key={group.id} className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm hover:border-indigo-300 transition flex flex-col justify-between">
                     <div>
                       {/* Top Row: Title & Actions */}
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-800 flex items-center justify-center font-bold shrink-0">
+                          <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-300 flex items-center justify-center font-bold shrink-0">
                             <Users size={18} />
                           </div>
                           <div>
-                            <h4 className="font-black text-sm text-slate-900 line-clamp-1">{group.group_name}</h4>
+                            <h4 className="font-black text-sm text-[#f8f9fa] line-clamp-1">{group.group_name}</h4>
                             <p className="text-[11px] text-slate-400 font-medium">{group.memberCount || memberList.length} registered workers</p>
                           </div>
                         </div>
@@ -1432,7 +1432,7 @@ export default function NfcManager({
                         <div className="flex items-center gap-1.5">
                           <button
                             onClick={() => handleOpenMessRosterModal(group)}
-                            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 border border-amber-200"
+                            className="px-2.5 py-1 bg-[#161416] hover:bg-[#221f21] text-indigo-300 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 border border-[#383336]"
                             title="Add Previous Book Balance (Physical Ledger Debt)"
                           >
                             <BookOpen size={13} className="text-amber-600" />
@@ -1440,14 +1440,14 @@ export default function NfcManager({
                           </button>
                           <button
                             onClick={() => handleOpenMessRosterModal(group)}
-                            className="p-1.5 hover:bg-indigo-50 text-indigo-600 rounded-lg transition cursor-pointer"
+                            className="p-1.5 hover:bg-indigo-500/15 text-indigo-600 rounded-lg transition cursor-pointer"
                             title="Edit Roster & Card"
                           >
                             <ExternalLink size={16} />
                           </button>
                           <button
                             onClick={() => handleDeleteMessGroup(group.id, group.group_name)}
-                            className="p-1.5 hover:bg-rose-50 text-rose-600 rounded-lg transition cursor-pointer"
+                            className="p-1.5 hover:bg-rose-500/15 text-rose-600 rounded-lg transition cursor-pointer"
                             title="Disband Group"
                           >
                             <Trash2 size={16} />
@@ -1456,19 +1456,19 @@ export default function NfcManager({
                       </div>
 
                       {/* Hardware NFC Tag Badge */}
-                      <div className="mt-4 p-2.5 bg-slate-50 border border-slate-100 rounded-xl flex items-center justify-between">
+                      <div className="mt-4 p-2.5 bg-[#0b090a] border border-[#2b272a] rounded-xl flex items-center justify-between">
                         <div className="flex items-center gap-2">
                           <CreditCard size={15} className="text-slate-400 shrink-0" />
-                          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider text-[10px]">Assigned NFC:</span>
+                          <span className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider text-[10px]">Assigned NFC:</span>
                         </div>
                         {boundCard ? (
                           <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-xs font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-200">
+                            <span className="font-mono text-xs font-bold text-[#f8f9fa] bg-[#161416] px-2 py-0.5 rounded border border-[#2b272a]">
                               {boundCard}
                             </span>
                             <button
                               onClick={() => handleCopyTag(boundCard)}
-                              className="text-slate-400 hover:text-slate-600"
+                              className="text-slate-400 hover:text-[#adb5bd]"
                               title="Copy UID"
                             >
                               {copiedTagId === boundCard ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
@@ -1477,7 +1477,7 @@ export default function NfcManager({
                         ) : (
                           <button
                             onClick={() => handleOpenMessRosterModal(group)}
-                            className="text-[10px] font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 px-2 py-0.5 rounded-md border border-amber-200 cursor-pointer"
+                            className="text-[10px] font-bold text-indigo-300 bg-[#161416] hover:bg-[#221f21] px-2 py-0.5 rounded-md border border-[#383336] cursor-pointer"
                           >
                             + Bind Physical Card
                           </button>
@@ -1497,9 +1497,9 @@ export default function NfcManager({
                               const memberEqShare = Number(m.equalSplitShare || (totalDebt / Math.max(1, memberList.length)));
                               const messDebt = Number(m.messShare ?? m.balance ?? 0);
                               return (
-                                <div key={m.id} className="flex items-center justify-between text-xs py-1 px-2 rounded-lg bg-slate-50 border border-slate-100">
+                                <div key={m.id} className="flex items-center justify-between text-xs py-1 px-2 rounded-lg bg-[#0b090a] border border-[#2b272a]">
                                   <div className="flex flex-col min-w-0 pr-2">
-                                    <span className="font-bold text-slate-800 line-clamp-1">{m.name}</span>
+                                    <span className="font-bold text-[#f8f9fa] line-clamp-1">{m.name}</span>
                                     {Number(m.personalBalance || 0) > 0 && (
                                       <span className="text-[10px] text-slate-400 font-medium">
                                         Private: {Number(m.personalBalance).toFixed(3)} BHD
@@ -1507,7 +1507,7 @@ export default function NfcManager({
                                     )}
                                   </div>
                                   <div className="flex flex-col items-end shrink-0">
-                                    <span className={`text-[11px] font-black ${messDebt > 0 ? 'text-rose-600' : 'text-slate-500'}`}>
+                                    <span className={`text-[11px] font-black ${messDebt > 0 ? 'text-rose-600' : 'text-[#adb5bd]'}`}>
                                       {messDebt.toFixed(3)} BHD
                                     </span>
                                     <span className="text-[9px] font-bold text-indigo-600">
@@ -1528,10 +1528,10 @@ export default function NfcManager({
                     </div>
 
                     {/* Bottom: Total Debt & Actions */}
-                    <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <div className="mt-5 pt-3 border-t border-[#2b272a] flex items-center justify-between gap-2">
                       <div>
                         <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Total Group Debt</p>
-                        <p className={`text-base font-black ${totalDebt > 0 ? 'text-rose-600' : 'text-slate-700'}`}>
+                        <p className={`text-base font-black ${totalDebt > 0 ? 'text-rose-600' : 'text-[#ced4da]'}`}>
                           {totalDebt.toFixed(3)} <span className="text-xs font-bold text-slate-400">BHD</span>
                         </p>
                       </div>
@@ -1580,7 +1580,7 @@ export default function NfcManager({
                                 balance: totalDebt
                               });
                             }}
-                            className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                            className="px-3 py-1.5 bg-[#221f21] hover:bg-blue-100 text-indigo-300 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
                             title="View Collective Mess Statement & Member Split"
                           >
                             <FileText size={14} />
@@ -1589,7 +1589,7 @@ export default function NfcManager({
                         )}
                         <button
                           onClick={() => handleOpenMessRosterModal(group)}
-                          className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                          className="px-3 py-1.5 bg-indigo-500/15 hover:bg-indigo-100 text-indigo-300 text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
                         >
                           <Users size={14} />
                           <span>Roster</span>
@@ -1604,11 +1604,11 @@ export default function NfcManager({
         </div>
       ) : (
         /* Cards Directory Table */
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="bg-[#161416] rounded-2xl border border-[#2b272a] shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-black uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-[#2b272a] bg-[#0b090a] text-[11px] font-black uppercase tracking-wider text-[#adb5bd]">
                   <th className="px-5 py-3.5">Physical Tag UID</th>
                   <th className="px-5 py-3.5">Card Type</th>
                   <th className="px-5 py-3.5">Cardholder / Group Name</th>
@@ -1617,7 +1617,7 @@ export default function NfcManager({
                   <th className="px-5 py-3.5 text-center">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-[#2b272a] text-xs">
                 {loading ? (
                   <tr>
                     <td colSpan={6} className="px-5 py-12 text-center text-slate-400 font-bold">
@@ -1638,16 +1638,16 @@ export default function NfcManager({
                     const isPersonal = card.card_type === 'PERSONAL';
 
                     return (
-                      <tr key={card.tag_id} className="hover:bg-slate-50/80 transition">
+                      <tr key={card.tag_id} className="hover:bg-[#0b090a] transition">
                         {/* Tag UID */}
-                        <td className="px-5 py-4 font-mono font-bold text-slate-800">
+                        <td className="px-5 py-4 font-mono font-bold text-[#f8f9fa]">
                           <div className="flex items-center gap-2">
-                            <span className="bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-900">
+                            <span className="bg-[#221f21] px-2.5 py-1 rounded-lg border border-[#2b272a] text-[#f8f9fa]">
                               {card.tag_id}
                             </span>
                             <button
                               onClick={() => handleCopyTag(card.tag_id)}
-                              className="text-slate-400 hover:text-slate-700 transition"
+                              className="text-slate-400 hover:text-[#ced4da] transition"
                               title="Copy UID"
                             >
                               {copiedTagId === card.tag_id ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
@@ -1658,17 +1658,17 @@ export default function NfcManager({
                         {/* Card Type Badge */}
                         <td className="px-5 py-4">
                           <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border ${card.card_type === 'DUAL'
-                            ? 'bg-purple-50 text-purple-800 border-purple-200'
+                            ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35'
                             : isPersonal
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                              : 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35'
                             }`}>
                             {card.card_type === 'DUAL' ? 'Dual Wallet' : isPersonal ? 'Personal' : 'Mess Group'}
                           </span>
                         </td>
 
                         {/* Cardholder / Group Name */}
-                        <td className="px-5 py-4 font-bold text-slate-900">
+                        <td className="px-5 py-4 font-bold text-[#f8f9fa]">
                           <div className="flex items-center gap-2">
                             {card.card_type === 'DUAL' ? (
                               <User size={15} className="text-purple-600 shrink-0" />
@@ -1690,7 +1690,7 @@ export default function NfcManager({
                                         key={mg.id}
                                         type="button"
                                         onClick={() => handleOpenMessRosterModal(mg)}
-                                        className="text-[10px] font-bold px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-full border border-indigo-200 cursor-pointer transition flex items-center gap-1"
+                                        className="text-[10px] font-bold px-2 py-0.5 bg-indigo-500/15 hover:bg-indigo-100 text-indigo-300 rounded-full border border-indigo-500/35 cursor-pointer transition flex items-center gap-1"
                                         title={`View Roster for ${mg.group_name}`}
                                       >
                                         <Users size={11} />
@@ -1713,7 +1713,7 @@ export default function NfcManager({
                                   };
                                   handleOpenMessRosterModal(mg);
                                 }}
-                                className="text-[10px] font-bold px-2 py-0.5 bg-indigo-100 hover:bg-indigo-200 text-indigo-800 rounded-full cursor-pointer transition flex items-center gap-1"
+                                className="text-[10px] font-bold px-2 py-0.5 bg-indigo-100 hover:bg-indigo-200 text-indigo-300 rounded-full cursor-pointer transition flex items-center gap-1"
                                 title="Manage Group Roster"
                               >
                                 <Users size={11} />
@@ -1724,10 +1724,10 @@ export default function NfcManager({
                         </td>
 
                         {/* CPR & Contact */}
-                        <td className="px-5 py-4 text-slate-600">
+                        <td className="px-5 py-4 text-[#adb5bd]">
                           {card.card_type !== 'MESS' ? (
                             <div className="space-y-0.5">
-                              <p className="font-semibold text-slate-800">{card.phone || 'No Phone'}</p>
+                              <p className="font-semibold text-[#f8f9fa]">{card.phone || 'No Phone'}</p>
                               <p className="text-[11px] text-slate-400">CPR: {card.cpr || 'N/A'}</p>
                             </div>
                           ) : (
@@ -1749,7 +1749,7 @@ export default function NfcManager({
                               )}
                             </div>
                           ) : (
-                            <span className={`font-black text-sm ${balanceNum > 0 ? 'text-rose-600' : 'text-slate-600'}`}>
+                            <span className={`font-black text-sm ${balanceNum > 0 ? 'text-rose-600' : 'text-[#adb5bd]'}`}>
                               {balanceNum.toFixed(3)} BHD
                             </span>
                           )}
@@ -1780,7 +1780,7 @@ export default function NfcManager({
                                     memberCount: card.memberCount || 0
                                   });
                                 }}
-                                className="p-1.5 hover:bg-emerald-50 text-emerald-700 rounded-lg transition cursor-pointer"
+                                className="p-1.5 hover:bg-emerald-500/15 text-emerald-400 rounded-lg transition cursor-pointer"
                                 title="Select for Active Cart"
                               >
                                 <CheckCircle size={16} />
@@ -1797,7 +1797,7 @@ export default function NfcManager({
                                   };
                                   handleOpenMessRosterModal(mg);
                                 }}
-                                className="p-1.5 hover:bg-indigo-50 text-indigo-600 rounded-lg transition"
+                                className="p-1.5 hover:bg-indigo-500/15 text-indigo-600 rounded-lg transition"
                                 title="Manage Mess Roster"
                               >
                                 <Users size={16} />
@@ -1813,7 +1813,7 @@ export default function NfcManager({
                                     onNavigateToKhata();
                                   }
                                 }}
-                                className="p-1.5 hover:bg-emerald-50 text-emerald-700 rounded-lg transition"
+                                className="p-1.5 hover:bg-emerald-500/15 text-emerald-400 rounded-lg transition"
                                 title="Open Statement"
                               >
                                 <ExternalLink size={16} />
@@ -1832,7 +1832,7 @@ export default function NfcManager({
                                     cpr: card.cpr
                                   });
                                 }}
-                                className="p-1.5 hover:bg-amber-50 text-amber-700 rounded-lg transition"
+                                className="p-1.5 hover:bg-[#161416] text-indigo-300 rounded-lg transition"
                                 title="Add Previous Book Balance (Paper Ledger)"
                               >
                                 <BookOpen size={16} />
@@ -1852,14 +1852,14 @@ export default function NfcManager({
                                 }
                                 setShowAssignModal(true);
                               }}
-                              className="px-2.5 py-1 text-[11px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition"
+                              className="px-2.5 py-1 text-[11px] font-bold bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-lg transition"
                             >
                               Reassign
                             </button>
 
                             <button
                               onClick={() => handleUnlinkCard(card.tag_id)}
-                              className="p-1.5 hover:bg-rose-50 text-rose-600 rounded-lg transition"
+                              className="p-1.5 hover:bg-rose-500/15 text-rose-600 rounded-lg transition"
                               title="Unlink Card"
                             >
                               <Trash2 size={16} />
@@ -1878,23 +1878,23 @@ export default function NfcManager({
 
       {/* Live Scan History Feed (Bottom Audit Feed) */}
       {recentScansLog.length > 0 && (
-        <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
+        <div className="bg-[#161416] rounded-2xl p-5 border border-[#2b272a] shadow-sm">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <h3 className="text-sm font-black text-[#f8f9fa] uppercase tracking-wider flex items-center gap-2">
               <Radio size={16} className="text-emerald-500 animate-pulse" />
               Live Sunmi Scanner Activity Feed
             </h3>
             <span className="text-xs text-slate-400 font-medium">Real-time hardware tap log</span>
           </div>
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#2b272a]">
             {recentScansLog.map((log) => (
               <div key={log.id} className="py-2.5 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-3">
                   <span className={`w-2 h-2 rounded-full ${log.isNew ? 'bg-amber-500' : 'bg-emerald-500'}`} />
-                  <span className="font-mono font-bold text-slate-800">{log.tag_id}</span>
+                  <span className="font-mono font-bold text-[#f8f9fa]">{log.tag_id}</span>
                   <span className="text-slate-400">&bull;</span>
-                  <span className="font-semibold text-slate-700">{log.partyName}</span>
+                  <span className="font-semibold text-[#ced4da]">{log.partyName}</span>
                 </div>
                 <span className="text-slate-400 font-mono text-[11px]">{log.timestamp}</span>
               </div>
@@ -1906,20 +1906,20 @@ export default function NfcManager({
       {/* Card Enrollment / Assignment Modal */}
       {showAssignModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <div className="bg-[#161416] rounded-3xl max-w-lg w-full p-6 sm:p-8 shadow-2xl border border-[#2b272a] animate-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-[#2b272a] pb-4">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center font-bold">
                   <CreditCard size={20} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-black text-slate-900">Enroll & Link NFC Card</h3>
-                  <p className="text-xs text-slate-500">Bind physical card to Personal Customer or Mess Group</p>
+                  <h3 className="text-lg font-black text-[#f8f9fa]">Enroll & Link NFC Card</h3>
+                  <p className="text-xs text-[#adb5bd]">Bind physical card to Personal Customer or Mess Group</p>
                 </div>
               </div>
               <button
                 onClick={() => setShowAssignModal(false)}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-2 text-slate-400 hover:text-[#adb5bd] rounded-lg cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -1929,15 +1929,15 @@ export default function NfcManager({
               {/* Tag ID Input */}
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-600">
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                     Card UID / Serial Number
                   </label>
                   <button
                     type="button"
                     onClick={scanStatus === 'WAITING' ? cancelRemoteScan : triggerRemoteScan}
                     className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition flex items-center gap-1.5 cursor-pointer ${scanStatus === 'WAITING'
-                      ? 'bg-amber-100 border-amber-300 text-amber-800 animate-pulse'
-                      : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                      ? 'bg-[#221f21] border-[#383336] text-indigo-300 animate-pulse'
+                      : 'bg-[#221f21] border-[#383336] text-indigo-300 hover:bg-blue-100'
                       }`}
                   >
                     <Radio size={13} className={scanStatus === 'WAITING' ? 'animate-ping' : ''} />
@@ -1949,16 +1949,16 @@ export default function NfcManager({
                   placeholder="e.g. 04:8A:21:5A:F1:48:80"
                   value={assignTagId}
                   onChange={(e) => setAssignTagId(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-4 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-sm font-mono font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
 
               {/* Type Switcher */}
-              <div className="flex p-1 bg-slate-100 rounded-xl text-xs font-bold">
+              <div className="flex p-1 bg-[#221f21] rounded-xl text-xs font-bold">
                 <button
                   type="button"
                   onClick={() => setAssignType('PERSONAL')}
-                  className={`flex-1 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${assignType === 'PERSONAL' ? 'bg-white text-emerald-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+                  className={`flex-1 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${assignType === 'PERSONAL' ? 'bg-[#161416] text-emerald-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   <User size={15} />
@@ -1967,7 +1967,7 @@ export default function NfcManager({
                 <button
                   type="button"
                   onClick={() => setAssignType('MESS')}
-                  className={`flex-1 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${assignType === 'MESS' ? 'bg-white text-indigo-800 shadow-sm' : 'text-slate-500 hover:text-slate-900'
+                  className={`flex-1 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-2 ${assignType === 'MESS' ? 'bg-[#161416] text-indigo-300 shadow-sm' : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   <Users size={15} />
@@ -1981,13 +1981,13 @@ export default function NfcManager({
                   {!showQuickCreateCustomer ? (
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label className="text-xs font-black uppercase tracking-wider text-slate-600">
+                        <label className="text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                           Select Existing Customer
                         </label>
                         <button
                           type="button"
                           onClick={() => setShowQuickCreateCustomer(true)}
-                          className="text-xs font-bold text-emerald-600 hover:text-emerald-700 flex items-center gap-1 cursor-pointer"
+                          className="text-xs font-bold text-emerald-600 hover:text-emerald-400 flex items-center gap-1 cursor-pointer"
                         >
                           <Plus size={13} />
                           <span>Quick Create New</span>
@@ -2011,7 +2011,7 @@ export default function NfcManager({
                             setPersonalMessGroupId('');
                           }
                         }}
-                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        className="w-full px-3.5 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-xs font-semibold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       >
                         <option value="">-- Choose Customer from Directory --</option>
                         {customersList.map((c) => (
@@ -2022,15 +2022,15 @@ export default function NfcManager({
                       </select>
                     </div>
                   ) : (
-                    <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
+                    <div className="p-4 bg-emerald-500/15 border border-emerald-500/35 rounded-2xl space-y-3">
                       <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-black uppercase text-emerald-900 tracking-wider">
+                        <h4 className="text-xs font-black uppercase text-emerald-300 tracking-wider">
                           New Customer Profile
                         </h4>
                         <button
                           type="button"
                           onClick={() => setShowQuickCreateCustomer(false)}
-                          className="text-[11px] font-bold text-slate-500 hover:text-slate-700"
+                          className="text-[11px] font-bold text-[#adb5bd] hover:text-[#ced4da]"
                         >
                           Cancel & Pick Existing
                         </button>
@@ -2041,7 +2041,7 @@ export default function NfcManager({
                         placeholder="Full Name *"
                         value={newCustName}
                         onChange={(e) => setNewCustName(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none"
+                        className="w-full px-3 py-2 bg-[#161416] border border-emerald-500/40 rounded-xl text-xs font-semibold text-[#f8f9fa] focus:outline-none"
                       />
                       <div className="grid grid-cols-2 gap-2">
                         <input
@@ -2049,14 +2049,14 @@ export default function NfcManager({
                           placeholder="Phone Number"
                           value={newCustPhone}
                           onChange={(e) => setNewCustPhone(e.target.value)}
-                          className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs text-slate-900 focus:outline-none"
+                          className="w-full px-3 py-2 bg-[#161416] border border-emerald-500/40 rounded-xl text-xs text-[#f8f9fa] focus:outline-none"
                         />
                         <input
                           type="text"
                           placeholder="CPR (National ID)"
                           value={newCustCpr}
                           onChange={(e) => setNewCustCpr(e.target.value)}
-                          className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs text-slate-900 focus:outline-none"
+                          className="w-full px-3 py-2 bg-[#161416] border border-emerald-500/40 rounded-xl text-xs text-[#f8f9fa] focus:outline-none"
                         />
                       </div>
                       <input
@@ -2064,29 +2064,29 @@ export default function NfcManager({
                         placeholder="Batch / Group Code (e.g. BLK-4)"
                         value={newCustBatch}
                         onChange={(e) => setNewCustBatch(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs text-slate-900 focus:outline-none"
+                        className="w-full px-3 py-2 bg-[#161416] border border-emerald-500/40 rounded-xl text-xs text-[#f8f9fa] focus:outline-none"
                       />
                     </div>
                   )}
 
                   {/* Multi-Mess / Dual-Wallet Membership Checklist */}
-                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <div className="pt-2 border-t border-[#2b272a] space-y-2">
                     <div className="flex items-center justify-between">
-                      <label className="block text-xs font-black uppercase tracking-wider text-slate-700">
+                      <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da]">
                         Enroll in Mess / Camp Accounts (Multiple Allowed)
                       </label>
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-indigo-300">
                         {selectedMessGroupIds.length} enrolled
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-500">
+                    <p className="text-[11px] text-[#adb5bd]">
                       Select all communal groups this customer eats with. A single member can belong to 2 or more mess accounts simultaneously.
                     </p>
 
                     {messGroupsList.length === 0 ? (
                       <p className="text-xs text-slate-400 italic">No mess groups found. Create one under Mess Mode.</p>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50/50">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto p-1 border border-[#2b272a] rounded-xl bg-[#0b090a]">
                         {messGroupsList.map((g) => {
                           const isEnrolled = selectedMessGroupIds.includes(g.id);
                           return (
@@ -2101,15 +2101,15 @@ export default function NfcManager({
                                 });
                               }}
                               className={`p-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${isEnrolled
-                                ? 'bg-purple-50 border-purple-400 text-purple-950 font-bold shadow-xs'
-                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100/70 font-medium'
+                                ? 'bg-indigo-500/15 border-purple-400 text-purple-950 font-bold shadow-xs'
+                                : 'bg-[#161416] border-[#2b272a] text-[#ced4da] hover:bg-[#221f21] font-medium'
                                 }`}
                             >
                               <div className="flex items-center gap-2 min-w-0">
                                 <div
                                   className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 border ${isEnrolled
                                     ? 'bg-purple-600 border-purple-600 text-white'
-                                    : 'border-slate-300 bg-white'
+                                    : 'border-[#383336] bg-[#161416]'
                                     }`}
                                 >
                                   {isEnrolled && <Check size={12} strokeWidth={3} />}
@@ -2135,7 +2135,7 @@ export default function NfcManager({
               {assignType === 'MESS' && (
                 <div className="space-y-3 pt-2">
                   <div>
-                    <label className="block text-xs font-black uppercase tracking-wider text-slate-600 mb-1">
+                    <label className="block text-xs font-black uppercase tracking-wider text-[#adb5bd] mb-1">
                       Link to Existing Mess Group
                     </label>
                     <select
@@ -2150,7 +2150,7 @@ export default function NfcManager({
                           }
                         }
                       }}
-                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3.5 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-xs font-semibold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     >
                       <option value="">-- Or Create New Group Below --</option>
                       {messGroupsList.map((g) => (
@@ -2162,13 +2162,13 @@ export default function NfcManager({
                   </div>
 
                   <div className="relative flex py-1 items-center">
-                    <div className="flex-grow border-t border-slate-200"></div>
+                    <div className="flex-grow border-t border-[#2b272a]"></div>
                     <span className="flex-shrink mx-3 text-[10px] font-black uppercase tracking-wider text-slate-400">OR</span>
-                    <div className="flex-grow border-t border-slate-200"></div>
+                    <div className="flex-grow border-t border-[#2b272a]"></div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-black uppercase tracking-wider text-slate-600 mb-1">
+                    <label className="block text-xs font-black uppercase tracking-wider text-[#adb5bd] mb-1">
                       Create New Mess Group Name
                     </label>
                     <input
@@ -2179,14 +2179,14 @@ export default function NfcManager({
                         setNewMessGroupName(e.target.value);
                         if (e.target.value) setSelectedMessGroupId('');
                       }}
-                      className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3.5 py-2 bg-[#161416] border border-[#383336] rounded-xl text-xs font-semibold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     />
                   </div>
 
                   {/* Worker Member Selection */}
-                  <div className="pt-2 border-t border-slate-100">
+                  <div className="pt-2 border-t border-[#2b272a]">
                     <div className="flex items-center justify-between mb-2">
-                      <label className="text-xs font-black uppercase tracking-wider text-slate-600">
+                      <label className="text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                         Assign Worker Members ({messMemberIds.length} selected)
                       </label>
                       <span className="text-[11px] font-bold text-indigo-600">
@@ -2198,15 +2198,15 @@ export default function NfcManager({
                       placeholder="Filter workers by name, phone or CPR..."
                       value={assignMemberSearch}
                       onChange={(e) => setAssignMemberSearch(e.target.value)}
-                      className="w-full px-3 py-1.5 mb-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+                      className="w-full px-3 py-1.5 mb-2 bg-[#0b090a] border border-[#2b272a] rounded-lg text-xs"
                     />
-                    <div className="max-h-40 overflow-y-auto space-y-1.5 border border-slate-200 rounded-xl p-2 bg-slate-50/50">
+                    <div className="max-h-40 overflow-y-auto space-y-1.5 border border-[#2b272a] rounded-xl p-2 bg-[#0b090a]">
                       {customersList
                         .filter(c => !assignMemberSearch.trim() || (c.name || '').toLowerCase().includes(assignMemberSearch.toLowerCase()) || (c.cpr && c.cpr.includes(assignMemberSearch)) || (c.phone && c.phone.includes(assignMemberSearch)))
                         .map(c => {
                           const isChecked = messMemberIds.includes(c.id);
                           return (
-                            <label key={c.id} className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition text-xs ${isChecked ? 'bg-indigo-50 border border-indigo-200 font-bold' : 'hover:bg-slate-100 font-medium'}`}>
+                            <label key={c.id} className={`flex items-center justify-between p-2 rounded-lg cursor-pointer transition text-xs ${isChecked ? 'bg-indigo-500/15 border border-indigo-500/35 font-bold' : 'hover:bg-[#221f21] font-medium'}`}>
                               <div className="flex items-center gap-2.5">
                                 <input
                                   type="checkbox"
@@ -2215,7 +2215,7 @@ export default function NfcManager({
                                     if (e.target.checked) setMessMemberIds([...messMemberIds, c.id]);
                                     else setMessMemberIds(messMemberIds.filter(id => id !== c.id));
                                   }}
-                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                                  className="rounded border-[#383336] text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                                 />
                                 <span>{c.name}</span>
                                 {c.phone && <span className="text-[10px] text-slate-400">({c.phone})</span>}
@@ -2233,11 +2233,11 @@ export default function NfcManager({
             </div>
 
             {/* Modal Actions */}
-            <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+            <div className="mt-6 pt-4 border-t border-[#2b272a] flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setShowAssignModal(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-[#adb5bd] hover:text-[#f8f9fa] cursor-pointer"
               >
                 Cancel
               </button>
@@ -2258,17 +2258,17 @@ export default function NfcManager({
       {/* Mess Group Roster & Members Management Modal */}
       {showMessRosterModal && selectedMessGroupForEdit && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-150 max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4 shrink-0">
+          <div className="bg-[#161416] rounded-3xl max-w-xl w-full p-6 sm:p-8 shadow-2xl border border-[#2b272a] animate-in zoom-in-95 duration-150 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-[#2b272a] pb-4 shrink-0">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-800 flex items-center justify-center font-bold">
+                <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-300 flex items-center justify-center font-bold">
                   <Users size={20} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-black text-slate-900">
+                  <h3 className="text-lg font-black text-[#f8f9fa]">
                     {selectedMessGroupForEdit.id === 'new' ? 'Create New Mess Group' : `Manage Mess Roster: ${selectedMessGroupForEdit.group_name}`}
                   </h3>
-                  <p className="text-xs text-slate-500">Add or remove worker members and bind shared NFC card</p>
+                  <p className="text-xs text-[#adb5bd]">Add or remove worker members and bind shared NFC card</p>
                 </div>
               </div>
               <button
@@ -2276,7 +2276,7 @@ export default function NfcManager({
                   setShowMessRosterModal(false);
                   setSelectedMessGroupForEdit(null);
                 }}
-                className="p-2 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                className="p-2 text-slate-400 hover:text-[#adb5bd] rounded-lg cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -2285,7 +2285,7 @@ export default function NfcManager({
             <div className="space-y-4 mt-5 overflow-y-auto flex-1 pr-1">
               {/* Group Name */}
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-600 mb-1">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#adb5bd] mb-1">
                   Mess / Camp Group Name *
                 </label>
                 <input
@@ -2293,22 +2293,22 @@ export default function NfcManager({
                   placeholder="e.g. Camp 4 Room 12 Mess"
                   value={editGroupName}
                   onChange={(e) => setEditGroupName(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-4 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-sm font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               {/* Linked NFC Card */}
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs font-black uppercase tracking-wider text-slate-600">
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                     Shared Physical NFC Tag UID (Optional)
                   </label>
                   <button
                     type="button"
                     onClick={scanStatus === 'WAITING' ? cancelRemoteScan : triggerRemoteScan}
                     className={`text-xs font-bold px-2.5 py-1 rounded-lg border transition flex items-center gap-1.5 cursor-pointer ${scanStatus === 'WAITING'
-                      ? 'bg-amber-100 border-amber-300 text-amber-800 animate-pulse'
-                      : 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                      ? 'bg-[#221f21] border-[#383336] text-indigo-300 animate-pulse'
+                      : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300 hover:bg-indigo-100'
                       }`}
                   >
                     <Radio size={13} className={scanStatus === 'WAITING' ? 'animate-ping' : ''} />
@@ -2320,27 +2320,27 @@ export default function NfcManager({
                   placeholder="e.g. 04:8A:21:5A:F1:48:80 (Leave blank to remove card)"
                   value={editGroupTagId}
                   onChange={(e) => setEditGroupTagId(e.target.value)}
-                  className="w-full px-4 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-4 py-2 bg-[#0b090a] border border-[#383336] rounded-xl text-xs font-mono font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               {/* Previous Book Balance Migration (Both New and Existing Mess Groups) */}
-              <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3">
+              <div className="p-4 bg-[#161416] border border-[#383336] rounded-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <BookOpen size={16} className="text-amber-600" />
-                    <label className="block text-xs font-black uppercase tracking-wider text-amber-900">
+                    <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da]">
                       {selectedMessGroupForEdit.id === 'new' ? 'Previous Book Balance (Physical Ledger Debt)' : '+ Add Previous Book Balance (Physical Ledger Debt)'}
                     </label>
                   </div>
-                  <span className="text-[10px] font-black uppercase text-amber-700 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-200">
+                  <span className="text-[10px] font-black uppercase text-indigo-300 bg-[#221f21] px-2 py-0.5 rounded-full border border-[#383336]">
                     Paper Book Migration
                   </span>
                 </div>
 
                 <div>
                   <div className="relative">
-                    <span className="absolute left-3.5 top-2.5 text-xs font-black text-amber-700 select-none">
+                    <span className="absolute left-3.5 top-2.5 text-xs font-black text-indigo-300 select-none">
                       BD
                     </span>
                     <input
@@ -2350,11 +2350,11 @@ export default function NfcManager({
                       placeholder="0.000 (e.g. 45.600)"
                       value={editGroupPreviousBalance}
                       onChange={(e) => setEditGroupPreviousBalance(e.target.value)}
-                      className="w-full pl-11 pr-4 py-2.5 bg-white border border-amber-300 rounded-xl text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-slate-400 font-mono"
+                      className="w-full pl-11 pr-4 py-2.5 bg-[#161416] border border-[#383336] rounded-xl text-sm font-black text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-[#6c757d] font-mono"
                     />
                   </div>
                   {selectedMessGroupForEdit.id !== 'new' && (
-                    <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                    <p className="text-[11px] text-indigo-300 mt-1 font-medium">
                       Leave at 0.000 if not adding debt. If entered, it will be split equally with zero fils drift across selected members.
                     </p>
                   )}
@@ -2363,21 +2363,21 @@ export default function NfcManager({
                 {parseFloat(editGroupPreviousBalance) > 0 && (
                   <div className="space-y-2">
                     {editGroupMembers.length > 0 ? (
-                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs flex items-center justify-between text-emerald-800 font-bold">
+                      <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/35 rounded-xl text-xs flex items-center justify-between text-emerald-300 font-bold">
                         <span>⚖️ Zero-Drift Split:</span>
-                        <span className="font-mono font-black text-emerald-900">
+                        <span className="font-mono font-black text-emerald-300">
                           BD {parseFloat(editGroupPreviousBalance).toFixed(3)} ÷ {editGroupMembers.length} = BD {(parseFloat(editGroupPreviousBalance) / editGroupMembers.length).toFixed(3)} / member
                         </span>
                       </div>
                     ) : (
-                      <div className="p-2.5 bg-amber-100/80 border border-amber-300 rounded-xl text-xs text-amber-900 font-bold flex items-center gap-1.5">
+                      <div className="p-2.5 bg-[#221f21] border border-[#383336] rounded-xl text-xs text-[#ced4da] font-bold flex items-center gap-1.5">
                         <span>⚠️</span>
                         <span>Please select at least 1 room member below to allocate this opening book balance.</span>
                       </div>
                     )}
 
                     <div>
-                      <label className="block text-[11px] font-bold text-amber-800 uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-indigo-300 uppercase tracking-wider mb-1">
                         Opening Balance Note / Reference (Optional)
                       </label>
                       <input
@@ -2385,7 +2385,7 @@ export default function NfcManager({
                         placeholder="e.g. Migration from paper book page 14"
                         value={editGroupDescription}
                         onChange={(e) => setEditGroupDescription(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-xs text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
                   </div>
@@ -2395,7 +2395,7 @@ export default function NfcManager({
               {/* Worker Members Selector */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-black uppercase tracking-wider text-slate-600">
+                  <label className="text-xs font-black uppercase tracking-wider text-[#adb5bd]">
                     Group Workers / Members ({editGroupMembers.length} Selected)
                   </label>
                   <div className="flex items-center gap-2">
@@ -2406,7 +2406,7 @@ export default function NfcManager({
                         const newIds = Array.from(new Set([...editGroupMembers, ...filtered.map(c => c.id)]));
                         setEditGroupMembers(newIds);
                       }}
-                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-300 cursor-pointer"
                     >
                       Select All Filtered
                     </button>
@@ -2414,7 +2414,7 @@ export default function NfcManager({
                     <button
                       type="button"
                       onClick={() => setEditGroupMembers([])}
-                      className="text-[11px] font-bold text-rose-600 hover:text-rose-800 cursor-pointer"
+                      className="text-[11px] font-bold text-rose-600 hover:text-rose-300 cursor-pointer"
                     >
                       Clear All
                     </button>
@@ -2428,17 +2428,17 @@ export default function NfcManager({
                     placeholder="Search customers by name, phone, or CPR..."
                     value={memberSearchQuery}
                     onChange={(e) => setMemberSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                    className="w-full pl-9 pr-3 py-1.5 bg-[#0b090a] border border-[#2b272a] rounded-xl text-xs"
                   />
                 </div>
 
-                <div className="max-h-60 overflow-y-auto space-y-1.5 border border-slate-200 rounded-xl p-2 bg-slate-50/50">
+                <div className="max-h-60 overflow-y-auto space-y-1.5 border border-[#2b272a] rounded-xl p-2 bg-[#0b090a]">
                   {customersList
                     .filter(c => !memberSearchQuery.trim() || (c.name || '').toLowerCase().includes(memberSearchQuery.toLowerCase()) || (c.cpr && c.cpr.includes(memberSearchQuery)) || (c.phone && c.phone.includes(memberSearchQuery)))
                     .map(c => {
                       const isChecked = editGroupMembers.includes(c.id);
                       return (
-                        <label key={c.id} className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition text-xs border ${isChecked ? 'bg-indigo-50/90 border-indigo-200 font-bold' : 'bg-white border-transparent hover:bg-slate-100 font-medium'}`}>
+                        <label key={c.id} className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition text-xs border ${isChecked ? 'bg-indigo-500/15 border-indigo-500/35 font-bold' : 'bg-[#161416] border-transparent hover:bg-[#221f21] font-medium'}`}>
                           <div className="flex items-center gap-2.5">
                             <input
                               type="checkbox"
@@ -2447,10 +2447,10 @@ export default function NfcManager({
                                 if (e.target.checked) setEditGroupMembers([...editGroupMembers, c.id]);
                                 else setEditGroupMembers(editGroupMembers.filter(id => id !== c.id));
                               }}
-                              className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                              className="rounded border-[#383336] text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                             />
                             <div>
-                              <p className="text-slate-900">{c.name}</p>
+                              <p className="text-[#f8f9fa]">{c.name}</p>
                               <div className="flex items-center gap-2 text-[10px] text-slate-400 font-normal">
                                 {c.phone && <span>Tel: {c.phone}</span>}
                                 {c.cpr && <span>CPR: {c.cpr}</span>}
@@ -2459,7 +2459,7 @@ export default function NfcManager({
                             </div>
                           </div>
                           <div className="text-right">
-                            <span className={`text-xs ${Number(c.balance || 0) > 0 ? 'text-rose-600 font-black' : 'text-slate-500 font-semibold'}`}>
+                            <span className={`text-xs ${Number(c.balance || 0) > 0 ? 'text-rose-600 font-black' : 'text-[#adb5bd] font-semibold'}`}>
                               {Number(c.balance || 0).toFixed(3)} BHD
                             </span>
                             <p className="text-[10px] text-slate-400">Personal Khata</p>
@@ -2471,16 +2471,16 @@ export default function NfcManager({
               </div>
 
               {/* Group Entity Debt & Enrolled Workers Box */}
-              <div className="p-4 bg-indigo-50/60 border border-indigo-100 rounded-2xl flex items-center justify-between">
+              <div className="p-4 bg-indigo-500/15 border border-indigo-500/30 rounded-2xl flex items-center justify-between">
                 <div>
-                  <p className="text-[11px] font-black uppercase tracking-wider text-indigo-900">Communal Mess Account Debt</p>
-                  <p className="text-xs text-indigo-700">Independent entity balance • {editGroupMembers.length} active roster workers</p>
+                  <p className="text-[11px] font-black uppercase tracking-wider text-indigo-300">Communal Mess Account Debt</p>
+                  <p className="text-xs text-indigo-300">Independent entity balance • {editGroupMembers.length} active roster workers</p>
                 </div>
                 <div className="text-right">
-                  <p className="text-xl font-black text-indigo-900">
+                  <p className="text-xl font-black text-indigo-300">
                     {Number(selectedMessGroupForEdit?.totalBalance ?? 0).toFixed(3)} <span className="text-xs font-bold text-indigo-600">BHD</span>
                   </p>
-                  <p className="text-[10px] text-slate-500 font-semibold">
+                  <p className="text-[10px] text-[#adb5bd] font-semibold">
                     Equal Share: {Number(((Number(selectedMessGroupForEdit?.totalBalance ?? 0)) / Math.max(1, editGroupMembers.length)).toFixed(3))} BHD / worker
                   </p>
                 </div>
@@ -2488,14 +2488,14 @@ export default function NfcManager({
             </div>
 
             {/* Modal Actions */}
-            <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-end gap-3 shrink-0">
+            <div className="mt-5 pt-4 border-t border-[#2b272a] flex items-center justify-end gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setShowMessRosterModal(false);
                   setSelectedMessGroupForEdit(null);
                 }}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-[#adb5bd] hover:text-[#f8f9fa] cursor-pointer"
               >
                 Cancel
               </button>

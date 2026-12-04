@@ -407,51 +407,51 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
   const mostRecent = sales[0] || null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4 animate-in fade-in duration-150">
-      <div className="w-full max-w-5xl h-[94vh] flex flex-col bg-neutral-900 border border-neutral-800 rounded-2xl shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in duration-150">
+      <div className="w-full max-w-5xl h-[94vh] flex flex-col bg-[#0b090a] border border-[#2b272a] rounded-[22px] shadow-2xl overflow-hidden">
         
         {/* Top Header Bar */}
-        <div className="flex items-center justify-between px-6 py-3.5 bg-black border-b border-neutral-800">
+        <div className="flex items-center justify-between px-6 py-3.5 bg-[#161416] border-b border-[#2b272a]">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-neutral-900 rounded-xl border border-neutral-800 text-green-400">
+            <div className="p-2.5 bg-[#221f21] rounded-xl border border-[#383336] text-emerald-400">
               <Receipt className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-xl font-black text-white tracking-wide flex items-center gap-2">
-                PREVIOUS BILLS & REPRINTS
-                <span className="text-xs font-semibold px-2 py-0.5 rounded bg-neutral-800 text-zinc-400 border border-neutral-700">
+              <h2 className="text-xl font-black text-[#f8f9fa] tracking-wide flex items-center gap-2">
+                PREVIOUS BILLS &amp; REPRINTS
+                <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#221f21] text-[#adb5bd] border border-[#383336]">
                   F9
                 </span>
               </h2>
-              <p className="text-xs text-zinc-400">سجل الفواتير السابقة وإعادة الطباعة حسب التاريخ</p>
+              <p className="text-xs text-[#adb5bd]">سجل الفواتير السابقة وإعادة الطباعة حسب التاريخ</p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="w-11 h-11 flex items-center justify-center rounded-xl bg-neutral-900 hover:bg-neutral-800 text-zinc-400 hover:text-white border border-neutral-800 active:scale-95 transition-all cursor-pointer"
+            className="w-10 h-10 flex items-center justify-center rounded-full bg-[#221f21] hover:bg-[#2b272a] text-[#adb5bd] hover:text-[#f8f9fa] border border-[#383336] active:scale-95 transition-all cursor-pointer"
             title="Close [ESC]"
           >
-            <X className="w-6 h-6" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Pinned Most Recent Bill Quick-Action (Zero-Search 1-Tap) */}
         {mostRecent && !searchQuery && dateFilter === 'ALL' && filterMode === 'ALL' && (
-          <div className="bg-gradient-to-r from-neutral-950 via-neutral-900 to-neutral-950 border-b border-neutral-800 px-6 py-2.5 flex items-center justify-between gap-4">
+          <div className="bg-[#161416] border-b border-[#2b272a] px-6 py-2.5 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse shrink-0" />
+              <div className="w-2.5 h-2.5 rounded-full bg-[#10b981] shrink-0" />
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">LATEST BILL:</span>
-                  <span className="text-sm font-black text-white">#{mostRecent.invoiceNo}</span>
-                  <span className="text-xs text-green-400 font-bold">
+                  <span className="text-[11px] font-bold text-[#adb5bd] uppercase tracking-wider">LATEST BILL:</span>
+                  <span className="text-sm font-black text-[#f8f9fa]">#{mostRecent.invoiceNo}</span>
+                  <span className="text-xs text-emerald-400 font-bold">
                     {formatBillDate(mostRecent.timestamp)} • {formatBillTime(mostRecent.timestamp)}
                   </span>
-                  <span className="text-xs text-zinc-400">({formatTimeAgo(mostRecent.timestamp)})</span>
+                  <span className="text-xs text-[#adb5bd]">({formatTimeAgo(mostRecent.timestamp)})</span>
                 </div>
-                <div className="text-xs text-zinc-300 truncate">
-                  {mostRecent.items?.length || 0} items • {mostRecent.paymentMode} • <span className="font-bold text-green-400">BD {mostRecent.total.toFixed(3)}</span>
+                <div className="text-xs text-[#ced4da] truncate">
+                  {mostRecent.items?.length || 0} items • {mostRecent.paymentMode} • <span className="font-bold text-emerald-400">BD {mostRecent.total.toFixed(3)}</span>
                 </div>
               </div>
             </div>
@@ -459,7 +459,7 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
             <button
               onClick={() => handleReprint(mostRecent)}
               disabled={printingId === mostRecent.invoiceNo}
-              className="px-4 py-2 bg-green-500 hover:bg-green-400 text-black font-black rounded-xl text-xs flex items-center gap-2 active:scale-95 transition-all shadow-lg shrink-0 cursor-pointer disabled:opacity-50"
+              className="px-4 py-2 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] font-black rounded-xl text-xs flex items-center gap-2 active:scale-95 transition-all shrink-0 cursor-pointer disabled:opacity-50"
             >
               {printingId === mostRecent.invoiceNo ? (
                 <>
@@ -477,23 +477,23 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
         )}
 
         {/* Search & Date Filter Bar */}
-        <div className="p-4 bg-neutral-900/95 border-b border-neutral-800 space-y-3">
+        <div className="p-4 bg-[#0b090a] border-b border-[#2b272a] space-y-3">
           
           {/* Row 1: Search Input */}
           <div className="relative">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-zinc-500" />
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-[#adb5bd]" />
             <input
               ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search invoice digits (e.g. 5048), customer name, or item..."
-              className="w-full h-11 pl-12 pr-10 bg-black border border-neutral-800 rounded-xl text-white placeholder-zinc-500 text-sm font-semibold focus:outline-none focus:border-green-500 transition-colors"
+              className="w-full h-11 pl-12 pr-10 bg-[#161416] border border-[#383336] rounded-xl text-[#f8f9fa] placeholder-[#6c757d] text-sm font-semibold focus:outline-none focus:border-[#f8f9fa] transition-colors"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-zinc-500 hover:text-white"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#adb5bd] hover:text-[#f8f9fa]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -505,8 +505,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
             
             {/* Left: Date Presets */}
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs font-bold text-zinc-400 uppercase tracking-wider flex items-center gap-1 mr-1">
-                <Calendar className="w-3.5 h-3.5 text-green-400" />
+              <span className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider flex items-center gap-1 mr-1">
+                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
                 Date:
               </span>
               
@@ -514,8 +514,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 onClick={() => handleSelectDateFilter('ALL')}
                 className={`px-3.5 h-9 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
                   dateFilter === 'ALL'
-                    ? 'bg-green-500 text-black shadow-md'
-                    : 'bg-neutral-800 text-zinc-300 hover:bg-neutral-700 border border-neutral-700'
+                    ? 'bg-[#f8f9fa] text-[#0b090a]'
+                    : 'bg-[#161416] text-[#ced4da] hover:bg-[#221f21] border border-[#2b272a]'
                 }`}
               >
                 <span>All Dates</span>
@@ -526,8 +526,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 onClick={() => handleSelectDateFilter('TODAY')}
                 className={`px-3.5 h-9 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
                   dateFilter === 'TODAY'
-                    ? 'bg-green-500 text-black shadow-md'
-                    : 'bg-neutral-800 text-zinc-300 hover:bg-neutral-700 border border-neutral-700'
+                    ? 'bg-[#f8f9fa] text-[#0b090a]'
+                    : 'bg-[#161416] text-[#ced4da] hover:bg-[#221f21] border border-[#2b272a]'
                 }`}
               >
                 <span>Today</span>
@@ -538,8 +538,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 onClick={() => handleSelectDateFilter('YESTERDAY')}
                 className={`px-3.5 h-9 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
                   dateFilter === 'YESTERDAY'
-                    ? 'bg-green-500 text-black shadow-md'
-                    : 'bg-neutral-800 text-zinc-300 hover:bg-neutral-700 border border-neutral-700'
+                    ? 'bg-[#f8f9fa] text-[#0b090a]'
+                    : 'bg-[#161416] text-[#ced4da] hover:bg-[#221f21] border border-[#2b272a]'
                 }`}
               >
                 <span>Yesterday</span>
@@ -549,10 +549,10 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
               {/* Pick Date Calendar Input */}
               <div className={`relative flex items-center rounded-xl border h-9 px-2 transition-all ${
                 dateFilter === 'CUSTOM'
-                  ? 'bg-green-500/10 border-green-500 text-white shadow'
-                  : 'bg-neutral-800 border-neutral-700 text-zinc-300 hover:border-neutral-600'
+                  ? 'bg-[#221f21] border-[#f8f9fa] text-[#f8f9fa]'
+                  : 'bg-[#161416] border-[#2b272a] text-[#ced4da] hover:border-[#383336]'
               }`}>
-                <Calendar className="w-3.5 h-3.5 mr-1.5 text-zinc-400" />
+                <Calendar className="w-3.5 h-3.5 mr-1.5 text-[#adb5bd]" />
                 <input
                   type="date"
                   value={customDate}
@@ -562,13 +562,13 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                     }
                   }}
                   max={todayKey}
-                  className="bg-transparent text-xs font-black text-white focus:outline-none cursor-pointer"
+                  className="bg-transparent text-xs font-black text-[#f8f9fa] focus:outline-none cursor-pointer"
                   title="Choose a specific past date"
                 />
                 {dateFilter === 'CUSTOM' && (
                   <button
                     onClick={() => handleSelectDateFilter('ALL')}
-                    className="ml-1 text-zinc-400 hover:text-white"
+                    className="ml-1 text-[#adb5bd] hover:text-[#f8f9fa]"
                     title="Clear date selection"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -585,8 +585,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                   onClick={() => setFilterMode(mode)}
                   className={`px-3 h-8 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
                     filterMode === mode
-                      ? 'bg-white text-black shadow-md'
-                      : 'bg-neutral-800/80 text-zinc-400 hover:bg-neutral-700 hover:text-zinc-200'
+                      ? 'bg-[#f8f9fa] text-[#0b090a]'
+                      : 'bg-[#161416] border border-[#2b272a] text-[#adb5bd] hover:bg-[#221f21] hover:text-[#f8f9fa]'
                   }`}
                 >
                   {mode === 'BENEFIT' ? 'BENEFITPAY' : mode}
@@ -598,31 +598,31 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
         </div>
 
         {/* Daily / Filtered Summary Bar */}
-        <div className="px-6 py-2 bg-neutral-950 border-b border-neutral-800 flex items-center justify-between text-xs">
+        <div className="px-6 py-2 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between text-xs">
           <div className="flex items-center gap-2 sm:gap-4 flex-wrap">
-            <span className="font-bold text-zinc-300">
+            <span className="font-bold text-[#ced4da]">
               {dateFilter === 'ALL' && 'All Dates (جميع التواريخ)'}
               {dateFilter === 'TODAY' && `Today: ${todayKey} (اليوم)`}
               {dateFilter === 'YESTERDAY' && `Yesterday: ${yesterdayKey} (أمس)`}
               {dateFilter === 'CUSTOM' && `Date: ${customDate}`}
             </span>
-            <span>•</span>
-            <span className="text-zinc-400">
-              <strong className="text-white">{filteredSales.length}</strong> {filteredSales.length === 1 ? 'bill' : 'bills'}
+            <span className="text-[#383336]">•</span>
+            <span className="text-[#adb5bd]">
+              <strong className="text-[#f8f9fa]">{filteredSales.length}</strong> {filteredSales.length === 1 ? 'bill' : 'bills'}
             </span>
-            <span>•</span>
-            <span className="text-zinc-400">
-              Total: <strong className="text-green-400 font-black">BD {filteredTotalRevenue.toFixed(3)}</strong>
+            <span className="text-[#383336]">•</span>
+            <span className="text-[#adb5bd]">
+              Total: <strong className="text-emerald-400 font-black">BD {filteredTotalRevenue.toFixed(3)}</strong>
             </span>
           </div>
 
           <button
             onClick={handleManualRefresh}
             disabled={loading}
-            className="flex items-center gap-1.5 text-zinc-400 hover:text-white cursor-pointer transition-colors text-xs font-semibold shrink-0"
+            className="flex items-center gap-1.5 text-[#adb5bd] hover:text-[#f8f9fa] cursor-pointer transition-colors text-xs font-semibold shrink-0"
             title="Refresh from SQLite / Server"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-green-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -633,15 +633,15 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
           {/* Bills List Grouped By Date */}
           <div className="flex-1 overflow-y-auto p-4 space-y-5">
             {loading && sales.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-20 text-zinc-500 gap-3">
-                <RefreshCw className="w-8 h-8 animate-spin text-green-500" />
+              <div className="flex flex-col items-center justify-center py-20 text-[#adb5bd] gap-3">
+                <RefreshCw className="w-8 h-8 animate-spin text-emerald-400" />
                 <p className="text-sm font-semibold">Loading sales from database...</p>
               </div>
             ) : filteredSales.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-20 text-zinc-500 gap-3">
-                <FileText className="w-12 h-12 text-zinc-700" />
-                <p className="text-base font-bold text-zinc-400">No transactions found</p>
-                <p className="text-xs text-zinc-500 text-center max-w-sm">
+              <div className="flex flex-col items-center justify-center py-20 text-[#adb5bd] gap-3">
+                <FileText className="w-12 h-12 text-[#383336]" />
+                <p className="text-base font-bold text-[#ced4da]">No transactions found</p>
+                <p className="text-xs text-[#adb5bd] text-center max-w-sm">
                   {searchQuery 
                     ? `No sales match "${searchQuery}" for the chosen filters.` 
                     : dateFilter !== 'ALL'
@@ -651,7 +651,7 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 {dateFilter !== 'ALL' && (
                   <button
                     onClick={() => handleSelectDateFilter('ALL')}
-                    className="mt-2 px-4 py-2 bg-neutral-800 hover:bg-neutral-700 text-zinc-200 text-xs font-bold rounded-xl border border-neutral-700 cursor-pointer"
+                    className="mt-2 px-4 py-2 bg-[#221f21] hover:bg-[#2b272a] text-[#f8f9fa] text-xs font-bold rounded-xl border border-[#383336] cursor-pointer"
                   >
                     View All Dates (عرض جميع التواريخ)
                   </button>
@@ -667,11 +667,11 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                     {/* Day Group Header */}
                     <div 
                       onClick={() => toggleDayCollapse(group.dateKey)}
-                      className="flex items-center justify-between px-4 py-2.5 bg-neutral-950 border border-neutral-800 rounded-xl shadow cursor-pointer select-none hover:border-neutral-700 transition-colors sticky top-0 z-10"
+                      className="flex items-center justify-between px-4 py-2.5 bg-[#161416] border border-[#2b272a] rounded-xl cursor-pointer select-none hover:border-[#383336] transition-colors sticky top-0 z-10"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <Calendar className="w-4 h-4 text-green-400 shrink-0" />
-                        <span className="text-sm font-black text-white truncate">
+                        <Calendar className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="text-sm font-black text-[#f8f9fa] truncate">
                           {group.header.titleEn}
                         </span>
                         {group.header.badgeText && (
@@ -682,16 +682,16 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                       </div>
 
                       <div className="flex items-center gap-3 shrink-0">
-                        <span className="text-xs font-bold px-2 py-0.5 rounded bg-neutral-900 text-zinc-300 border border-neutral-800">
+                        <span className="text-xs font-bold px-2 py-0.5 rounded bg-[#221f21] text-[#ced4da] border border-[#383336]">
                           {group.count} {group.count === 1 ? 'Bill' : 'Bills'}
                         </span>
-                        <span className="text-sm font-black text-green-400">
+                        <span className="text-sm font-black text-emerald-400">
                           BD {group.totalAmount.toFixed(3)}
                         </span>
                         {isCollapsed ? (
-                          <ChevronDown className="w-4 h-4 text-zinc-400" />
+                          <ChevronDown className="w-4 h-4 text-[#adb5bd]" />
                         ) : (
-                          <ChevronUp className="w-4 h-4 text-zinc-400" />
+                          <ChevronUp className="w-4 h-4 text-[#adb5bd]" />
                         )}
                       </div>
                     </div>
@@ -708,8 +708,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                               key={`${sale.invoiceNo}-${idx}`}
                               className={`p-3.5 rounded-xl border transition-all ${
                                 isSelectedForPreview
-                                  ? 'bg-neutral-800/90 border-green-500 shadow-lg ring-1 ring-green-500/50'
-                                  : 'bg-black/90 border-neutral-800 hover:border-neutral-700'
+                                  ? 'bg-[#221f21] border-emerald-500 ring-1 ring-emerald-500/40'
+                                  : 'bg-[#161416] border-[#2b272a] hover:border-[#383336]'
                               }`}
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -717,43 +717,43 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                                 {/* Left: Invoice, Date & Time, Meta */}
                                 <div className="space-y-1.5 min-w-0">
                                   <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-base font-black text-white tracking-wide">
+                                    <span className="text-base font-black text-[#f8f9fa] tracking-wide">
                                       #{sale.invoiceNo}
                                     </span>
                                     
                                     {/* Payment Mode Badge */}
                                     <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-md uppercase tracking-wider ${
                                       sale.paymentMode?.toUpperCase().includes('BENEFIT')
-                                        ? 'bg-red-500/20 text-red-400 border border-red-500/30'
+                                        ? 'bg-red-500/15 text-red-400 border border-red-500/30'
                                         : sale.paymentMode?.toUpperCase().includes('KHATA') || sale.paymentMode?.toUpperCase().includes('CREDIT')
-                                        ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                                        : 'bg-green-500/20 text-green-400 border border-green-500/30'
+                                        ? 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
+                                        : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                                     }`}>
                                       {sale.paymentMode || 'CASH'}
                                     </span>
 
                                     {/* Date Badge */}
-                                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-neutral-800 text-zinc-200 border border-neutral-700 flex items-center gap-1.5">
-                                      <Calendar className="w-3.5 h-3.5 text-green-400" />
+                                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-[#221f21] text-[#ced4da] border border-[#383336] flex items-center gap-1.5">
+                                      <Calendar className="w-3.5 h-3.5 text-emerald-400" />
                                       {formatBillDate(sale.timestamp)}
                                     </span>
 
                                     {/* Exact Time Badge */}
-                                    <span className="text-xs text-zinc-400 flex items-center gap-1 font-medium">
-                                      <Clock className="w-3.5 h-3.5 text-zinc-500" />
+                                    <span className="text-xs text-[#adb5bd] flex items-center gap-1 font-medium">
+                                      <Clock className="w-3.5 h-3.5 text-[#6c757d]" />
                                       {formatBillTime(sale.timestamp)}
-                                      <span className="text-zinc-500 font-normal">({formatTimeAgo(sale.timestamp)})</span>
+                                      <span className="text-[#6c757d] font-normal">({formatTimeAgo(sale.timestamp)})</span>
                                     </span>
                                   </div>
 
                                   {/* Customer or Items Snippet */}
-                                  <div className="text-xs text-zinc-300 truncate">
+                                  <div className="text-xs text-[#ced4da] truncate">
                                     {sale.customerName ? (
-                                      <span className="font-bold text-amber-300 mr-2 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                                        👤 {sale.customerName}
+                                      <span className="font-bold text-indigo-300 mr-2 bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/25">
+                                        {sale.customerName}
                                       </span>
                                     ) : null}
-                                    <span className="text-zinc-400">
+                                    <span className="text-[#adb5bd]">
                                       {sale.items && sale.items.length > 0
                                         ? sale.items.map((it) => `${it.name}${it.qty > 1 ? ` (×${it.qty}${it.is_weighed_item ? 'kg' : ''})` : ''}`).join(', ')
                                         : 'Standard Sale'}
@@ -762,10 +762,10 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                                 </div>
 
                                 {/* Right: Total Amount & Action Buttons */}
-                                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-neutral-900">
+                                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#2b272a]">
                                   <div className="text-right">
-                                    <div className="text-[11px] text-zinc-400">Total</div>
-                                    <div className="text-lg font-black text-green-400">
+                                    <div className="text-[11px] text-[#adb5bd]">Total</div>
+                                    <div className="text-lg font-black text-emerald-400">
                                       BD {sale.total.toFixed(3)}
                                     </div>
                                   </div>
@@ -776,8 +776,8 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                                       onClick={() => setPreviewSale(isSelectedForPreview ? null : sale)}
                                       className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
                                         isSelectedForPreview
-                                          ? 'bg-zinc-200 text-black border-zinc-200'
-                                          : 'bg-neutral-900 hover:bg-neutral-800 text-zinc-300 border-neutral-700'
+                                          ? 'bg-[#f8f9fa] text-[#0b090a] border-[#f8f9fa]'
+                                          : 'bg-[#221f21] hover:bg-[#2b272a] text-[#ced4da] border-[#383336]'
                                       }`}
                                       title="Preview Thermal Receipt"
                                     >
@@ -788,7 +788,7 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                                     <button
                                       onClick={() => handleReprint(sale)}
                                       disabled={isPrinting}
-                                      className="h-10 px-4 bg-green-500 hover:bg-green-400 text-black font-black rounded-xl text-xs flex items-center gap-1.5 active:scale-95 transition-all shadow cursor-pointer disabled:opacity-50"
+                                      className="h-10 px-4 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] font-black rounded-xl text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                                       title="Reprint Bill"
                                     >
                                       {isPrinting ? (
@@ -823,9 +823,9 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 <button
                   type="button"
                   onClick={handleLoadMore}
-                  className="px-6 py-2.5 bg-neutral-800 hover:bg-neutral-700 active:scale-95 text-white font-bold text-xs rounded-xl border border-neutral-700 flex items-center gap-2 cursor-pointer transition-all shadow"
+                  className="px-6 py-2.5 bg-[#221f21] hover:bg-[#2b272a] active:scale-95 text-[#f8f9fa] font-bold text-xs rounded-xl border border-[#383336] flex items-center gap-2 cursor-pointer transition-all"
                 >
-                  <ChevronDown className="w-4 h-4 text-green-400" />
+                  <ChevronDown className="w-4 h-4 text-emerald-400" />
                   <span>Load More Bills (عرض المزيد من الفواتير)</span>
                 </button>
               </div>
@@ -834,25 +834,25 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
 
           {/* Right Pane: Thermal Slip Live Preview */}
           {previewSale && (
-            <div className="w-full md:w-80 lg:w-96 bg-black border-t md:border-t-0 md:border-l border-neutral-800 flex flex-col h-full">
+            <div className="w-full md:w-80 lg:w-96 bg-[#0b090a] border-t md:border-t-0 md:border-l border-[#2b272a] flex flex-col h-full">
               
-              <div className="p-3 bg-neutral-950 border-b border-neutral-800 flex items-center justify-between">
+              <div className="p-3 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Receipt className="w-4 h-4 text-green-400" />
-                  <span className="text-xs font-bold text-white uppercase tracking-wider">
+                  <Receipt className="w-4 h-4 text-emerald-400" />
+                  <span className="text-xs font-bold text-[#f8f9fa] uppercase tracking-wider">
                     THERMAL SLIP PREVIEW
                   </span>
                 </div>
                 <button
                   onClick={() => setPreviewSale(null)}
-                  className="p-1 rounded text-zinc-400 hover:text-white cursor-pointer"
+                  className="p-1 rounded text-[#adb5bd] hover:text-[#f8f9fa] cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
               {/* Scrollable Receipt Preview Paper (Shrunk Compact Professional) */}
-              <div className="flex-1 overflow-y-auto p-3 bg-neutral-950 flex justify-center">
+              <div className="flex-1 overflow-y-auto p-3 bg-[#161416] flex justify-center">
                 <div className="w-full max-w-[320px] bg-white text-black p-3 rounded shadow-2xl font-mono text-xs select-text">
                   
                   {/* Shop Compact Header */}
@@ -931,11 +931,11 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
               </div>
 
               {/* Bottom Print Button for Preview */}
-              <div className="p-3 bg-neutral-950 border-t border-neutral-800">
+              <div className="p-3 bg-[#161416] border-t border-[#2b272a]">
                 <button
                   onClick={() => handleReprint(previewSale)}
                   disabled={printingId === previewSale.invoiceNo}
-                  className="w-full h-12 bg-green-500 hover:bg-green-400 text-black font-black rounded-xl text-base flex items-center justify-center gap-2 active:scale-95 transition-all shadow cursor-pointer disabled:opacity-50"
+                  className="w-full h-12 bg-[#10b981] hover:bg-emerald-400 text-[#0b090a] font-black rounded-xl text-base flex items-center justify-center gap-2 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {printingId === previewSale.invoiceNo ? (
                     <>
@@ -957,16 +957,16 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
         </div>
 
         {/* Footer Bar */}
-        <div className="px-6 py-2.5 bg-black border-t border-neutral-800 flex items-center justify-between text-xs text-zinc-500">
+        <div className="px-6 py-2.5 bg-[#161416] border-t border-[#2b272a] flex items-center justify-between text-xs text-[#adb5bd]">
           <div className="flex items-center gap-3">
-            <span>Showing <strong className="text-white">{filteredSales.length}</strong> of {sales.length} transactions</span>
+            <span>Showing <strong className="text-[#f8f9fa]">{filteredSales.length}</strong> of {sales.length} transactions</span>
             <span>•</span>
-            <span>Press <kbd className="px-1.5 py-0.5 rounded bg-neutral-800 text-zinc-300 border border-neutral-700">ESC</kbd> to return</span>
+            <span>Press <kbd className="px-1.5 py-0.5 rounded bg-[#221f21] text-[#ced4da] border border-[#383336]">ESC</kbd> to return</span>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-green-500" />
-            <span className="text-zinc-400">Sunmi Hardware Printer Ready</span>
+            <span className="w-2 h-2 rounded-full bg-[#10b981]" />
+            <span className="text-[#ced4da]">Sunmi Hardware Printer Ready</span>
           </div>
         </div>
 

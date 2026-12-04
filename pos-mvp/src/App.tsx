@@ -367,7 +367,7 @@ export default function App() {
 
   // Universal Floating Push Notification Banner & Live Transaction Popups
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>('default');
-  const [showGlobalNotifBanner, setShowGlobalNotifBanner] = useState(true);
+  const [showGlobalNotifBanner, setShowGlobalNotifBanner] = useState(false);
   const [liveTxAlert, setLiveTxAlert] = useState<{
     id?: string;
     txType: 'SALE' | 'KHATA_PAYMENT' | 'KHATA_CHARGE' | 'REFUND' | 'EXPENSE';
@@ -387,7 +387,6 @@ export default function App() {
     initPushNotifications().catch(() => { });
     const perm = getNotificationPermissionStatus();
     setNotifPermission(perm);
-    setShowGlobalNotifBanner(true);
 
     const handleIncomingTx = (e: any) => {
       const data = e.detail;
@@ -555,34 +554,7 @@ export default function App() {
           <CounterBindApprovalBanner apiBase={apiBase} />
         )}
         {renderLiveTransactionAlertModal()}
-        {!showGlobalNotifBanner ? (
-          <button
-            type="button"
-            onClick={() => setShowGlobalNotifBanner(true)}
-            style={{
-              position: 'fixed',
-              bottom: '16px',
-              right: '16px',
-              zIndex: 9999999,
-              background: '#0f172a',
-              border: '1.5px solid #3b82f6',
-              borderRadius: '999px',
-              padding: '8px 14px',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.6)',
-              color: '#93c5fd',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              fontSize: '12px',
-              fontWeight: '700',
-              cursor: 'pointer'
-            }}
-          >
-            <Bell size={14} />
-            <span>Alerts Live</span>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }} />
-          </button>
-        ) : (
+        {showGlobalNotifBanner && (
           <div
             style={{
               position: 'fixed',

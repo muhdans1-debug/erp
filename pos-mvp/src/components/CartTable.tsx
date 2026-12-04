@@ -21,11 +21,11 @@ function CartTableComponent({ onPriceOverrideClick, onWeightEditClick, onAdjustQ
   const prevItemsLength = useRef(items.length);
   const prevLastScanned = useRef(lastScannedProductId);
 
-  // Auto-scroll to top when a new item is added or scanned so the cashier immediately sees it on top
+  // Auto-scroll to top immediately when a new item is added or scanned (zero smooth-scroll compositor stall)
   useEffect(() => {
     if (items.length > 0 && (items.length > prevItemsLength.current || lastScannedProductId !== prevLastScanned.current)) {
       if (containerRef.current) {
-        containerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        containerRef.current.scrollTop = 0;
       }
     }
     prevItemsLength.current = items.length;
@@ -50,11 +50,11 @@ function CartTableComponent({ onPriceOverrideClick, onWeightEditClick, onAdjustQ
 
   if (items.length === 0) {
     return (
-      <div className="flex-1 overflow-y-auto scrollbar-hide bg-white p-2.5 divide-y divide-slate-100 min-h-0 scroll-zone pr-[18px]">
-        <div className="text-slate-400 text-center py-10 flex flex-col items-center justify-center">
-          <ShoppingCart size={36} className="mb-2 opacity-25" />
-          <p className="font-bold text-slate-600 text-sm">Receipt is empty</p>
-          <p className="text-xs text-slate-400 mt-0.5">Ready to scan • Pull scanner trigger or tap Quick Items</p>
+      <div className="flex-1 overflow-y-auto scrollbar-hide bg-[#0b090a] p-2.5 min-h-0 scroll-zone pr-[18px]">
+        <div className="text-[#adb5bd] text-center py-12 flex flex-col items-center justify-center">
+          <ShoppingCart size={38} className="mb-2.5 opacity-25 text-[#f8f9fa]" />
+          <p className="font-bold text-[#f8f9fa] text-sm">Receipt is empty</p>
+          <p className="text-xs text-[#adb5bd] mt-1">Ready to scan • Pull scanner trigger or tap Quick Items</p>
         </div>
       </div>
     );
@@ -63,111 +63,101 @@ function CartTableComponent({ onPriceOverrideClick, onWeightEditClick, onAdjustQ
   return (
     <div
       ref={containerRef}
-      className="flex-1 overflow-y-auto scrollbar-hide bg-white p-2.5 divide-y divide-slate-100 min-h-0 scroll-zone pr-[18px]"
+      className="flex-1 overflow-y-auto scrollbar-hide bg-[#0b090a] p-2 space-y-1.5 min-h-0 scroll-zone pr-2.5"
     >
       {items.map((item, index) => {
         const qty = item.quantity ?? item.qty ?? 1;
         const isNegative = qty < 0;
         const unitPrice = Math.max(0, Number(item.sellingPrice ?? item.price ?? 0));
         const lineTotal = unitPrice * qty;
-        const isLatest = index === 0;
 
         return (
           <div
             key={item.id ? `${item.id}-${index}` : index}
-            className={`flex justify-between items-center py-2.5 px-1.5 rounded-xl transition-all border-b gap-2 min-h-[72px] ${
-              isLatest
-                ? 'bg-emerald-50/70 border-emerald-300 ring-1 ring-emerald-400/40 shadow-2xs'
-                : 'hover:bg-slate-50/90 border-slate-100/70'
-            }`}
+            className="flex justify-between items-center py-1.5 px-2 rounded-xl transition-colors duration-75 border gap-2 min-h-[62px] bg-[#161416] border-[#2b272a] hover:border-[#383336]"
           >
             {/* Quick 1-Tap Line Item Void/Delete Button (Voids entire item regardless of qty) */}
             <button
               type="button"
               onClick={() => handleRemove(index, item)}
-              className="w-10 h-10 rounded-xl bg-rose-50 hover:bg-rose-100 active:bg-rose-200 text-rose-600 hover:text-rose-700 flex items-center justify-center shrink-0 active:scale-90 transition-all cursor-pointer border border-rose-200 shadow-2xs"
+              className="w-10 h-11 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 active:bg-rose-500/35 text-rose-300 hover:text-rose-200 flex items-center justify-center shrink-0 transition-colors duration-75 cursor-pointer border border-rose-500/40"
               aria-label={`Remove "${item.name}" (${qty} units) completely from cart`}
               title={`Remove "${item.name}" (${qty} units) completely from cart`}
             >
-              <Trash2 size={18} className="stroke-[2.5]" />
+              <Trash2 size={17} className="stroke-[2.5]" />
             </button>
 
             {/* Product Details: Name, Barcode Pill, Unit Base Price, Discount Tag */}
             <div className="min-w-0 flex-1 pr-1">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <p className="font-bold text-slate-800 text-sm truncate leading-tight">
+                <p className="font-bold text-[#f8f9fa] text-sm truncate leading-tight">
                   {item.name} {(item.vatRate === 10 || (item.vatRate === undefined && item.taxRate !== 0)) ? '*' : ''}
                 </p>
-                {isLatest && (
-                  <span className="inline-flex items-center gap-0.5 bg-emerald-600 text-white text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md shadow-2xs shrink-0 animate-in fade-in">
-                    ⚡ Top
-                  </span>
-                )}
               </div>
               <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                {item.barcode && (
-                  <span className="bg-slate-100 px-1.5 py-0.5 rounded text-[10px] text-slate-600 font-mono font-semibold">
+                {item.barcode && !(item.barcode.length === 36 && item.barcode.includes('-')) && (
+                  <span className="bg-[#221f21] border border-[#383336] px-1.5 py-0.5 rounded text-[10px] text-[#ced4da] font-mono font-semibold max-w-[125px] truncate">
                     {item.barcode}
                   </span>
                 )}
-                <p className="text-gray-400 text-xs font-mono">
+                <p className="text-[#adb5bd] text-xs font-mono">
                   {item.is_weighed_item
                     ? `${qty.toFixed(3)} kg @ BHD ${unitPrice.toFixed(3)}/kg`
                     : `Qty: ${qty}`}
                 </p>
                 {item.discountNote && (
-                  <span className="inline-flex items-center gap-0.5 bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                  <span className="inline-flex items-center gap-0.5 bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.5 rounded text-[10px] font-bold">
                     <Tag size={10} /> {item.discountNote}
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Far Right Control Cluster: Tap-to-Edit Price + 60px Steppers */}
-            <div className="flex items-center gap-2 shrink-0">
+            {/* Far Right Control Cluster: Tap-to-Edit Price + 52px Steppers */}
+            <div className="flex items-center gap-1.5 shrink-0">
               {/* Tap-to-Edit Price/Discount Touch Target */}
               <button
                 type="button"
                 onClick={() => onPriceOverrideClick?.(item, index)}
-                className={`px-2.5 py-1.5 rounded-xl active:scale-95 transition-all border text-right cursor-pointer flex flex-col justify-center items-end min-h-[60px] ${
+                className={`px-2 py-1 rounded-xl active:opacity-80 transition-colors duration-75 border text-right cursor-pointer flex flex-col justify-center items-end min-h-[52px] ${
                   item.originalPrice && item.originalPrice > unitPrice
-                    ? 'bg-amber-50/70 border-amber-300 hover:border-amber-500'
-                    : 'bg-slate-50 hover:bg-amber-50 border-slate-200 hover:border-amber-400'
+                    ? 'bg-amber-500/15 border-amber-500/40 hover:border-amber-400'
+                    : 'bg-[#0b090a] hover:bg-[#221f21] border-[#383336] hover:border-amber-400/60'
                 }`}
                 title="Tap to apply discount or price override"
               >
                 {item.originalPrice && item.originalPrice > unitPrice && (
-                  <span className="text-[10px] line-through text-slate-400 font-mono font-bold leading-none mb-0.5">
+                  <span className="text-[10px] line-through text-[#6c757d] font-mono font-bold leading-none mb-0.5">
                     BD {(item.originalPrice * qty).toFixed(3)}
                   </span>
                 )}
                 <span className={`font-black font-mono text-sm tabular-nums leading-tight ${
-                  isNegative ? 'text-red-600' : (item.originalPrice && item.originalPrice > unitPrice ? 'text-emerald-700' : 'text-slate-900')
+                  isNegative ? 'text-rose-400' : (item.originalPrice && item.originalPrice > unitPrice ? 'text-emerald-400' : 'text-[#f8f9fa]')
                 }`}>
                   BD {lineTotal.toFixed(3)}
                 </span>
-                <span className="text-[10px] text-amber-700 font-semibold tracking-tight mt-0.5 flex items-center gap-0.5">
-                  <Tag size={9} /> {item.discountNote || 'tap to edit'}
+                <span className="text-[10px] text-amber-400 font-semibold tracking-tight leading-none mt-0.5 flex items-center gap-0.5">
+                  <Tag size={9} /> {item.discountNote || 'edit'}
                 </span>
               </button>
 
-              {/* Stepper Cluster: 60px Buttons & Quantity Readout */}
+              {/* Stepper Cluster: 52px Touch-Friendly Buttons & Quantity Readout */}
               <div className="flex items-center gap-1">
-                {/* Decrement / Trash Button: 60x60 with Dynamic Color Cue */}
+                {/* Decrement / Trash Button */}
                 <button
                   type="button"
                   onClick={() => handleAdjust(index, -1)}
-                  className={`min-h-[60px] min-w-[60px] w-[60px] h-[60px] rounded-xl flex items-center justify-center active:scale-95 transition-all cursor-pointer font-black shadow-xs ${
+                  className={`min-h-[52px] min-w-[52px] w-[52px] h-[52px] rounded-xl flex items-center justify-center active:opacity-80 transition-colors duration-75 cursor-pointer font-black ${
                     (item.is_weighed_item ? qty <= 0.25 : qty === 1)
-                      ? 'bg-rose-600 hover:bg-rose-700 text-white border-2 border-rose-700'
-                      : 'bg-slate-100 hover:bg-slate-200 text-slate-900 border-2 border-slate-300'
+                      ? 'bg-[#b91c1c] hover:bg-rose-700 text-white border-2 border-[#ef4444]'
+                      : 'bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border-2 border-[#383336]'
                   }`}
                   title={(item.is_weighed_item ? qty <= 0.25 : qty === 1) ? `Remove "${item.name}" from cart` : `Decrease quantity`}
                 >
                   {(item.is_weighed_item ? qty <= 0.25 : qty === 1) ? (
-                    <Trash2 size={24} className="stroke-[2.5]" />
+                    <Trash2 size={21} className="stroke-[2.5]" />
                   ) : (
-                    <Minus size={26} className="stroke-[3]" />
+                    <Minus size={23} className="stroke-[3]" />
                   )}
                 </button>
 
@@ -178,27 +168,27 @@ function CartTableComponent({ onPriceOverrideClick, onWeightEditClick, onAdjustQ
                       onWeightEditClick?.(item);
                     }
                   }}
-                  className={`min-w-[42px] h-[60px] flex flex-col items-center justify-center bg-slate-50 border border-slate-200 rounded-xl px-1 ${
-                    item.is_weighed_item ? 'cursor-pointer hover:bg-emerald-50 hover:border-emerald-300' : ''
+                  className={`min-w-[40px] h-[52px] flex flex-col items-center justify-center bg-[#0b090a] border border-[#2b272a] rounded-xl px-1 ${
+                    item.is_weighed_item ? 'cursor-pointer hover:border-emerald-500/60' : ''
                   }`}
                   title={item.is_weighed_item ? 'Tap to edit weight' : 'Quantity'}
                 >
-                  <span className={`text-[8px] font-bold uppercase tracking-wider leading-none ${item.is_weighed_item ? 'text-emerald-600' : 'text-slate-400'}`}>
+                  <span className={`text-[8px] font-bold uppercase tracking-wider leading-none ${item.is_weighed_item ? 'text-emerald-400' : 'text-[#adb5bd]'}`}>
                     {item.is_weighed_item ? 'KG' : 'QTY'}
                   </span>
-                  <span className={`font-mono font-black text-slate-900 leading-tight ${item.is_weighed_item ? 'text-xs' : 'text-lg'}`}>
+                  <span className={`font-mono font-black text-[#f8f9fa] leading-tight ${item.is_weighed_item ? 'text-xs' : 'text-lg'}`}>
                     {item.is_weighed_item ? qty.toFixed(3) : qty}
                   </span>
                 </div>
 
-                {/* Increment Button: 60x60 Touch Target */}
+                {/* Increment Button */}
                 <button
                   type="button"
                   onClick={() => handleAdjust(index, 1)}
-                  className="min-h-[60px] min-w-[60px] w-[60px] h-[60px] rounded-xl flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-slate-900 border-2 border-slate-300 font-black active:scale-95 transition-all cursor-pointer shadow-xs"
+                  className="min-h-[52px] min-w-[52px] w-[52px] h-[52px] rounded-xl flex items-center justify-center bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] border-2 border-[#383336] font-black active:opacity-80 transition-colors duration-75 cursor-pointer"
                   title={`Increase quantity`}
                 >
-                  <Plus size={26} className="stroke-[3]" />
+                  <Plus size={23} className="stroke-[3]" />
                 </button>
               </div>
             </div>

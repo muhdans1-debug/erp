@@ -3,6 +3,17 @@ import { getNativeDb, getOfflineKhataEvents, markOfflineKhataSynced, getOfflineK
 import { resolveMasterServer } from './network';
 import { generateCompliantInvoiceNumber } from './nbrInvoice';
 import { getApiBaseUrl, DEFAULT_EDGE_API_URL } from './apiConfig';
+import { getManagerPin } from './authUtils';
+
+const buildSyncHeaders = (): Record<string, string> => {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-pos-client': 'store-pos'
+  };
+  const pin = getManagerPin();
+  if (pin) headers['x-manager-pin'] = pin;
+  return headers;
+};
 
 /**
  * Helper to resolve prioritized API base URLs (Cloudflare Sovereign Edge first, then local mDNS)
@@ -46,10 +57,7 @@ export const syncOfflineKhataEvents = async (nativeDb?: any): Promise<{ processe
             try {
               const response = await fetch(`${baseUrl}/api/khata/charge`, {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-pos-client': 'store-pos'
-                },
+                headers: buildSyncHeaders(),
                 body: JSON.stringify(payload),
                 signal: AbortSignal.timeout(5000)
               });
@@ -107,10 +115,7 @@ export const syncOfflineKhataEvents = async (nativeDb?: any): Promise<{ processe
           try {
             const response = await fetch(`${baseUrl}/api/khata/charge`, {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-pos-client': 'store-pos'
-              },
+              headers: buildSyncHeaders(),
               body: JSON.stringify(payload),
               signal: AbortSignal.timeout(5000)
             });
@@ -189,10 +194,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
               // Try customer-specific settle endpoint first, fallback to /api/khata/pay
               let response = await fetch(`${baseUrl}/api/customers/${customerId}/settle`, {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-pos-client': 'store-pos'
-                },
+                headers: buildSyncHeaders(),
                 body: JSON.stringify({
                   amount: Number(payload.amount),
                   paymentMethod: payload.paymentMethod || 'CASH',
@@ -210,10 +212,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
               if (response.status === 404) {
                 response = await fetch(`${baseUrl}/api/khata/pay`, {
                   method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'x-pos-client': 'store-pos'
-                  },
+                  headers: buildSyncHeaders(),
                   body: JSON.stringify({
                     customerId,
                     amount: Number(payload.amount),
@@ -280,10 +279,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
           try {
             let response = await fetch(`${baseUrl}/api/customers/${customerId}/settle`, {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-pos-client': 'store-pos'
-              },
+              headers: buildSyncHeaders(),
               body: JSON.stringify({
                 amount: Number(item.amount),
                 paymentMethod: item.paymentMethod || 'CASH',
@@ -301,10 +297,7 @@ export const syncOfflineKhataSettlements = async (nativeDb?: any): Promise<{ pro
             if (response.status === 404) {
               response = await fetch(`${baseUrl}/api/khata/pay`, {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-pos-client': 'store-pos'
-                },
+                headers: buildSyncHeaders(),
                 body: JSON.stringify({
                   customerId,
                   amount: Number(item.amount),

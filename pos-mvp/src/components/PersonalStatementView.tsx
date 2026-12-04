@@ -543,12 +543,12 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 placeholder="Search customer by name, phone, CPR, batch number, or tap NFC card..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full text-base py-3 pl-10 pr-4 bg-slate-100 border-2 border-slate-200 rounded-xl focus:border-emerald-500 focus:bg-white outline-none transition-all placeholder:text-slate-400 font-medium"
+                className="w-full text-base py-3 pl-10 pr-4 bg-[#221f21] border-2 border-[#2b272a] rounded-xl focus:border-emerald-500 focus:bg-[#161416] outline-none transition-all placeholder:text-[#6c757d] font-medium"
               />
               {searchQuery && (
                 <button
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-3 top-3.5 text-slate-400 hover:text-[#adb5bd] cursor-pointer"
                 >
                   <X size={16} />
                 </button>
@@ -558,7 +558,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
             <button
               onClick={loadCustomers}
               disabled={isLoadingList}
-              className="p-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 active:scale-95 transition-transform cursor-pointer flex items-center gap-1.5 font-bold text-sm shrink-0"
+              className="p-3 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl border border-[#2b272a] active:scale-95 transition-transform cursor-pointer flex items-center gap-1.5 font-bold text-sm shrink-0"
               title="Refresh customer balances"
             >
               <RefreshCw size={16} className={isLoadingList ? 'animate-spin text-emerald-600' : ''} />
@@ -579,14 +579,14 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
           {/* Customer Directory List */}
           {isLoadingList ? (
-            <div className="py-16 text-center text-slate-500 space-y-2">
+            <div className="py-16 text-center text-[#adb5bd] space-y-2">
               <RefreshCw className="animate-spin mx-auto text-emerald-500" size={32} />
               <p className="font-medium text-sm">Loading customer directory & personal balances...</p>
             </div>
           ) : filteredCustomerList.length === 0 ? (
-            <div className="py-16 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 space-y-3">
+            <div className="py-16 text-center bg-[#0b090a] rounded-2xl border-2 border-dashed border-[#2b272a] space-y-3">
               <User className="mx-auto text-slate-300" size={48} />
-              <p className="font-bold text-slate-700 text-base">No customers found</p>
+              <p className="font-bold text-[#ced4da] text-base">No customers found</p>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
                 {searchQuery ? `No customer matches "${searchQuery}".` : 'No customers on record yet.'}
               </p>
@@ -600,43 +600,43 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   <div
                     key={cust.id}
                     onClick={() => setSelectedCustomer(cust)}
-                    className="bg-white border-2 border-slate-200 hover:border-emerald-500 p-3.5 rounded-2xl shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
+                    className="bg-[#161416] border-2 border-[#2b272a] hover:border-emerald-500 p-3.5 rounded-2xl shadow-xs hover:shadow-md transition-all cursor-pointer flex items-center justify-between group"
                   >
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
-                        <span className="font-black text-slate-900 text-base group-hover:text-emerald-700 transition-colors">
+                        <span className="font-black text-[#f8f9fa] text-base group-hover:text-emerald-400 transition-colors">
                           {cust.name}
                         </span>
                         {cust.cardUid && (
-                          <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono font-bold border border-slate-200">
+                          <span className="text-[10px] bg-[#221f21] text-[#ced4da] px-1.5 py-0.5 rounded font-mono font-bold border border-[#2b272a]">
                             💳 {cust.cardUid}
                           </span>
                         )}
                         {cust.batchNo && (
-                          <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-bold uppercase">
+                          <span className="text-[10px] bg-[#221f21] text-[#ced4da] px-1.5 py-0.5 rounded font-bold uppercase">
                             {cust.batchNo}
                           </span>
                         )}
                         {cust.messName && (
-                          <span className="text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-bold">
+                          <span className="text-[10px] bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 px-1.5 py-0.5 rounded font-bold">
                             👥 {cust.messName}
                           </span>
                         )}
                         {cust.card_deposit_status === 'IN_CREDIT' || cust.card_deposit_status === 'DEFERRED_CREDIT' || cust.card_deposit_status === 'DEFERRED_PAYDAY' || cust.depositInCredit ? (
-                          <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
+                          <span className="text-[10px] bg-[#161416] text-indigo-300 border border-[#383336] px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
                             Credit Deposit: BD {Number(cust.card_deposit_amount || 3).toFixed(3)}
                           </span>
                         ) : (Number(cust.card_deposit_amount || 0) > 0 || cust.card_deposit_status === 'HELD') ? (
-                          <span className="text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-300 px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
+                          <span className="text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 px-1.5 py-0.5 rounded font-black uppercase tracking-wider">
                             Deposited: BD {Number(cust.card_deposit_amount ?? 3).toFixed(3)}
                           </span>
                         ) : (
-                          <span className="text-[10px] bg-slate-100 text-slate-500 border border-slate-200 px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
+                          <span className="text-[10px] bg-[#221f21] text-[#adb5bd] border border-[#2b272a] px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
                             No Deposit
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-3 text-xs text-slate-500">
+                      <div className="flex items-center gap-3 text-xs text-[#adb5bd]">
                         <span>{cust.phone || 'No phone'}</span>
                         {cust.cpr && <span>• CPR: {cust.cpr}</span>}
                         {Number(cust.messShare || 0) > 0 && (
@@ -652,11 +652,11 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                         <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">
                           Personal Tab
                         </span>
-                        <span className={`text-xl font-black ${hasDebt ? 'text-red-500' : 'text-slate-800'}`}>
+                        <span className={`text-xl font-black ${hasDebt ? 'text-red-500' : 'text-[#f8f9fa]'}`}>
                           BD {pBal.toFixed(3)}
                         </span>
                       </div>
-                      <div className="p-2 bg-slate-100 group-hover:bg-emerald-50 text-slate-400 group-hover:text-emerald-600 rounded-xl transition-colors">
+                      <div className="p-2 bg-[#221f21] group-hover:bg-emerald-500/15 text-slate-400 group-hover:text-emerald-600 rounded-xl transition-colors">
                         <ChevronRight size={18} />
                       </div>
                     </div>
@@ -670,11 +670,11 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
         /* DETAIL STATEMENT VIEW FOR SELECTED CUSTOMER */
         <div className="flex flex-col space-y-4 animate-in fade-in">
           {/* Top Bar with Back and Actions */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#2b272a]">
             <div className="flex items-center gap-3">
               <button
                 onClick={() => setSelectedCustomer(null)}
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-all cursor-pointer flex items-center gap-1 font-bold text-sm"
+                className="p-2.5 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl transition-all cursor-pointer flex items-center gap-1 font-bold text-sm"
               >
                 <ArrowLeft size={18} />
                 <span>All Customers</span>
@@ -682,31 +682,31 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h4 className="text-2xl font-black text-slate-900">{selectedCustomer.name}</h4>
+                  <h4 className="text-2xl font-black text-[#f8f9fa]">{selectedCustomer.name}</h4>
                   {selectedCustomer.cardUid && (
-                    <span className="text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md font-mono font-bold border border-slate-200">
+                    <span className="text-xs bg-[#221f21] text-[#ced4da] px-2 py-0.5 rounded-md font-mono font-bold border border-[#2b272a]">
                       Card: {selectedCustomer.cardUid}
                     </span>
                   )}
                   {selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit ? (
-                    <span className="text-xs bg-amber-50 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-md font-black uppercase tracking-wider">
+                    <span className="text-xs bg-[#161416] text-indigo-300 border border-[#383336] px-2 py-0.5 rounded-md font-black uppercase tracking-wider">
                       Credit Deposit: BD {Number(selectedCustomer.card_deposit_amount || 3).toFixed(3)}
                     </span>
                   ) : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD') ? (
-                    <span className="text-xs bg-emerald-50 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-md font-black uppercase tracking-wider">
+                    <span className="text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-md font-black uppercase tracking-wider">
                       Deposited: BD {Number(selectedCustomer.card_deposit_amount ?? 3).toFixed(3)}
                     </span>
                   ) : (
-                    <span className="text-xs bg-slate-100 text-slate-500 border border-slate-200 px-2 py-0.5 rounded-md font-bold uppercase tracking-wider">
+                    <span className="text-xs bg-[#221f21] text-[#adb5bd] border border-[#2b272a] px-2 py-0.5 rounded-md font-bold uppercase tracking-wider">
                       No Deposit
                     </span>
                   )}
                 </div>
-                <div className="text-xs text-slate-500 font-medium flex items-center gap-2 mt-0.5">
+                <div className="text-xs text-[#adb5bd] font-medium flex items-center gap-2 mt-0.5">
                   <span>{selectedCustomer.phone || 'No phone'}</span>
                   {selectedCustomer.cpr && <span>• CPR: {selectedCustomer.cpr}</span>}
                   {selectedCustomer.messName && (
-                    <span className="text-indigo-600 font-bold bg-indigo-50 px-2 py-0.5 rounded">
+                    <span className="text-indigo-600 font-bold bg-indigo-500/15 px-2 py-0.5 rounded">
                       Enrolled in Mess: {selectedCustomer.messName}
                     </span>
                   )}
@@ -788,33 +788,33 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
             {/* Card Security Deposit (Dedicated Column) */}
             <div className={`border-2 p-3 rounded-2xl ${selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit
-                ? 'bg-rose-50 border-rose-200/80'
-                : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
-                  ? 'bg-emerald-50 border-emerald-200/80'
-                  : 'bg-slate-50 border-slate-200'
+              ? 'bg-rose-500/15 border-rose-500/35'
+              : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
+                ? 'bg-emerald-500/15 border-emerald-500/35'
+                : 'bg-[#0b090a] border-[#2b272a]'
               }`}>
               <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider">
                 <span className={
                   selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit
-                    ? 'text-rose-700'
+                    ? 'text-rose-300'
                     : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
-                      ? 'text-emerald-700'
-                      : 'text-slate-600'
+                      ? 'text-emerald-400'
+                      : 'text-[#adb5bd]'
                 }>Card Deposit</span>
               </div>
               <p className={`text-2xl font-black mt-0.5 ${selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit
-                  ? 'text-amber-700'
-                  : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
-                    ? 'text-emerald-700'
-                    : 'text-slate-400'
+                ? 'text-indigo-300'
+                : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
+                  ? 'text-emerald-400'
+                  : 'text-slate-400'
                 }`}>
                 BD {Number(selectedCustomer.card_deposit_amount || (selectedCustomer.depositInCredit ? 3 : 0)).toFixed(3)}
               </p>
               <span className={`text-[10px] font-black uppercase tracking-wider ${selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit
-                  ? 'text-amber-700'
-                  : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
-                    ? 'text-emerald-700'
-                    : 'text-slate-400'
+                ? 'text-indigo-300'
+                : (Number(selectedCustomer.card_deposit_amount || 0) > 0 || selectedCustomer.card_deposit_status === 'HELD')
+                  ? 'text-emerald-400'
+                  : 'text-slate-400'
                 }`}>
                 {selectedCustomer.card_deposit_status === 'IN_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_CREDIT' || selectedCustomer.card_deposit_status === 'DEFERRED_PAYDAY' || selectedCustomer.depositInCredit
                   ? 'Credit Deposit'
@@ -825,64 +825,64 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
             </div>
 
             {/* Total Charged (Purchases) */}
-            <div className="bg-slate-50 border-2 border-slate-200 p-3 rounded-2xl">
-              <div className="flex items-center justify-between text-slate-600 text-[10px] font-bold uppercase tracking-wider">
+            <div className="bg-[#0b090a] border-2 border-[#2b272a] p-3 rounded-2xl">
+              <div className="flex items-center justify-between text-[#adb5bd] text-[10px] font-bold uppercase tracking-wider">
                 <span>Total Purchases</span>
                 <TrendingUp size={12} className="text-slate-400" />
               </div>
-              <p className="text-2xl font-black text-slate-900 mt-0.5">
+              <p className="text-2xl font-black text-[#f8f9fa] mt-0.5">
                 BD {totalDebitPurchases.toFixed(3)}
               </p>
-              <span className="text-[10px] font-semibold text-slate-500">Cigarettes, food, snacks</span>
+              <span className="text-[10px] font-semibold text-[#adb5bd]">Cigarettes, food, snacks</span>
             </div>
 
             {/* Total Paid (Payments) */}
-            <div className="bg-emerald-50 border-2 border-emerald-200/80 p-3 rounded-2xl">
-              <div className="flex items-center justify-between text-emerald-700 text-[10px] font-bold uppercase tracking-wider">
+            <div className="bg-emerald-500/15 border-2 border-emerald-500/35 p-3 rounded-2xl">
+              <div className="flex items-center justify-between text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
                 <span>Total Paid Back</span>
                 <TrendingDown size={12} className="text-emerald-500" />
               </div>
-              <p className="text-2xl font-black text-emerald-950 mt-0.5">
+              <p className="text-2xl font-black text-emerald-200 mt-0.5">
                 BD {totalCreditPayments.toFixed(3)}
               </p>
               <span className="text-[10px] font-semibold text-emerald-600">Cash & BenefitPay</span>
             </div>
 
             {/* Credit Limit & Safety */}
-            <div className="bg-slate-50 border-2 border-slate-200 p-3 rounded-2xl">
-              <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">Credit Limit</span>
-              <p className="text-2xl font-black text-slate-900 mt-0.5">
+            <div className="bg-[#0b090a] border-2 border-[#2b272a] p-3 rounded-2xl">
+              <span className="text-[10px] font-bold text-[#adb5bd] uppercase tracking-wider block">Credit Limit</span>
+              <p className="text-2xl font-black text-[#f8f9fa] mt-0.5">
                 BD {Number(selectedCustomer.creditLimit || 30.0).toFixed(3)}
               </p>
-              <span className="text-[10px] font-semibold text-slate-500">Authorized store limit</span>
+              <span className="text-[10px] font-semibold text-[#adb5bd]">Authorized store limit</span>
             </div>
           </div>
 
           {/* Monthly Cycle Transparency Breakdown (Eliminates Leftover Balance Confusion) */}
           {cycleBreakdown && (cycleBreakdown.hasPriorCarryOver || (cycleBreakdown.priorCycleBalance && Math.abs(cycleBreakdown.priorCycleBalance) > 0.001)) && (
-            <div className="p-3.5 bg-amber-50/90 border-2 border-amber-300 rounded-2xl space-y-2 shadow-xs">
-              <div className="flex items-center justify-between text-xs font-bold text-amber-950">
+            <div className="p-3.5 bg-[#161416] border-2 border-[#383336] rounded-2xl space-y-2 shadow-xs">
+              <div className="flex items-center justify-between text-xs font-bold text-[#f8f9fa]">
                 <span className="flex items-center gap-1.5">
                   <span className="text-sm">📌</span>
                   <span>Monthly Cycle Breakdown</span>
-                  <span className="text-[10px] bg-amber-200 text-amber-900 px-2 py-0.5 rounded-full font-medium">Brought Forward</span>
+                  <span className="text-[10px] bg-amber-200 text-[#ced4da] px-2 py-0.5 rounded-full font-medium">Brought Forward</span>
                 </span>
-                <span className="text-[10px] text-amber-800 font-mono">{cycleBreakdown.currentMonthLabel}</span>
+                <span className="text-[10px] text-indigo-300 font-mono">{cycleBreakdown.currentMonthLabel}</span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-center font-mono">
-                <div className="bg-white p-2.5 rounded-xl border border-amber-200 shadow-2xs">
-                  <div className="text-[10px] text-slate-500 font-sans font-medium">Prior Month (B/F)</div>
-                  <div className="text-xs font-black text-amber-900 mt-1">BD {Number(cycleBreakdown.priorCycleBalance || 0).toFixed(3)}</div>
+                <div className="bg-[#161416] p-2.5 rounded-xl border border-[#383336] shadow-2xs">
+                  <div className="text-[10px] text-[#adb5bd] font-sans font-medium">Prior Month (B/F)</div>
+                  <div className="text-xs font-black text-[#ced4da] mt-1">BD {Number(cycleBreakdown.priorCycleBalance || 0).toFixed(3)}</div>
                   <div className="text-[9px] text-slate-400 font-sans">{cycleBreakdown.priorMonthLabel}</div>
                 </div>
-                <div className="bg-white p-2.5 rounded-xl border border-amber-200 shadow-2xs">
-                  <div className="text-[10px] text-slate-500 font-sans font-medium">This Month Spent</div>
+                <div className="bg-[#161416] p-2.5 rounded-xl border border-[#383336] shadow-2xs">
+                  <div className="text-[10px] text-[#adb5bd] font-sans font-medium">This Month Spent</div>
                   <div className="text-xs font-black text-rose-600 mt-1">+BD {Number(cycleBreakdown.currentMonthPurchases || 0).toFixed(3)}</div>
                   <div className="text-[9px] text-slate-400 font-sans">Purchases</div>
                 </div>
-                <div className="bg-white p-2.5 rounded-xl border border-amber-200 shadow-2xs">
-                  <div className="text-[10px] text-slate-500 font-sans font-medium">Total Balance Due</div>
-                  <div className="text-xs font-black text-emerald-700 mt-1">BD {Number(cycleBreakdown.currentBalance ?? (selectedCustomer.personalBalance ?? selectedCustomer.currentBalance ?? 0)).toFixed(3)}</div>
+                <div className="bg-[#161416] p-2.5 rounded-xl border border-[#383336] shadow-2xs">
+                  <div className="text-[10px] text-[#adb5bd] font-sans font-medium">Total Balance Due</div>
+                  <div className="text-xs font-black text-emerald-400 mt-1">BD {Number(cycleBreakdown.currentBalance ?? (selectedCustomer.personalBalance ?? selectedCustomer.currentBalance ?? 0)).toFixed(3)}</div>
                   <div className="text-[9px] text-slate-400 font-sans">Consolidated</div>
                 </div>
               </div>
@@ -890,15 +890,15 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
           )}
 
           {/* Statement Filters & Date Range Controls */}
-          <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+          <div className="bg-[#0b090a] border border-[#2b272a] p-3 rounded-xl flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
             {/* Quick Date Presets */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
               <button
                 type="button"
                 onClick={() => applyDatePreset('ALL')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${dateRangePreset === 'ALL'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                   }`}
               >
                 All Time
@@ -907,8 +907,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 type="button"
                 onClick={() => applyDatePreset('THIS_MONTH')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${dateRangePreset === 'THIS_MONTH'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                   }`}
               >
                 This Month
@@ -917,8 +917,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 type="button"
                 onClick={() => applyDatePreset('LAST_MONTH')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${dateRangePreset === 'LAST_MONTH'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                   }`}
               >
                 Last Month
@@ -927,8 +927,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 type="button"
                 onClick={() => applyDatePreset('TODAY')}
                 className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${dateRangePreset === 'TODAY'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                   }`}
               >
                 Today
@@ -939,13 +939,13 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
             {/* Scope & Type Filters */}
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {/* Scope Switcher: Personal vs All Card Swipes */}
-              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-[11px] font-bold">
+              <div className="flex items-center gap-1 bg-[#221f21] p-0.5 rounded-lg border border-[#2b272a] text-[11px] font-bold">
                 <button
                   type="button"
                   onClick={() => setEntryScope('PERSONAL')}
                   className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${entryScope === 'PERSONAL'
-                      ? 'bg-white text-slate-800 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800'
+                    ? 'bg-[#161416] text-[#f8f9fa] shadow-xs'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                   title="Only view personal purchases"
                 >
@@ -955,8 +955,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   type="button"
                   onClick={() => setEntryScope('ALL')}
                   className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${entryScope === 'ALL'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                   title="View all purchases made on this card, including dining hall mess splits"
                 >
@@ -970,8 +970,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   type="button"
                   onClick={() => setTypeFilter('ALL')}
                   className={`px-3 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer ${typeFilter === 'ALL'
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                     }`}
                 >
                   All Entries
@@ -980,8 +980,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   type="button"
                   onClick={() => setTypeFilter('CHARGES')}
                   className={`px-3 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer ${typeFilter === 'CHARGES'
-                      ? 'bg-slate-800 text-white'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    ? 'bg-slate-800 text-white'
+                    : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                     }`}
                 >
                   Charges Only
@@ -990,8 +990,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   type="button"
                   onClick={() => setTypeFilter('PAYMENTS')}
                   className={`px-3 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer ${typeFilter === 'PAYMENTS'
-                      ? 'bg-emerald-700 text-white'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-[#161416] text-[#adb5bd] border border-[#2b272a] hover:bg-[#221f21]'
                     }`}
                 >
                   Payments
@@ -1001,13 +1001,13 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
           </div>
 
           {/* Itemized Chronological Ledger Table */}
-          <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          <div className="bg-[#161416] border-2 border-[#2b272a] rounded-2xl overflow-hidden shadow-xs">
+            <div className="bg-[#0b090a] px-4 py-3 border-b border-[#2b272a] flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileText size={16} className="text-emerald-600" />
-                <h5 className="font-black text-slate-800 text-sm">Personal Purchases & Settlement History</h5>
+                <h5 className="font-black text-[#f8f9fa] text-sm">Personal Purchases & Settlement History</h5>
               </div>
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-xs text-[#adb5bd] font-medium">
                 Showing {filteredStatement.length} ledger transactions
               </span>
             </div>
@@ -1020,13 +1020,13 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
             ) : filteredStatement.length === 0 ? (
               <div className="py-14 text-center text-slate-400 space-y-1">
                 <Receipt size={36} className="mx-auto text-slate-300" />
-                <p className="text-sm font-bold text-slate-600">No personal transactions in this period</p>
+                <p className="text-sm font-bold text-[#adb5bd]">No personal transactions in this period</p>
                 <p className="text-xs text-slate-400">
                   {typeFilter !== 'ALL' ? 'Try switching filter back to "All Entries".' : 'Customer has zero personal purchases or payments.'}
                 </p>
               </div>
             ) : (
-              <div className="max-h-[360px] overflow-y-auto divide-y divide-slate-100">
+              <div className="max-h-[360px] overflow-y-auto divide-y divide-[#2b272a]">
                 {filteredStatement.map((tx: any) => {
                   const isPayment = tx.type === 'PAYMENT' || tx.type === 'WRITE_OFF' || tx.raw_amount < 0;
                   const isMessSplit = Boolean(
@@ -1043,19 +1043,19 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                   return (
                     <div
                       key={tx.id}
-                      className="p-3.5 hover:bg-slate-50/80 transition-colors flex items-center justify-between text-xs"
+                      className="p-3.5 hover:bg-[#0b090a] transition-colors flex items-center justify-between text-xs"
                     >
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-black text-slate-800 text-sm">
+                          <span className="font-black text-[#f8f9fa] text-sm">
                             {tx.reference?.match(/(INV-[A-Za-z0-9_-]+)/i)?.[1] || tx.reference || (isPayment ? 'Payment Settle' : 'Grocery Purchase')}
                           </span>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${tx.type === 'DEPOSIT_DEFERRED' ? 'bg-amber-100 text-amber-800' :
-                                (tx.type === 'DEPOSIT_COLLECTED' || tx.type === 'CARD_DEPOSIT') ? 'bg-emerald-100 text-emerald-800' :
-                                  tx.type === 'DEPOSIT_REFUND' ? 'bg-amber-100 text-amber-800' :
-                                    isPayment ? 'bg-emerald-100 text-emerald-800' :
-                                      isMessSplit ? 'bg-indigo-100 text-indigo-800 border border-indigo-200' : 'bg-slate-100 text-slate-800'
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${tx.type === 'DEPOSIT_DEFERRED' ? 'bg-[#221f21] text-indigo-300' :
+                              (tx.type === 'DEPOSIT_COLLECTED' || tx.type === 'CARD_DEPOSIT') ? 'bg-emerald-500/20 text-emerald-300' :
+                                tx.type === 'DEPOSIT_REFUND' ? 'bg-[#221f21] text-indigo-300' :
+                                  isPayment ? 'bg-emerald-500/20 text-emerald-300' :
+                                    isMessSplit ? 'bg-indigo-100 text-indigo-300 border border-indigo-500/35' : 'bg-[#221f21] text-[#f8f9fa]'
                               }`}
                           >
                             {tx.type === 'DEPOSIT_DEFERRED' ? 'Credit Deposit' :
@@ -1070,12 +1070,12 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                             </span>
                           )}
                           <span className="text-slate-400">•</span>
-                          <span className="text-slate-500 font-medium">
+                          <span className="text-[#adb5bd] font-medium">
                             {tx.formattedDate} {tx.formattedTime}
                           </span>
                         </div>
 
-                        <p className="text-slate-500 text-[11px] truncate max-w-md">
+                        <p className="text-[#adb5bd] text-[11px] truncate max-w-md">
                           {tx.reference || 'Store credit transaction'}
                         </p>
                       </div>
@@ -1086,13 +1086,13 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                             <span className="text-sm font-black text-amber-600 block">
                               +BD {memberShare.toFixed(3)}
                             </span>
-                            <span className="text-[10px] font-medium text-slate-500 block">
+                            <span className="text-[10px] font-medium text-[#adb5bd] block">
                               ({memberCount > 1 ? `1/${memberCount} of ` : ''}BD {billTotal.toFixed(3)})
                             </span>
                           </>
                         ) : (
                           <span
-                            className={`text-base font-black ${isPayment ? 'text-emerald-600' : 'text-slate-900'
+                            className={`text-base font-black ${isPayment ? 'text-emerald-600' : 'text-[#f8f9fa]'
                               }`}
                           >
                             {isPayment ? '-' : '+'}BD {Number(tx.amount || 0).toFixed(3)}
@@ -1116,7 +1116,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
       {/* FAST PAYMENT MODAL INSIDE STATEMENT */}
       {showPayModal && selectedCustomer && (
         <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/70 p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-200">
+          <div className="bg-[#161416] rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-[#2b272a]">
             <div className="bg-emerald-600 text-white p-4 flex items-center justify-between">
               <div>
                 <p className="text-xs uppercase font-bold text-emerald-200 tracking-wider">Personal Khata Settlement</p>
@@ -1132,8 +1132,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
             <div className="p-5 space-y-4">
               {/* Current Debt Card */}
-              <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between">
-                <span className="text-xs text-slate-500 font-medium">Outstanding Personal Debt:</span>
+              <div className="bg-[#0b090a] border border-[#2b272a] p-3 rounded-xl flex items-center justify-between">
+                <span className="text-xs text-[#adb5bd] font-medium">Outstanding Personal Debt:</span>
                 <span className="text-lg font-black text-red-600">
                   BD {Number(selectedCustomer.personalBalance ?? selectedCustomer.currentBalance ?? 0).toFixed(3)}
                 </span>
@@ -1141,7 +1141,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
               {/* Amount to Settle */}
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
+                <label className="text-xs font-bold text-[#ced4da] block mb-1">
                   Payment Amount to Settle (BHD):
                 </label>
                 <div className="relative">
@@ -1152,7 +1152,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                     min="0.001"
                     value={payAmount}
                     onChange={(e) => setPayAmount(e.target.value)}
-                    className="w-full text-2xl font-black py-2.5 pl-12 pr-4 bg-slate-100 border-2 border-slate-200 rounded-xl focus:border-emerald-600 focus:bg-white outline-none"
+                    className="w-full text-2xl font-black py-2.5 pl-12 pr-4 bg-[#221f21] border-2 border-[#2b272a] rounded-xl focus:border-emerald-600 focus:bg-[#161416] outline-none"
                   />
                 </div>
               </div>
@@ -1162,14 +1162,14 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setPayAmount(Number(selectedCustomer.personalBalance ?? selectedCustomer.currentBalance ?? 0).toFixed(3))}
-                  className="px-2.5 py-1 text-xs bg-slate-200 hover:bg-slate-300 font-bold rounded-lg cursor-pointer text-slate-700"
+                  className="px-2.5 py-1 text-xs bg-[#221f21] hover:bg-[#2b272a] font-bold rounded-lg cursor-pointer text-[#ced4da]"
                 >
                   Full Amount
                 </button>
                 <button
                   type="button"
                   onClick={() => setPayAmount((Number(selectedCustomer.personalBalance ?? selectedCustomer.currentBalance ?? 0) / 2).toFixed(3))}
-                  className="px-2.5 py-1 text-xs bg-slate-200 hover:bg-slate-300 font-bold rounded-lg cursor-pointer text-slate-700"
+                  className="px-2.5 py-1 text-xs bg-[#221f21] hover:bg-[#2b272a] font-bold rounded-lg cursor-pointer text-[#ced4da]"
                 >
                   50% Partial
                 </button>
@@ -1177,14 +1177,14 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
               {/* Payment Method Selector */}
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Payment Method:</label>
+                <label className="text-xs font-bold text-[#ced4da] block mb-1">Payment Method:</label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setPayMethod('CASH')}
                     className={`p-3 rounded-xl border-2 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all ${payMethod === 'CASH'
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#2b272a] text-[#adb5bd] hover:bg-[#0b090a]'
                       }`}
                   >
                     <Banknote size={16} />
@@ -1194,8 +1194,8 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                     type="button"
                     onClick={() => setPayMethod('BENEFIT_PAY')}
                     className={`p-3 rounded-xl border-2 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all ${payMethod === 'BENEFIT_PAY'
-                        ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
-                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#2b272a] text-[#adb5bd] hover:bg-[#0b090a]'
                       }`}
                   >
                     <Smartphone size={16} />
@@ -1211,14 +1211,14 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 const leftover = Number((curBal - amt).toFixed(3));
                 if (amt > 0 && leftover > 0 && leftover <= 0.500) {
                   return (
-                    <div className="p-3 bg-amber-50 border-2 border-amber-300 rounded-xl flex items-center justify-between shadow-xs">
+                    <div className="p-3 bg-[#161416] border-2 border-[#383336] rounded-xl flex items-center justify-between shadow-xs">
                       <div className="flex items-center gap-2">
                         <Sparkles className="text-amber-600 shrink-0" size={18} />
                         <div>
-                          <div className="text-xs font-black text-amber-950">
+                          <div className="text-xs font-black text-[#f8f9fa]">
                             Leftover Micro-Balance: <span className="font-mono text-rose-600">BD {leftover.toFixed(3)}</span> ({Math.round(leftover * 1000)} fils)
                           </div>
-                          <div className="text-[11px] text-amber-800 font-medium">
+                          <div className="text-[11px] text-indigo-300 font-medium">
                             Waive as Baqala Goodwill Discount so account clears cleanly?
                           </div>
                         </div>
@@ -1226,11 +1226,10 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setPayForgiveGoodwill(!payForgiveGoodwill)}
-                        className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
-                          payForgiveGoodwill
+                        className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${payForgiveGoodwill
                             ? 'bg-emerald-600 text-white shadow-xs'
-                            : 'bg-white border border-amber-400 text-amber-900 hover:bg-amber-100'
-                        }`}
+                            : 'bg-[#161416] border border-amber-400 text-[#ced4da] hover:bg-[#221f21]'
+                          }`}
                       >
                         {payForgiveGoodwill ? '✓ Waived (0.000 BD)' : '✨ Forgive & Clear'}
                       </button>
@@ -1245,7 +1244,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowPayModal(false)}
-                  className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm cursor-pointer"
+                  className="flex-1 py-3 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl font-bold text-sm cursor-pointer"
                 >
                   Cancel
                 </button>

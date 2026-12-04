@@ -850,22 +850,22 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
     <div className="flex flex-col h-full space-y-4">
       {/* Omni-Card Recognized Notification Banner */}
       {punchFeedback && (
-        <div className="bg-emerald-50 border-2 border-emerald-500 rounded-xl p-3 flex items-center justify-between shadow-sm animate-in fade-in slide-in-from-top-2">
+        <div className="bg-emerald-500/15 border-2 border-emerald-500 rounded-xl p-3 flex items-center justify-between shadow-sm animate-in fade-in slide-in-from-top-2">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full bg-emerald-500 text-white flex items-center justify-center font-black">
               <CheckCircle2 size={24} />
             </div>
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-emerald-800">Card Punched & Recognized</p>
-              <p className="text-base font-black text-slate-800">
-                {punchFeedback.memberName} <span className="font-semibold text-slate-600">is enrolled in</span>{' '}
+              <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">Card Punched & Recognized</p>
+              <p className="text-base font-black text-[#f8f9fa]">
+                {punchFeedback.memberName} <span className="font-semibold text-[#adb5bd]">is enrolled in</span>{' '}
                 <span className="text-indigo-600 underline decoration-indigo-300 font-black">"{punchFeedback.groupName}"</span>
               </p>
             </div>
           </div>
           <button
             onClick={() => setPunchFeedback(null)}
-            className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-emerald-100 cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-[#adb5bd] rounded-lg hover:bg-emerald-500/20 cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -884,12 +884,12 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                 placeholder="Search by group name, member name, phone, CPR, or punch card..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full text-base py-3 pl-10 pr-4 bg-slate-100 border-2 border-slate-200 rounded-xl focus:border-indigo-500 focus:bg-white outline-none transition-all placeholder:text-slate-400 font-medium"
+                className="w-full text-base py-3 pl-10 pr-4 bg-[#221f21] border-2 border-[#2b272a] rounded-xl focus:border-indigo-500 focus:bg-[#161416] outline-none transition-all placeholder:text-[#6c757d] font-medium"
               />
               {searchQuery && (
                 <button
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-3.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  className="absolute right-3 top-3.5 text-slate-400 hover:text-[#adb5bd] cursor-pointer"
                 >
                   <X size={16} />
                 </button>
@@ -907,7 +907,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
               <button
                 onClick={loadGroups}
                 disabled={isLoading}
-                className="p-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 active:scale-95 transition-transform cursor-pointer flex items-center gap-1.5 font-bold text-sm"
+                className="p-3 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl border border-[#2b272a] active:scale-95 transition-transform cursor-pointer flex items-center gap-1.5 font-bold text-sm"
                 title="Refresh Mess Groups from Local DB & Cloud"
               >
                 <RefreshCw size={16} className={isLoading ? 'animate-spin text-indigo-600' : ''} />
@@ -918,30 +918,30 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
           {/* Quick Metrics Bar */}
           <div className="grid grid-cols-3 gap-3">
-            <div className="bg-indigo-50/60 border border-indigo-100 p-3 rounded-xl flex items-center justify-between">
+            <div className="bg-indigo-500/15 border border-indigo-500/30 p-3 rounded-xl flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">Active Mess Groups</p>
-                <p className="text-xl font-black text-indigo-950 mt-0.5">{messGroups.length} Rooms</p>
+                <p className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider">Active Mess Groups</p>
+                <p className="text-xl font-black text-indigo-200 mt-0.5">{messGroups.length} Rooms</p>
               </div>
               <div className="w-9 h-9 rounded-xl bg-indigo-500 text-white flex items-center justify-center">
                 <Users size={18} />
               </div>
             </div>
 
-            <div className="bg-amber-50/60 border border-amber-100 p-3 rounded-xl flex items-center justify-between">
+            <div className="bg-[#161416] border border-[#2b272a] p-3 rounded-xl flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-amber-700 uppercase tracking-wider">Total Mess Debt (Food)</p>
-                <p className="text-xl font-black text-amber-950 mt-0.5">BD {totalCommunalDebt.toFixed(3)}</p>
+                <p className="text-[11px] font-bold text-indigo-300 uppercase tracking-wider">Total Mess Debt (Food)</p>
+                <p className="text-xl font-black text-[#f8f9fa] mt-0.5">BD {totalCommunalDebt.toFixed(3)}</p>
               </div>
               <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center">
                 <Scale size={18} />
               </div>
             </div>
 
-            <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl flex items-center justify-between">
+            <div className="bg-[#0b090a] border border-[#2b272a] p-3 rounded-xl flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">Enrolled Workers</p>
-                <p className="text-xl font-black text-slate-900 mt-0.5">{totalMembersEnrolled} Members</p>
+                <p className="text-[11px] font-bold text-[#adb5bd] uppercase tracking-wider">Enrolled Workers</p>
+                <p className="text-xl font-black text-[#f8f9fa] mt-0.5">{totalMembersEnrolled} Members</p>
               </div>
               <div className="w-9 h-9 rounded-xl bg-slate-700 text-white flex items-center justify-center">
                 <User size={18} />
@@ -962,14 +962,14 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
           {/* Groups Grid / List */}
           {isLoading ? (
-            <div className="py-16 text-center text-slate-500 space-y-2">
+            <div className="py-16 text-center text-[#adb5bd] space-y-2">
               <RefreshCw className="animate-spin mx-auto text-indigo-500" size={32} />
               <p className="font-medium text-sm">Loading communal mess rosters & calculating equal splits...</p>
             </div>
           ) : filteredGroups.length === 0 ? (
-            <div className="py-16 text-center bg-slate-50 rounded-2xl border-2 border-dashed border-slate-200 space-y-3">
+            <div className="py-16 text-center bg-[#0b090a] rounded-2xl border-2 border-dashed border-[#2b272a] space-y-3">
               <Users className="mx-auto text-slate-300" size={48} />
-              <p className="font-bold text-slate-700 text-base">No mess groups found</p>
+              <p className="font-bold text-[#ced4da] text-base">No mess groups found</p>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
                 {searchQuery
                   ? `No groups match "${searchQuery}". Try searching by member name, CPR, or clear the search.`
@@ -985,23 +985,23 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   <div
                     key={group.id}
                     onClick={() => setSelectedGroup(group)}
-                    className="bg-white border-2 border-slate-200 hover:border-indigo-500 p-4 rounded-2xl shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between group text-left relative"
+                    className="bg-[#161416] border-2 border-[#2b272a] hover:border-indigo-500 p-4 rounded-2xl shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between group text-left relative"
                   >
                     <div>
                       {/* Group Header */}
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-lg font-black text-slate-900 group-hover:text-indigo-600 transition-colors">
+                            <span className="text-lg font-black text-[#f8f9fa] group-hover:text-indigo-600 transition-colors">
                               {group.group_name}
                             </span>
                             {group.assignedCard && (
-                              <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-mono font-bold border border-slate-200">
+                              <span className="text-[10px] bg-[#221f21] text-[#ced4da] px-1.5 py-0.5 rounded font-mono font-bold border border-[#2b272a]">
                                 💳 {group.assignedCard}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-slate-500 font-medium mt-0.5 flex items-center gap-1">
+                          <p className="text-xs text-[#adb5bd] font-medium mt-0.5 flex items-center gap-1">
                             <Users size={12} className="text-slate-400" />
                             <span>{group.members.length} Room Members</span>
                           </p>
@@ -1010,18 +1010,18 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         {/* Communal Total Badge */}
                         <div className="text-right">
                           <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">Group Total</span>
-                          <span className="text-xl font-black text-slate-900">
+                          <span className="text-xl font-black text-[#f8f9fa]">
                             BD {Number(group.totalBalance).toFixed(3)}
                           </span>
                         </div>
                       </div>
 
                       {/* Equal Split Badge & Personal Credit Separation Note & Add Balance Button */}
-                      <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2">
-                        <div className="bg-indigo-50 border border-indigo-200/60 px-2.5 py-1 rounded-lg flex items-center gap-1.5">
+                      <div className="mt-3 pt-3 border-t border-[#2b272a] flex items-center justify-between flex-wrap gap-2">
+                        <div className="bg-indigo-500/15 border border-indigo-500/35 px-2.5 py-1 rounded-lg flex items-center gap-1.5">
                           <Scale size={13} className="text-indigo-600 shrink-0" />
-                          <span className="text-xs font-bold text-indigo-900">
-                            Equal Split: <strong className="font-black text-indigo-700">BD {eqShare.toFixed(3)}</strong> / person
+                          <span className="text-xs font-bold text-indigo-300">
+                            Equal Split: <strong className="font-black text-indigo-300">BD {eqShare.toFixed(3)}</strong> / person
                           </span>
                         </div>
 
@@ -1052,7 +1052,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                             <BookOpen size={12} />
                             <span>+ Add Book Balance</span>
                           </button>
-                          <span className="text-[10px] font-bold text-slate-500 flex items-center gap-1 bg-slate-100 px-2 py-0.5 rounded-md">
+                          <span className="text-[10px] font-bold text-[#adb5bd] flex items-center gap-1 bg-[#221f21] px-2 py-0.5 rounded-md">
                             <Lock size={10} className="text-slate-400" />
                             <span>Personal tabs separate</span>
                           </span>
@@ -1064,32 +1064,32 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         {group.members.slice(0, 4).map((m) => (
                           <span
                             key={m.id}
-                            className="text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md font-medium border border-slate-200/60"
+                            className="text-[11px] bg-[#221f21] text-[#ced4da] px-2 py-0.5 rounded-md font-medium border border-[#2b272a]"
                           >
                             {m.name}
                           </span>
                         ))}
                         {group.members.length > 4 && (
-                          <span className="text-[11px] bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded-md font-bold">
+                          <span className="text-[11px] bg-[#221f21] text-[#adb5bd] px-1.5 py-0.5 rounded-md font-bold">
                             +{group.members.length - 4} more
                           </span>
                         )}
                       </div>
 
                       {/* All Group Transactions Preview & Expand Tray */}
-                      <div className="mt-3 pt-3 border-t border-slate-100" onClick={(e) => e.stopPropagation()}>
+                      <div className="mt-3 pt-3 border-t border-[#2b272a]" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-[#ced4da]">
                             <Receipt size={13} className="text-indigo-600" />
                             <span>Group Transactions</span>
-                            <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full font-black">
+                            <span className="text-[10px] bg-indigo-100 text-indigo-300 px-2 py-0.5 rounded-full font-black">
                               {group.messLedger?.length || 0}
                             </span>
                           </div>
                           <button
                             type="button"
                             onClick={() => setExpandedGroupTxnId(expandedGroupTxnId === group.id ? null : group.id)}
-                            className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5 cursor-pointer bg-indigo-50 hover:bg-indigo-100 px-2 py-0.5 rounded-md transition-colors"
+                            className="text-[11px] font-bold text-indigo-600 hover:text-indigo-300 flex items-center gap-0.5 cursor-pointer bg-indigo-500/15 hover:bg-indigo-100 px-2 py-0.5 rounded-md transition-colors"
                           >
                             <span>{expandedGroupTxnId === group.id ? 'Hide' : 'Show All'}</span>
                             {expandedGroupTxnId === group.id ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
@@ -1102,13 +1102,13 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                             {group.messLedger.slice(0, 2).map((tx: any) => {
                               const isPay = tx.type === 'PAYMENT' || tx.raw_amount < 0;
                               return (
-                                <div key={tx.id} className="flex items-center justify-between text-[11px] bg-slate-50 px-2 py-1 rounded-md border border-slate-100">
+                                <div key={tx.id} className="flex items-center justify-between text-[11px] bg-[#0b090a] px-2 py-1 rounded-md border border-[#2b272a]">
                                   <div className="truncate max-w-[200px]">
-                                    <span className="font-bold text-slate-800">{tx.memberName || 'Member'}</span>
+                                    <span className="font-bold text-[#f8f9fa]">{tx.memberName || 'Member'}</span>
                                     <span className="text-slate-400 mx-1">•</span>
-                                    <span className="text-slate-500 font-mono text-[10px]">{tx.invoiceNo || 'INV'}</span>
+                                    <span className="text-[#adb5bd] font-mono text-[10px]">{tx.invoiceNo || 'INV'}</span>
                                   </div>
-                                  <span className={`font-black ${isPay ? 'text-emerald-600' : 'text-slate-800'}`}>
+                                  <span className={`font-black ${isPay ? 'text-emerald-600' : 'text-[#f8f9fa]'}`}>
                                     {isPay ? '-' : '+'}BD {Number(tx.amount || 0).toFixed(3)}
                                   </span>
                                 </div>
@@ -1119,28 +1119,28 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                         {/* If expanded, show full scrollable list of all transactions */}
                         {expandedGroupTxnId === group.id && (
-                          <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1 bg-slate-50 p-2 rounded-xl border border-slate-200">
+                          <div className="mt-2 space-y-1.5 max-h-48 overflow-y-auto pr-1 bg-[#0b090a] p-2 rounded-xl border border-[#2b272a]">
                             {(!group.messLedger || group.messLedger.length === 0) ? (
                               <p className="text-[11px] text-slate-400 text-center py-3">No transactions recorded for this group yet.</p>
                             ) : (
                               group.messLedger.map((tx: any) => {
                                 const isPay = tx.type === 'PAYMENT' || tx.raw_amount < 0;
                                 return (
-                                  <div key={tx.id} className="flex items-center justify-between text-[11px] bg-white p-2 rounded-lg border border-slate-200/80 shadow-2xs">
+                                  <div key={tx.id} className="flex items-center justify-between text-[11px] bg-[#161416] p-2 rounded-lg border border-[#2b272a] shadow-2xs">
                                     <div className="space-y-0.5">
                                       <div className="flex items-center gap-1.5">
-                                        <span className={`px-1 py-0.2 text-[9px] font-black rounded ${isPay ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'}`}>
+                                        <span className={`px-1 py-0.2 text-[9px] font-black rounded ${isPay ? 'bg-emerald-500/20 text-emerald-300' : 'bg-indigo-100 text-indigo-300'}`}>
                                           {isPay ? 'PAID' : 'SPLIT'}
                                         </span>
-                                        <span className="font-bold text-slate-900">{tx.memberName}</span>
+                                        <span className="font-bold text-[#f8f9fa]">{tx.memberName}</span>
                                         <span className="text-[10px] text-slate-400 font-mono">({tx.invoiceNo})</span>
                                       </div>
-                                      <div className="text-[10px] text-slate-500">
+                                      <div className="text-[10px] text-[#adb5bd]">
                                         Shopper: {tx.shopperName} • {tx.formattedDate} {tx.formattedTime}
                                       </div>
                                     </div>
                                     <div className="text-right shrink-0">
-                                      <span className={`font-black text-xs ${isPay ? 'text-emerald-600' : 'text-slate-900'}`}>
+                                      <span className={`font-black text-xs ${isPay ? 'text-emerald-600' : 'text-[#f8f9fa]'}`}>
                                         {isPay ? '-' : '+'}BD {Number(tx.amount || 0).toFixed(3)}
                                       </span>
                                       {tx.running_balance !== undefined && (
@@ -1156,7 +1156,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between text-xs font-bold text-indigo-600 group-hover:text-indigo-700">
+                    <div className="mt-4 flex items-center justify-between text-xs font-bold text-indigo-600 group-hover:text-indigo-300">
                       <span>View All Members & Ledger Transactions</span>
                       <ChevronRight size={16} className="group-hover:translate-x-1 transition-transform" />
                     </div>
@@ -1170,14 +1170,14 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
         /* VIEW 2: GROUP DETAIL & AUDIT VIEW */
         <div className="flex flex-col space-y-4 animate-in fade-in">
           {/* Top Navigation & Action Header */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#2b272a]">
             <div className="flex items-center gap-3">
               <button
                 onClick={() => {
                   setSelectedGroup(null);
                   setActiveShopperFilter(null);
                 }}
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-all cursor-pointer flex items-center gap-1 font-bold text-sm"
+                className="p-2.5 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl transition-all cursor-pointer flex items-center gap-1 font-bold text-sm"
               >
                 <ArrowLeft size={18} />
                 <span>All Groups</span>
@@ -1185,14 +1185,14 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
               <div>
                 <div className="flex items-center gap-2">
-                  <h4 className="text-2xl font-black text-slate-900">{selectedGroup.group_name}</h4>
+                  <h4 className="text-2xl font-black text-[#f8f9fa]">{selectedGroup.group_name}</h4>
                   {selectedGroup.assignedCard && (
-                    <span className="text-xs bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md font-mono font-bold border border-slate-200">
+                    <span className="text-xs bg-[#221f21] text-[#ced4da] px-2 py-0.5 rounded-md font-mono font-bold border border-[#2b272a]">
                       Card: {selectedGroup.assignedCard}
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-slate-500 font-medium">
+                <p className="text-xs text-[#adb5bd] font-medium">
                   Communal Room Account • {selectedGroup.members.length} Room Members
                 </p>
               </div>
@@ -1247,66 +1247,66 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
           {/* KPI Dashboard Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {/* Total Communal Debt */}
-            <div className="bg-indigo-50 border-2 border-indigo-200/80 p-3 rounded-2xl">
-              <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider block">Group Full Total</span>
-              <p className="text-2xl font-black text-indigo-950 mt-0.5">
+            <div className="bg-indigo-500/15 border-2 border-indigo-500/35 p-3 rounded-2xl">
+              <span className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider block">Group Full Total</span>
+              <p className="text-2xl font-black text-indigo-200 mt-0.5">
                 BD {Number(selectedGroup.totalBalance).toFixed(3)}
               </p>
               <span className="text-[10px] font-semibold text-indigo-600">Shared Food & Groceries</span>
             </div>
 
             {/* Equal Split Calculation */}
-            <div className="bg-emerald-50 border-2 border-emerald-200/80 p-3 rounded-2xl">
-              <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">Equal Split Share</span>
-              <p className="text-2xl font-black text-emerald-950 mt-0.5">
+            <div className="bg-emerald-500/15 border-2 border-emerald-500/35 p-3 rounded-2xl">
+              <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">Equal Split Share</span>
+              <p className="text-2xl font-black text-emerald-200 mt-0.5">
                 BD {Number(selectedGroup.equalSplitShare || (selectedGroup.totalBalance / Math.max(1, selectedGroup.members.length))).toFixed(3)}
               </p>
               <span className="text-[10px] font-semibold text-emerald-600">Per Person Share</span>
             </div>
 
             {/* Active Members */}
-            <div className="bg-slate-50 border-2 border-slate-200 p-3 rounded-2xl">
-              <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">Room Members</span>
-              <p className="text-2xl font-black text-slate-900 mt-0.5">{selectedGroup.members.length} Workers</p>
-              <span className="text-[10px] font-semibold text-slate-500">Enrolled in Group</span>
+            <div className="bg-[#0b090a] border-2 border-[#2b272a] p-3 rounded-2xl">
+              <span className="text-[10px] font-bold text-[#adb5bd] uppercase tracking-wider block">Room Members</span>
+              <p className="text-2xl font-black text-[#f8f9fa] mt-0.5">{selectedGroup.members.length} Workers</p>
+              <span className="text-[10px] font-semibold text-[#adb5bd]">Enrolled in Group</span>
             </div>
 
             {/* Total Group Orders */}
-            <div className="bg-amber-50 border-2 border-amber-200/80 p-3 rounded-2xl">
-              <span className="text-[10px] font-bold text-amber-700 uppercase tracking-wider block">All Transactions</span>
-              <p className="text-2xl font-black text-amber-950 mt-0.5">{selectedGroup.messLedger?.length || 0} Txns</p>
+            <div className="bg-[#161416] border-2 border-[#383336] p-3 rounded-2xl">
+              <span className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider block">All Transactions</span>
+              <p className="text-2xl font-black text-[#f8f9fa] mt-0.5">{selectedGroup.messLedger?.length || 0} Txns</p>
               <span className="text-[10px] font-semibold text-amber-600">{groupedOrders.length} Unique Orders</span>
             </div>
           </div>
 
           {/* SECTION 1: ALL MEMBERS ROSTER WITH PERSONAL CREDIT SEPARATED */}
-          <div className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden shadow-xs">
-            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          <div className="bg-[#161416] border-2 border-[#2b272a] rounded-2xl overflow-hidden shadow-xs">
+            <div className="bg-[#0b090a] px-4 py-3 border-b border-[#2b272a] flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Users size={16} className="text-indigo-600" />
-                <h5 className="font-black text-slate-800 text-sm">Room Members & Split Status</h5>
+                <h5 className="font-black text-[#f8f9fa] text-sm">Room Members & Split Status</h5>
               </div>
-              <span className="text-xs text-slate-500 font-medium">
+              <span className="text-xs text-[#adb5bd] font-medium">
                 Personal credit (private items) is strictly isolated from room food expenses
               </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-100 text-slate-600 uppercase font-black tracking-wider border-b border-slate-200">
+                <thead className="bg-[#221f21] text-[#adb5bd] uppercase font-black tracking-wider border-b border-[#2b272a]">
                   <tr>
                     <th className="py-2.5 px-3">Member Worker</th>
                     <th className="py-2.5 px-3">Card / CPR</th>
                     <th className="py-2.5 px-3 text-right">
-                      <span className="text-slate-500">Personal Credit</span>
+                      <span className="text-[#adb5bd]">Personal Credit</span>
                     </th>
-                    <th className="py-2.5 px-3 text-right font-black text-indigo-700">Mess Share Due</th>
+                    <th className="py-2.5 px-3 text-right font-black text-indigo-300">Mess Share Due</th>
                     <th className="py-2.5 px-3 text-right">Combined Total</th>
                     <th className="py-2.5 px-3 text-center">Status</th>
                     <th className="py-2.5 px-3 text-center">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
+                <tbody className="divide-y divide-[#2b272a] font-medium">
                   {selectedGroup.members.map((member) => {
                     const memberEqShare = Number(
                       member.equalSplitShare ||
@@ -1319,17 +1319,17 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                     const isSharePaid = memberMessDue <= 0.001;
 
                     return (
-                      <tr key={member.id} className="hover:bg-slate-50/80 transition-colors">
+                      <tr key={member.id} className="hover:bg-[#0b090a] transition-colors">
                         {/* Member Name */}
                         <td className="py-3 px-3">
-                          <p className="font-black text-slate-900 text-sm">{member.name}</p>
+                          <p className="font-black text-[#f8f9fa] text-sm">{member.name}</p>
                           {member.phone && <p className="text-[11px] text-slate-400">{member.phone}</p>}
                         </td>
 
                         {/* Card Tag UID / CPR */}
                         <td className="py-3 px-3">
                           {member.cardUid ? (
-                            <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-mono font-bold border border-slate-200">
+                            <span className="text-[10px] bg-[#221f21] text-[#ced4da] px-2 py-0.5 rounded font-mono font-bold border border-[#2b272a]">
                               💳 {member.cardUid}
                             </span>
                           ) : (
@@ -1341,7 +1341,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         <td className="py-3 px-3 text-right">
                           <div className="flex items-center justify-end gap-1">
                             <Lock size={11} className="text-slate-400" />
-                            <span className="font-bold text-slate-600">
+                            <span className="font-bold text-[#adb5bd]">
                               BD {personalDebt.toFixed(3)}
                             </span>
                           </div>
@@ -1350,25 +1350,25 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                         {/* Mess Equal Share Due */}
                         <td className="py-3 px-3 text-right">
-                          <span className="font-black text-sm text-indigo-700">
+                          <span className="font-black text-sm text-indigo-300">
                             BD {memberMessDue.toFixed(3)}
                           </span>
                           <span className="text-[9px] text-indigo-500 font-bold block">equal share</span>
                         </td>
 
                         {/* Combined Total */}
-                        <td className="py-3 px-3 text-right font-black text-slate-900">
+                        <td className="py-3 px-3 text-right font-black text-[#f8f9fa]">
                           BD {combined.toFixed(3)}
                         </td>
 
                         {/* Share Paid Status Badge */}
                         <td className="py-3 px-3 text-center">
                           {isSharePaid ? (
-                            <span className="px-2 py-0.5 text-[10px] font-black bg-emerald-100 text-emerald-800 rounded-full border border-emerald-300 flex items-center justify-center gap-1 w-max mx-auto">
+                            <span className="px-2 py-0.5 text-[10px] font-black bg-emerald-500/20 text-emerald-300 rounded-full border border-emerald-500/40 flex items-center justify-center gap-1 w-max mx-auto">
                               <CheckCircle2 size={11} /> PAID
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 text-[10px] font-black bg-amber-100 text-amber-800 rounded-full border border-amber-300 w-max mx-auto block">
+                            <span className="px-2 py-0.5 text-[10px] font-black bg-[#221f21] text-indigo-300 rounded-full border border-[#383336] w-max mx-auto block">
                               DUE
                             </span>
                           )}
@@ -1387,7 +1387,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                               }}
                               className={`px-2 py-1 rounded-lg font-bold text-[11px] transition-all cursor-pointer flex items-center gap-1 ${activeMemberFilter === member.id
                                 ? 'bg-indigo-600 text-white shadow-xs'
-                                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                : 'bg-[#221f21] hover:bg-[#221f21] text-[#ced4da]'
                                 }`}
                               title={`Filter all transactions for ${member.name}`}
                             >
@@ -1406,7 +1406,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleOpenDepartureModal(member, selectedGroup)}
-                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-bold text-[11px] active:scale-95 transition-transform cursor-pointer shadow-2xs flex items-center gap-1"
+                              className="px-2 py-1 bg-rose-500/15 hover:bg-rose-100 text-rose-300 border border-rose-500/35 rounded-lg font-bold text-[11px] active:scale-95 transition-transform cursor-pointer shadow-2xs flex items-center gap-1"
                               title="Member leaving flat/mess mid-month"
                             >
                               <LogOut size={12} />
@@ -1428,7 +1428,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                                   });
                                   onClose?.();
                                 }}
-                                className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] active:scale-95 transition-transform cursor-pointer"
+                                className="p-1.5 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-lg text-[11px] active:scale-95 transition-transform cursor-pointer"
                                 title="Link member to cart"
                               >
                                 <ShoppingCart size={13} />
@@ -1438,7 +1438,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onOpenCustomerStatement({ id: member.id, name: member.name, mess_id: selectedGroup.id })}
-                                className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] active:scale-95 transition-transform cursor-pointer"
+                                className="p-1.5 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-lg text-[11px] active:scale-95 transition-transform cursor-pointer"
                                 title="View personal customer statement"
                               >
                                 <User size={13} />
@@ -1455,27 +1455,27 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
           </div>
 
           {/* SECTION 2: ITEMIZED GROUP LEDGER (ALL TRANSACTIONS OF EACH) */}
-          <div id="mess-ledger-section" className="bg-white border-2 border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+          <div id="mess-ledger-section" className="bg-[#161416] border-2 border-[#2b272a] rounded-2xl overflow-hidden shadow-xs">
             {/* Header & Mode Switcher */}
-            <div className="bg-slate-50 px-4 py-3 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="bg-[#0b090a] px-4 py-3 border-b border-[#2b272a] flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Receipt size={18} className="text-indigo-600" />
                 <div>
-                  <h5 className="font-black text-slate-800 text-sm">Group Transactions & Ledger Audit</h5>
-                  <p className="text-[11px] text-slate-500 font-medium">
+                  <h5 className="font-black text-[#f8f9fa] text-sm">Group Transactions & Ledger Audit</h5>
+                  <p className="text-[11px] text-[#adb5bd] font-medium">
                     Showing all purchases, splits, and settlements for this mess group
                   </p>
                 </div>
               </div>
 
               {/* View Switcher: All Member Splits vs Grouped by Invoice */}
-              <div className="flex items-center bg-slate-200/80 p-0.5 rounded-xl text-xs font-bold shrink-0">
+              <div className="flex items-center bg-[#221f21] p-0.5 rounded-xl text-xs font-bold shrink-0">
                 <button
                   type="button"
                   onClick={() => setTxnDisplayMode('ALL_SPLITS')}
                   className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${txnDisplayMode === 'ALL_SPLITS'
-                    ? 'bg-white text-indigo-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#161416] text-indigo-300 shadow-xs'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   <Layers size={13} />
@@ -1485,8 +1485,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   type="button"
                   onClick={() => setTxnDisplayMode('GROUPED_ORDERS')}
                   className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 ${txnDisplayMode === 'GROUPED_ORDERS'
-                    ? 'bg-white text-indigo-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#161416] text-indigo-300 shadow-xs'
+                    : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                 >
                   <FileText size={13} />
@@ -1496,7 +1496,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             </div>
 
             {/* Filter & Search Bar */}
-            <div className="p-3 bg-white border-b border-slate-100 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="p-3 bg-[#161416] border-b border-[#2b272a] flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               {/* Search input */}
               <div className="relative flex-1">
                 <Search className="absolute left-3 top-2.5 text-slate-400" size={15} />
@@ -1505,12 +1505,12 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   placeholder="Search by invoice #, shopper, or member..."
                   value={txnSearchQuery}
                   onChange={(e) => setTxnSearchQuery(e.target.value)}
-                  className="w-full text-xs py-2 pl-8 pr-7 bg-slate-50 border border-slate-200 rounded-lg focus:border-indigo-500 focus:bg-white outline-none font-medium placeholder:text-slate-400"
+                  className="w-full text-xs py-2 pl-8 pr-7 bg-[#0b090a] border border-[#2b272a] rounded-lg focus:border-indigo-500 focus:bg-[#161416] outline-none font-medium placeholder:text-[#6c757d]"
                 />
                 {txnSearchQuery && (
                   <button
                     onClick={() => setTxnSearchQuery('')}
-                    className="absolute right-2 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    className="absolute right-2 top-2.5 text-slate-400 hover:text-[#adb5bd] cursor-pointer"
                   >
                     <X size={14} />
                   </button>
@@ -1527,7 +1527,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   }}
                   className={`px-2.5 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer shrink-0 ${activeMemberFilter === null && activeShopperFilter === null
                     ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    : 'bg-[#221f21] text-[#adb5bd] hover:bg-[#221f21]'
                     }`}
                 >
                   All Members
@@ -1545,11 +1545,11 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       }}
                       className={`px-2 py-1 text-xs font-bold rounded-lg transition-colors cursor-pointer shrink-0 flex items-center gap-1 ${isSelected
                         ? 'bg-indigo-600 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        : 'bg-[#221f21] text-[#ced4da] hover:bg-[#221f21]'
                         }`}
                     >
                       <span>{m.name}</span>
-                      <span className={`text-[10px] px-1 rounded-full ${isSelected ? 'bg-indigo-800 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                      <span className={`text-[10px] px-1 rounded-full ${isSelected ? 'bg-indigo-800 text-white' : 'bg-[#221f21] text-[#adb5bd]'}`}>
                         {count}
                       </span>
                     </button>
@@ -1564,7 +1564,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       setActiveShopperFilter(null);
                       setTxnSearchQuery('');
                     }}
-                    className="px-2 py-1 text-xs font-bold text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer shrink-0 flex items-center gap-1 border border-rose-200"
+                    className="px-2 py-1 text-xs font-bold text-rose-600 hover:bg-rose-500/15 rounded-lg transition-colors cursor-pointer shrink-0 flex items-center gap-1 border border-rose-500/35"
                     title="Clear all active filters"
                   >
                     <X size={12} />
@@ -1575,22 +1575,22 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             </div>
 
             {/* Quick Metrics Strip */}
-            <div className="grid grid-cols-3 divide-x divide-slate-100 bg-slate-50/60 border-b border-slate-100 py-2 px-3 text-center">
+            <div className="grid grid-cols-3 divide-x divide-[#2b272a] bg-[#0b090a] border-b border-[#2b272a] py-2 px-3 text-center">
               <div>
-                <span className="text-[10px] text-slate-500 font-bold block uppercase">Total Purchases</span>
-                <span className="text-xs sm:text-sm font-black text-slate-800">
+                <span className="text-[10px] text-[#adb5bd] font-bold block uppercase">Total Purchases</span>
+                <span className="text-xs sm:text-sm font-black text-[#f8f9fa]">
                   BD {totalDebitPurchases.toFixed(3)}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-500 font-bold block uppercase">Total Settled</span>
+                <span className="text-[10px] text-[#adb5bd] font-bold block uppercase">Total Settled</span>
                 <span className="text-xs sm:text-sm font-black text-emerald-600">
                   BD {totalCreditPayments.toFixed(3)}
                 </span>
               </div>
               <div>
-                <span className="text-[10px] text-slate-500 font-bold block uppercase">Net Group Due</span>
-                <span className="text-xs sm:text-sm font-black text-indigo-700">
+                <span className="text-[10px] text-[#adb5bd] font-bold block uppercase">Net Group Due</span>
+                <span className="text-xs sm:text-sm font-black text-indigo-300">
                   BD {Number(selectedGroup.totalBalance || 0).toFixed(3)}
                 </span>
               </div>
@@ -1600,8 +1600,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             {ledgerEntries.length === 0 ? (
               <div className="py-10 text-center text-slate-400 space-y-2">
                 <Receipt className="mx-auto text-slate-300" size={32} />
-                <p className="text-sm font-bold text-slate-700">No transactions found</p>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                <p className="text-sm font-bold text-[#ced4da]">No transactions found</p>
+                <p className="text-xs text-[#adb5bd] max-w-sm mx-auto">
                   {txnSearchQuery || activeMemberFilter || activeShopperFilter
                     ? 'No records match your active search filter.'
                     : 'Purchases charged to this room mess will appear here chronologically with full member split details.'}
@@ -1613,7 +1613,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       setActiveShopperFilter(null);
                       setTxnSearchQuery('');
                     }}
-                    className="px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold cursor-pointer transition-colors"
+                    className="px-3 py-1 bg-indigo-500/15 hover:bg-indigo-100 text-indigo-300 rounded-lg text-xs font-bold cursor-pointer transition-colors"
                   >
                     Reset Filters
                   </button>
@@ -1621,49 +1621,49 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
               </div>
             ) : txnDisplayMode === 'ALL_SPLITS' ? (
               /* VIEW: ALL MEMBER SPLIT ENTRIES */
-              <div className="max-h-[380px] overflow-y-auto divide-y divide-slate-100">
+              <div className="max-h-[380px] overflow-y-auto divide-y divide-[#2b272a]">
                 {ledgerEntries.map((tx: any) => {
                   const isPayment = tx.type === 'PAYMENT' || tx.raw_amount < 0;
                   return (
                     <div
                       key={tx.id}
-                      className="p-3 hover:bg-slate-50/90 transition-colors flex items-center justify-between text-xs"
+                      className="p-3 hover:bg-[#0b090a] transition-colors flex items-center justify-between text-xs"
                     >
                       <div className="space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-black text-slate-900 font-mono text-sm">
+                          <span className="font-black text-[#f8f9fa] font-mono text-sm">
                             {tx.invoiceNo || 'INV-MESS'}
                           </span>
                           <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-black tracking-wide ${isPayment ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black tracking-wide ${isPayment ? 'bg-emerald-500/20 text-emerald-300' : 'bg-indigo-100 text-indigo-300'
                               }`}
                           >
                             {isPayment ? 'PAYMENT' : 'GROCERY SPLIT'}
                           </span>
                           <span className="text-slate-400">•</span>
-                          <span className="text-slate-500 font-medium text-[11px]">
+                          <span className="text-[#adb5bd] font-medium text-[11px]">
                             {tx.formattedDate || tx.timestamp?.slice(0, 10)} {tx.formattedTime || ''}
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-2 text-slate-600 flex-wrap">
-                          <span className="bg-indigo-50 border border-indigo-200/60 px-2 py-0.5 rounded text-[11px] font-bold text-indigo-900 flex items-center gap-1">
+                        <div className="flex items-center gap-2 text-[#adb5bd] flex-wrap">
+                          <span className="bg-indigo-500/15 border border-indigo-500/35 px-2 py-0.5 rounded text-[11px] font-bold text-indigo-300 flex items-center gap-1">
                             <User size={11} className="text-indigo-600" />
                             <span>Member: {tx.memberName || 'Room Member'}</span>
                           </span>
                           {tx.shopperName && (
-                            <span className="bg-slate-100 border border-slate-200 px-2 py-0.5 rounded text-[11px] font-medium text-slate-700 flex items-center gap-1">
-                              <ShoppingCart size={11} className="text-slate-500" />
+                            <span className="bg-[#221f21] border border-[#2b272a] px-2 py-0.5 rounded text-[11px] font-medium text-[#ced4da] flex items-center gap-1">
+                              <ShoppingCart size={11} className="text-[#adb5bd]" />
                               <span>Shopper: {tx.shopperName}</span>
                             </span>
                           )}
-                          <span className="text-slate-500 truncate max-w-xs">{tx.reference || 'Mess Expense'}</span>
+                          <span className="text-[#adb5bd] truncate max-w-xs">{tx.reference || 'Mess Expense'}</span>
                         </div>
                       </div>
 
                       <div className="text-right shrink-0 pl-3">
                         <span
-                          className={`text-base font-black ${isPayment ? 'text-emerald-600' : 'text-slate-900'
+                          className={`text-base font-black ${isPayment ? 'text-emerald-600' : 'text-[#f8f9fa]'
                             }`}
                         >
                           {isPayment ? '-' : '+'}BD {Number(tx.amount || 0).toFixed(3)}
@@ -1684,29 +1684,29 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                 {groupedOrders.map((order) => (
                   <div
                     key={order.invoiceNo}
-                    className="bg-white border-2 border-slate-200 rounded-xl p-3 shadow-2xs hover:border-indigo-300 transition-colors"
+                    className="bg-[#161416] border-2 border-[#2b272a] rounded-xl p-3 shadow-2xs hover:border-indigo-300 transition-colors"
                   >
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                    <div className="flex items-center justify-between pb-2 border-b border-[#2b272a]">
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
                           <Receipt size={14} className="text-indigo-600" />
-                          <span className="font-black text-slate-900 font-mono text-sm">{order.invoiceNo}</span>
+                          <span className="font-black text-[#f8f9fa] font-mono text-sm">{order.invoiceNo}</span>
                           <span className="text-slate-400">•</span>
-                          <span className="text-xs text-slate-500 font-medium">
+                          <span className="text-xs text-[#adb5bd] font-medium">
                             {order.formattedDate || order.timestamp?.slice(0, 10)} {order.formattedTime || ''}
                           </span>
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-slate-600">
-                          <span className="bg-slate-100 px-2 py-0.5 rounded text-[11px] font-bold text-slate-700">
+                        <div className="flex items-center gap-2 text-xs text-[#adb5bd]">
+                          <span className="bg-[#221f21] px-2 py-0.5 rounded text-[11px] font-bold text-[#ced4da]">
                             Shopper: {order.shopperName}
                           </span>
                           <span className="text-slate-400">•</span>
-                          <span className="text-slate-500">{order.splits.length} Members Shared</span>
+                          <span className="text-[#adb5bd]">{order.splits.length} Members Shared</span>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
                         <span className="text-xs text-slate-400 block uppercase font-bold">Total Order</span>
-                        <span className="text-base font-black text-slate-900">
+                        <span className="text-base font-black text-[#f8f9fa]">
                           BD {order.totalAmount.toFixed(3)}
                         </span>
                       </div>
@@ -1721,10 +1721,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         {order.splits.map((s) => (
                           <div
                             key={s.id}
-                            className="bg-slate-50 border border-slate-200 rounded-lg p-1.5 text-xs flex items-center justify-between"
+                            className="bg-[#0b090a] border border-[#2b272a] rounded-lg p-1.5 text-xs flex items-center justify-between"
                           >
-                            <span className="font-bold text-slate-700 truncate mr-1">{s.memberName}</span>
-                            <span className="font-black text-slate-900 shrink-0">BD {s.amount.toFixed(3)}</span>
+                            <span className="font-bold text-[#ced4da] truncate mr-1">{s.memberName}</span>
+                            <span className="font-black text-[#f8f9fa] shrink-0">BD {s.amount.toFixed(3)}</span>
                           </div>
                         ))}
                       </div>
@@ -1740,7 +1740,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       {/* MODAL: INDIVIDUAL MEMBER SHARE SETTLEMENT */}
       {settlingMember && selectedGroup && (
         <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/70 p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-slate-200">
+          <div className="bg-[#161416] rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col border border-[#2b272a]">
             <div className="bg-indigo-600 text-white p-4 flex items-center justify-between">
               <div>
                 <p className="text-xs uppercase font-bold text-indigo-200 tracking-wider">Mess Share Settlement</p>
@@ -1757,20 +1757,20 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
             <div className="p-5 space-y-4">
               {/* Debt Breakdown Notice */}
-              <div className="bg-slate-50 border border-slate-200 p-3 rounded-xl space-y-1.5 text-xs">
+              <div className="bg-[#0b090a] border border-[#2b272a] p-3 rounded-xl space-y-1.5 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Mess Equal Share:</span>
-                  <span className="font-bold text-indigo-700">
+                  <span className="text-[#adb5bd]">Mess Equal Share:</span>
+                  <span className="font-bold text-indigo-300">
                     BD {Number(settlingMember.equalSplitShare || selectedGroup.equalSplitShare || 0).toFixed(3)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Personal Tab (Private):</span>
-                  <span className="font-bold text-slate-700">
+                  <span className="text-[#adb5bd]">Personal Tab (Private):</span>
+                  <span className="font-bold text-[#ced4da]">
                     BD {Number(settlingMember.personalBalance || 0).toFixed(3)}
                   </span>
                 </div>
-                <div className="flex justify-between border-t border-slate-200 pt-1 font-black text-slate-900">
+                <div className="flex justify-between border-t border-[#2b272a] pt-1 font-black text-[#f8f9fa]">
                   <span>Total Combined Debt:</span>
                   <span>
                     BD {(Number(settlingMember.personalBalance || 0) + Number(settlingMember.equalSplitShare || selectedGroup.equalSplitShare || 0)).toFixed(3)}
@@ -1780,7 +1780,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
               {/* Amount to Settle */}
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
+                <label className="text-xs font-bold text-[#ced4da] block mb-1">
                   Payment Amount to Settle (BHD):
                 </label>
                 <div className="relative">
@@ -1791,21 +1791,21 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                     min="0.001"
                     value={settleAmount}
                     onChange={(e) => setSettleAmount(e.target.value)}
-                    className="w-full text-2xl font-black py-2.5 pl-12 pr-4 bg-slate-100 border-2 border-slate-200 rounded-xl focus:border-indigo-600 focus:bg-white outline-none"
+                    className="w-full text-2xl font-black py-2.5 pl-12 pr-4 bg-[#221f21] border-2 border-[#2b272a] rounded-xl focus:border-indigo-600 focus:bg-[#161416] outline-none"
                   />
                 </div>
               </div>
 
               {/* Payment Method Selector */}
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Payment Method:</label>
+                <label className="text-xs font-bold text-[#ced4da] block mb-1">Payment Method:</label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setSettleMethod('CASH')}
                     className={`p-3 rounded-xl border-2 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all ${settleMethod === 'CASH'
-                      ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                      : 'border-[#2b272a] text-[#adb5bd] hover:bg-[#0b090a]'
                       }`}
                   >
                     <Banknote size={16} />
@@ -1815,8 +1815,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                     type="button"
                     onClick={() => setSettleMethod('BENEFIT_PAY')}
                     className={`p-3 rounded-xl border-2 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all ${settleMethod === 'BENEFIT_PAY'
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                      ? 'border-indigo-500 bg-indigo-500/15 text-indigo-300'
+                      : 'border-[#2b272a] text-[#adb5bd] hover:bg-[#0b090a]'
                       }`}
                   >
                     <CreditCard size={16} />
@@ -1830,7 +1830,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setSettlingMember(null)}
-                  className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm cursor-pointer"
+                  className="flex-1 py-3 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl font-bold text-sm cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1856,7 +1856,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       {/* MODAL: MEMBER DEPARTURE RESOLUTION */}
       {departingMember && selectedGroup && (
         <div className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/75 p-4 animate-in fade-in">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col border border-slate-200">
+          <div className="bg-[#161416] rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col border border-[#2b272a]">
             {/* Header */}
             <div className="bg-rose-600 text-white p-4 flex items-center justify-between">
               <div>
@@ -1882,32 +1882,32 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
                 return (
                   <>
-                    <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl space-y-1.5 text-xs">
+                    <div className="bg-[#0b090a] border border-[#2b272a] p-3.5 rounded-xl space-y-1.5 text-xs">
                       <div className="flex justify-between items-center">
-                        <span className="text-slate-600 font-semibold">Unpaid Mess Share to Resolve:</span>
-                        <span className="font-black text-rose-700 text-sm">BD {memberShare.toFixed(3)}</span>
+                        <span className="text-[#adb5bd] font-semibold">Unpaid Mess Share to Resolve:</span>
+                        <span className="font-black text-rose-300 text-sm">BD {memberShare.toFixed(3)}</span>
                       </div>
-                      <div className="flex justify-between items-center text-slate-500">
+                      <div className="flex justify-between items-center text-[#adb5bd]">
                         <span>Personal Private Tab (Not shared):</span>
-                        <span className="font-bold text-slate-700">BD {personalDebt.toFixed(3)}</span>
+                        <span className="font-bold text-[#ced4da]">BD {personalDebt.toFixed(3)}</span>
                       </div>
-                      <div className="flex justify-between items-center text-slate-500 pt-1 border-t border-slate-200">
+                      <div className="flex justify-between items-center text-[#adb5bd] pt-1 border-t border-[#2b272a]">
                         <span>Remaining Active Roommates:</span>
-                        <span className="font-bold text-slate-800">{remainingCount} members</span>
+                        <span className="font-bold text-[#f8f9fa]">{remainingCount} members</span>
                       </div>
                     </div>
 
                     {/* Resolution Strategy Selector */}
                     <div className="space-y-2.5">
-                      <label className="text-xs font-black text-slate-800 uppercase tracking-wider block">
+                      <label className="text-xs font-black text-[#f8f9fa] uppercase tracking-wider block">
                         Select Departure Settlement Action:
                       </label>
 
                       {/* Option 1: Absorb by Roommates */}
                       <label
                         className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'ABSORB_BY_ROOMMATES'
-                          ? 'border-indigo-600 bg-indigo-50/60'
-                          : 'border-slate-200 hover:bg-slate-50'
+                          ? 'border-indigo-600 bg-indigo-500/15'
+                          : 'border-[#2b272a] hover:bg-[#0b090a]'
                           }`}
                       >
                         <input
@@ -1918,13 +1918,13 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                           className="mt-1"
                         />
                         <div className="text-xs flex-1">
-                          <p className="font-black text-slate-900 flex items-center justify-between">
+                          <p className="font-black text-[#f8f9fa] flex items-center justify-between">
                             <span>👥 Split & Absorb Equally by Roommates</span>
                             {remainingCount > 0 && (
-                              <span className="text-indigo-700 font-black">+BD {sharePerRemaining.toFixed(3)} / member</span>
+                              <span className="text-indigo-300 font-black">+BD {sharePerRemaining.toFixed(3)} / member</span>
                             )}
                           </p>
-                          <p className="text-slate-600 text-[11px] mt-0.5">
+                          <p className="text-[#adb5bd] text-[11px] mt-0.5">
                             {remainingCount > 0
                               ? `Each of the ${remainingCount} remaining roommates absorbs BD ${sharePerRemaining.toFixed(3)}. Transparent audit note placed in their PWA statement.`
                               : 'No other roommates exist in this mess group to absorb the balance.'}
@@ -1935,8 +1935,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       {/* Option 2: Settle on Departure */}
                       <label
                         className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'SETTLE_ON_DEPARTURE'
-                          ? 'border-emerald-600 bg-emerald-50/60'
-                          : 'border-slate-200 hover:bg-slate-50'
+                          ? 'border-emerald-600 bg-emerald-500/15'
+                          : 'border-[#2b272a] hover:bg-[#0b090a]'
                           }`}
                       >
                         <input
@@ -1947,21 +1947,21 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                           className="mt-1"
                         />
                         <div className="text-xs flex-1">
-                          <p className="font-black text-slate-900 flex items-center justify-between">
+                          <p className="font-black text-[#f8f9fa] flex items-center justify-between">
                             <span>💵 Settle Now on Departure (Paid in Full)</span>
-                            <span className="text-emerald-700 font-black">BD {memberShare.toFixed(3)}</span>
+                            <span className="text-emerald-400 font-black">BD {memberShare.toFixed(3)}</span>
                           </p>
-                          <p className="text-slate-600 text-[11px] mt-0.5">
+                          <p className="text-[#adb5bd] text-[11px] mt-0.5">
                             Customer pays BD {memberShare.toFixed(3)} at the counter. Roommates absorb BD 0.000. Clean exit.
                           </p>
                           {departureStrategy === 'SETTLE_ON_DEPARTURE' && (
-                            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-emerald-200">
+                            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-emerald-500/35">
                               <button
                                 type="button"
                                 onClick={(e) => { e.preventDefault(); setDepartureSettleMethod('CASH'); }}
                                 className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${departureSettleMethod === 'CASH'
                                   ? 'border-emerald-600 bg-emerald-600 text-white'
-                                  : 'border-slate-300 bg-white text-slate-700'
+                                  : 'border-[#383336] bg-[#161416] text-[#ced4da]'
                                   }`}
                               >
                                 <Banknote size={13} />
@@ -1972,7 +1972,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                                 onClick={(e) => { e.preventDefault(); setDepartureSettleMethod('BENEFIT_PAY'); }}
                                 className={`py-1.5 px-3 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1 ${departureSettleMethod === 'BENEFIT_PAY'
                                   ? 'border-indigo-600 bg-indigo-600 text-white'
-                                  : 'border-slate-300 bg-white text-slate-700'
+                                  : 'border-[#383336] bg-[#161416] text-[#ced4da]'
                                   }`}
                               >
                                 <CreditCard size={13} />
@@ -1986,8 +1986,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       {/* Option 3: Convert to Personal Tab */}
                       <label
                         className={`p-3.5 rounded-xl border-2 flex items-start gap-3 cursor-pointer transition-all ${departureStrategy === 'CONVERT_TO_PERSONAL'
-                          ? 'border-amber-600 bg-amber-50/60'
-                          : 'border-slate-200 hover:bg-slate-50'
+                          ? 'border-amber-600 bg-[#161416]'
+                          : 'border-[#2b272a] hover:bg-[#0b090a]'
                           }`}
                       >
                         <input
@@ -1998,11 +1998,11 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                           className="mt-1"
                         />
                         <div className="text-xs flex-1">
-                          <p className="font-black text-slate-900 flex items-center justify-between">
+                          <p className="font-black text-[#f8f9fa] flex items-center justify-between">
                             <span>👤 Transfer to Member's Personal Tab</span>
-                            <span className="text-amber-700 font-black">BD {memberShare.toFixed(3)}</span>
+                            <span className="text-indigo-300 font-black">BD {memberShare.toFixed(3)}</span>
                           </p>
-                          <p className="text-slate-600 text-[11px] mt-0.5">
+                          <p className="text-[#adb5bd] text-[11px] mt-0.5">
                             Customer leaves room but remains an individual customer of the store. Mess share converts to private tab. Roommates absorb BD 0.000.
                           </p>
                         </div>
@@ -2014,7 +2014,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setDepartingMember(null)}
-                        className="flex-1 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm cursor-pointer"
+                        className="flex-1 py-3 bg-[#221f21] hover:bg-[#221f21] text-[#ced4da] rounded-xl font-bold text-sm cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -2047,7 +2047,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       {/* MODAL: CREATE NEW MESS GROUP (WITH PREVIOUS BOOK BALANCE MIGRATION) */}
       {showCreateGroupModal && (
         <div className="fixed inset-0 z-[70] bg-black/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-[#161416] rounded-3xl max-w-xl w-full shadow-2xl border border-[#2b272a] overflow-hidden flex flex-col max-h-[90vh] animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
             <div className="p-5 bg-gradient-to-r from-slate-900 to-indigo-950 text-white flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -2061,17 +2061,17 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
               </div>
               <button
                 onClick={() => setShowCreateGroupModal(false)}
-                className="p-2 text-slate-400 hover:text-white rounded-xl cursor-pointer hover:bg-white/10"
+                className="p-2 text-slate-400 hover:text-white rounded-xl cursor-pointer hover:bg-[#221f21]/10"
               >
                 <X size={20} />
               </button>
             </div>
 
             {/* Body */}
-            <div className="p-5 space-y-4 overflow-y-auto flex-1 text-slate-900">
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 text-[#f8f9fa]">
               {/* Group Name */}
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da] mb-1">
                   Mess / Room / Camp Name *
                 </label>
                 <input
@@ -2079,13 +2079,13 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   placeholder="e.g. Camp 4 Room 12 Mess, Villa 3, Block 202"
                   value={newGroupName}
                   onChange={(e) => setNewGroupName(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-4 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-sm font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               {/* Physical Tag (Optional) */}
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da] mb-1">
                   Shared Physical NFC Tag UID (Optional)
                 </label>
                 <input
@@ -2093,27 +2093,27 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   placeholder="e.g. 04:8A:21:5A:F1:48:80 (Leave blank if none)"
                   value={newGroupTagId}
                   onChange={(e) => setNewGroupTagId(e.target.value)}
-                  className="w-full px-4 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full px-4 py-2 bg-[#0b090a] border border-[#383336] rounded-xl text-xs font-mono font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
 
               {/* Previous Book Balance Section */}
-              <div className="p-4 bg-amber-50/70 border border-amber-200 rounded-2xl space-y-3">
+              <div className="p-4 bg-[#161416] border border-[#383336] rounded-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <BookOpen size={16} className="text-amber-600" />
-                    <label className="block text-xs font-black uppercase tracking-wider text-amber-900">
+                    <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da]">
                       Previous Book Balance (Physical Ledger Debt)
                     </label>
                   </div>
-                  <span className="text-[10px] font-black uppercase text-amber-700 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-200">
+                  <span className="text-[10px] font-black uppercase text-indigo-300 bg-[#221f21] px-2 py-0.5 rounded-full border border-[#383336]">
                     Paper Book Migration
                   </span>
                 </div>
 
                 <div>
                   <div className="relative">
-                    <span className="absolute left-3.5 top-2.5 text-xs font-black text-amber-700 select-none">
+                    <span className="absolute left-3.5 top-2.5 text-xs font-black text-indigo-300 select-none">
                       BD
                     </span>
                     <input
@@ -2123,10 +2123,10 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       placeholder="0.000 (e.g. 45.600)"
                       value={newGroupPreviousBalance}
                       onChange={(e) => setNewGroupPreviousBalance(e.target.value)}
-                      className="w-full pl-11 pr-4 py-2.5 bg-white border border-amber-300 rounded-xl text-sm font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-slate-400 font-mono"
+                      className="w-full pl-11 pr-4 py-2.5 bg-[#161416] border border-[#383336] rounded-xl text-sm font-black text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-[#6c757d] font-mono"
                     />
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1">
+                  <p className="text-[11px] text-[#adb5bd] mt-1">
                     Enter the existing room balance from your paper ledger book. It will be split with zero-fils drift across enrolled members.
                   </p>
                 </div>
@@ -2134,21 +2134,21 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                 {parseFloat(newGroupPreviousBalance) > 0 && (
                   <div className="space-y-2">
                     {newGroupMembers.length > 0 ? (
-                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs flex items-center justify-between text-emerald-800 font-bold">
+                      <div className="p-2.5 bg-emerald-500/15 border border-emerald-500/35 rounded-xl text-xs flex items-center justify-between text-emerald-300 font-bold">
                         <span>⚖️ Zero-Drift Split:</span>
-                        <span className="font-mono font-black text-emerald-900">
+                        <span className="font-mono font-black text-emerald-300">
                           BD {parseFloat(newGroupPreviousBalance).toFixed(3)} ÷ {newGroupMembers.length} = BD {(parseFloat(newGroupPreviousBalance) / newGroupMembers.length).toFixed(3)} / member
                         </span>
                       </div>
                     ) : (
-                      <div className="p-2.5 bg-amber-100/80 border border-amber-300 rounded-xl text-xs text-amber-900 font-bold flex items-center gap-1.5">
+                      <div className="p-2.5 bg-[#221f21] border border-[#383336] rounded-xl text-xs text-[#ced4da] font-bold flex items-center gap-1.5">
                         <span>⚠️</span>
                         <span>Please select at least 1 room member below to allocate this opening book balance.</span>
                       </div>
                     )}
 
                     <div>
-                      <label className="block text-[11px] font-bold text-amber-800 uppercase tracking-wider mb-1">
+                      <label className="block text-[11px] font-bold text-indigo-300 uppercase tracking-wider mb-1">
                         Opening Balance Note / Reference (Optional)
                       </label>
                       <input
@@ -2156,7 +2156,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         placeholder="e.g. Migration from notebook page 14"
                         value={newGroupDescription}
                         onChange={(e) => setNewGroupDescription(e.target.value)}
-                        className="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        className="w-full px-3 py-2 bg-[#161416] border border-[#383336] rounded-xl text-xs text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500"
                       />
                     </div>
                   </div>
@@ -2166,7 +2166,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
               {/* Room Members Selector */}
               <div>
                 <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-black uppercase tracking-wider text-slate-700">
+                  <label className="text-xs font-black uppercase tracking-wider text-[#ced4da]">
                     Room Members ({newGroupMembers.length} Selected)
                   </label>
                   <div className="flex items-center gap-2">
@@ -2183,7 +2183,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         const newIds = Array.from(new Set([...newGroupMembers, ...filtered.map((c: any) => c.id)]));
                         setNewGroupMembers(newIds);
                       }}
-                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 cursor-pointer"
+                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-300 cursor-pointer"
                     >
                       Select All Filtered
                     </button>
@@ -2191,7 +2191,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setNewGroupMembers([])}
-                        className="text-[11px] font-bold text-slate-400 hover:text-slate-600 cursor-pointer"
+                        className="text-[11px] font-bold text-slate-400 hover:text-[#adb5bd] cursor-pointer"
                       >
                         Clear All
                       </button>
@@ -2206,11 +2206,11 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                     placeholder="Search workers by name, phone, or CPR..."
                     value={customerSearchQuery}
                     onChange={(e) => setCustomerSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="w-full pl-9 pr-3 py-2 bg-[#0b090a] border border-[#2b272a] rounded-xl text-xs text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
 
-                <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                <div className="max-h-48 overflow-y-auto border border-[#2b272a] rounded-xl divide-y divide-[#2b272a] bg-[#161416]">
                   {customerDirectory.length === 0 ? (
                     <div className="p-4 text-center text-xs text-slate-400">Loading customer directory...</div>
                   ) : (
@@ -2236,22 +2236,22 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                                 setNewGroupMembers(prev => [...prev, c.id]);
                               }
                             }}
-                            className={`p-2.5 flex items-center justify-between cursor-pointer transition-colors ${isSelected ? 'bg-indigo-50/80' : 'hover:bg-slate-50'
+                            className={`p-2.5 flex items-center justify-between cursor-pointer transition-colors ${isSelected ? 'bg-indigo-500/15' : 'hover:bg-[#0b090a]'
                               }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className={`w-4 h-4 rounded flex items-center justify-center border transition ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-300 bg-white'
+                              <div className={`w-4 h-4 rounded flex items-center justify-center border transition ${isSelected ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-[#383336] bg-[#161416]'
                                 }`}>
                                 {isSelected && <CheckCircle2 size={12} />}
                               </div>
                               <div className="truncate">
-                                <p className="text-xs font-black text-slate-800 truncate">{c.name}</p>
+                                <p className="text-xs font-black text-[#f8f9fa] truncate">{c.name}</p>
                                 <p className="text-[10px] text-slate-400">
                                   {c.phone || c.cpr ? `📞 ${c.phone || 'No phone'} | CPR: ${c.cpr || '-'}` : 'Worker'}
                                 </p>
                               </div>
                             </div>
-                            <span className="text-[11px] font-mono font-bold text-slate-500">
+                            <span className="text-[11px] font-mono font-bold text-[#adb5bd]">
                               BD {Number(c.balance || c.currentBalance || 0).toFixed(3)}
                             </span>
                           </div>
@@ -2263,11 +2263,11 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             </div>
 
             {/* Footer */}
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3">
+            <div className="p-4 bg-[#0b090a] border-t border-[#2b272a] flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setShowCreateGroupModal(false)}
-                className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+                className="px-4 py-2.5 text-xs font-bold text-[#adb5bd] hover:text-[#f8f9fa] cursor-pointer"
               >
                 Cancel
               </button>
@@ -2288,7 +2288,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       {/* MODAL: ADD PREVIOUS BOOK BALANCE TO EXISTING MESS GROUP */}
       {balanceModalGroup && (
         <div className="fixed inset-0 z-[70] bg-black/60 flex items-center justify-center p-3 sm:p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-[#161416] rounded-3xl max-w-lg w-full shadow-2xl border border-[#2b272a] overflow-hidden flex flex-col max-h-[92dvh] animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
             <div className="p-4 sm:p-5 bg-gradient-to-r from-amber-900 to-slate-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-3">
@@ -2303,39 +2303,39 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
               <button
                 type="button"
                 onClick={() => setBalanceModalGroup(null)}
-                className="p-2 text-slate-400 hover:text-white rounded-xl cursor-pointer hover:bg-white/10"
+                className="p-2 text-slate-400 hover:text-white rounded-xl cursor-pointer hover:bg-[#221f21]/10"
               >
                 <X size={20} />
               </button>
             </div>
 
             {/* Scrollable Body */}
-            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 overscroll-contain text-slate-900">
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1 overscroll-contain text-[#f8f9fa]">
               {/* Group Snapshot Card */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between">
+              <div className="bg-[#0b090a] border border-[#2b272a] rounded-2xl p-3.5 flex items-center justify-between">
                 <div>
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Current Mess Debt</span>
-                  <p className="text-xl font-black text-slate-900 mt-0.5">BD {Number(balanceModalGroup.totalBalance || 0).toFixed(3)}</p>
+                  <span className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider block">Current Mess Debt</span>
+                  <p className="text-xl font-black text-[#f8f9fa] mt-0.5">BD {Number(balanceModalGroup.totalBalance || 0).toFixed(3)}</p>
                 </div>
                 <div className="text-right">
-                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Enrolled Members</span>
-                  <p className="text-xl font-black text-indigo-700 mt-0.5">{balanceModalGroup.members.length} Workers</p>
+                  <span className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider block">Enrolled Members</span>
+                  <p className="text-xl font-black text-indigo-300 mt-0.5">{balanceModalGroup.members.length} Workers</p>
                 </div>
               </div>
 
               {/* Amount to Add */}
-              <div className="p-4 bg-amber-50/70 border-2 border-amber-300 rounded-2xl space-y-2">
+              <div className="p-4 bg-[#161416] border-2 border-[#383336] rounded-2xl space-y-2">
                 <div className="flex items-center justify-between">
-                  <label className="block text-xs font-black uppercase tracking-wider text-amber-900">
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da]">
                     Previous Book Balance to Add (BD) *
                   </label>
-                  <span className="text-[10px] font-black uppercase text-amber-700 bg-amber-100/90 px-2 py-0.5 rounded-full border border-amber-200">
+                  <span className="text-[10px] font-black uppercase text-indigo-300 bg-[#221f21] px-2 py-0.5 rounded-full border border-[#383336]">
                     Paper Book Migration
                   </span>
                 </div>
 
                 <div className="relative">
-                  <span className="absolute left-3.5 top-3 text-sm font-black text-amber-700 select-none">
+                  <span className="absolute left-3.5 top-3 text-sm font-black text-indigo-300 select-none">
                     BD
                   </span>
                   <input
@@ -2345,18 +2345,18 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                     placeholder="0.000 (e.g. 45.600)"
                     value={addBalanceAmount}
                     onChange={(e) => setAddBalanceAmount(e.target.value)}
-                    className="w-full pl-12 pr-4 py-3 bg-white border-2 border-amber-400 rounded-xl text-lg font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-slate-400 font-mono"
+                    className="w-full pl-12 pr-4 py-3 bg-[#161416] border-2 border-amber-400 rounded-xl text-lg font-black text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500 placeholder:text-[#6c757d] font-mono"
                     autoFocus
                   />
                 </div>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-[#adb5bd]">
                   Enter the balance owed from your physical paper book. It will be split with zero-fils drift across all {balanceModalGroup.members.length} members.
                 </p>
 
                 {parseFloat(addBalanceAmount) > 0 && balanceModalGroup.members.length > 0 && (
-                  <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-300 rounded-xl text-xs flex items-center justify-between text-emerald-900 font-bold">
+                  <div className="mt-2 p-2.5 bg-emerald-500/15 border border-emerald-500/40 rounded-xl text-xs flex items-center justify-between text-emerald-300 font-bold">
                     <span>⚖️ Zero-Drift Split:</span>
-                    <span className="font-mono font-black text-emerald-900">
+                    <span className="font-mono font-black text-emerald-300">
                       BD {parseFloat(addBalanceAmount).toFixed(3)} ÷ {balanceModalGroup.members.length} = BD {(parseFloat(addBalanceAmount) / balanceModalGroup.members.length).toFixed(3)} / member
                     </span>
                   </div>
@@ -2365,7 +2365,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
 
               {/* Note / Reference */}
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-1">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da] mb-1">
                   Reference Note (Optional)
                 </label>
                 <input
@@ -2373,24 +2373,24 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                   placeholder="e.g. Migration from paper book page 14"
                   value={addBalanceDescription}
                   onChange={(e) => setAddBalanceDescription(e.target.value)}
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  className="w-full px-4 py-2.5 bg-[#0b090a] border border-[#383336] rounded-xl text-sm font-bold text-[#f8f9fa] focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
               </div>
 
               {/* Members who will receive this balance */}
               <div>
-                <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-2">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#ced4da] mb-2">
                   Receiving Members ({balanceModalGroup.members.length})
                 </label>
-                <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100 bg-white">
+                <div className="max-h-40 overflow-y-auto border border-[#2b272a] rounded-xl divide-y divide-[#2b272a] bg-[#161416]">
                   {balanceModalGroup.members.map((m: MessMemberItem) => (
                     <div key={m.id} className="p-2.5 flex items-center justify-between text-xs">
                       <div className="truncate pr-2">
-                        <span className="font-bold text-slate-800">{m.name}</span>
+                        <span className="font-bold text-[#f8f9fa]">{m.name}</span>
                         {m.phone && <span className="text-[10px] text-slate-400 ml-1.5 font-mono">({m.phone})</span>}
                       </div>
                       {parseFloat(addBalanceAmount) > 0 && (
-                        <span className="text-emerald-700 font-mono font-bold shrink-0">
+                        <span className="text-emerald-400 font-mono font-bold shrink-0">
                           +BD {(parseFloat(addBalanceAmount) / balanceModalGroup.members.length).toFixed(3)}
                         </span>
                       )}
@@ -2401,11 +2401,11 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
             </div>
 
             {/* Sticky Action Footer */}
-            <div className="p-3 sm:p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
+            <div className="p-3 sm:p-4 bg-[#0b090a] border-t border-[#2b272a] flex items-center justify-end gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setBalanceModalGroup(null)}
-                className="flex-1 py-3 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-sm font-bold cursor-pointer active:scale-95 transition-all min-h-[48px]"
+                className="flex-1 py-3 bg-[#221f21] hover:bg-[#2b272a] text-[#ced4da] rounded-xl text-sm font-bold cursor-pointer active:scale-95 transition-all min-h-[48px]"
               >
                 Cancel
               </button>

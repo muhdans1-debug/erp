@@ -251,33 +251,33 @@ export default function OrderHistoryDrawer({
 
   return (
     <div
-      className={`fixed inset-y-0 right-0 w-full sm:w-2/3 lg:w-1/2 bg-slate-900 text-white z-40 transform transition-transform duration-300 ease-in-out shadow-2xl flex flex-col border-l border-slate-700/80 ${
+      className={`fixed inset-y-0 right-0 w-full sm:w-2/3 lg:w-1/2 bg-[#0b090a] text-[#f8f9fa] z-40 transform transition-transform duration-300 ease-in-out shadow-2xl flex flex-col border-l border-[#2b272a] ${
         isOpen ? 'translate-x-0' : 'translate-x-full'
       }`}
     >
       {/* DRAWER HEADER */}
-      <div className="h-14 bg-slate-950 px-4 flex items-center justify-between border-b border-slate-800 shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-blue-500/20 text-blue-400 flex items-center justify-center border border-blue-500/30">
+      <div className="h-[60px] bg-[#161416] px-5 flex items-center justify-between border-b border-[#2b272a] shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-[#221f21] text-[#f8f9fa] flex items-center justify-center border border-[#383336]">
             <Receipt size={18} />
           </div>
           <div>
-            <h2 className="text-sm font-black tracking-wide text-white flex items-center gap-2">
+            <h2 className="text-sm font-black tracking-wide text-[#f8f9fa] flex items-center gap-2">
               TODAY'S TRANSACTIONS
               {isUnlocked && (
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
                   MANAGER VERIFIED
                 </span>
               )}
             </h2>
-            <p className="text-[11px] text-slate-400">Order History & NBR Void / Credit Notes</p>
+            <p className="text-[11px] text-[#adb5bd]">Receipts Journal &amp; NBR Void / Credit Notes</p>
           </div>
         </div>
 
         <button
           type="button"
           onClick={onClose}
-          className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+          className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
           title="Close Drawer"
         >
           <X size={18} />
@@ -285,27 +285,27 @@ export default function OrderHistoryDrawer({
       </div>
 
       {/* DRAWER BODY */}
-      <div className="flex-1 overflow-y-auto flex flex-col p-4">
+      <div className="flex-1 overflow-y-auto flex flex-col p-4 bg-[#0b090a]">
         {/* VIEW 1: PIN AUTHENTICATION REQUIRED */}
         {!isUnlocked ? (
           <div className="flex-1 flex flex-col items-center justify-center max-w-xs mx-auto py-4">
-            <div className="w-14 h-14 rounded-full bg-slate-800 border border-slate-700 text-amber-400 flex items-center justify-center mb-3">
+            <div className="w-14 h-14 rounded-full bg-[#161416] border border-[#2b272a] text-[#f8f9fa] flex items-center justify-center mb-3">
               <ShieldCheck size={28} />
             </div>
-            <h3 className="text-base font-bold text-white mb-1">Manager Access Required</h3>
-            <p className="text-xs text-slate-400 text-center mb-6">
+            <h3 className="text-base font-bold text-[#f8f9fa] mb-1">Manager Access Required</h3>
+            <p className="text-xs text-[#adb5bd] text-center mb-6">
               Enter Manager PIN to view transaction history and authorize NBR invoice voids.
             </p>
 
             {/* PIN Dots */}
-            <div className={`flex items-center gap-3 mb-6 ${pinError ? 'animate-bounce text-red-400' : ''}`}>
+            <div className={`flex items-center gap-3 mb-6 ${pinError ? 'animate-bounce text-rose-400' : ''}`}>
               {[0, 1, 2, 3].map((idx) => (
                 <div
                   key={idx}
                   className={`w-4 h-4 rounded-full border transition-all ${
                     pinInput.length > idx
-                      ? 'bg-blue-400 border-blue-300 scale-110 shadow-xs shadow-blue-500'
-                      : 'border-slate-600 bg-slate-800/80'
+                      ? 'bg-[#10b981] border-emerald-300 scale-110'
+                      : 'border-[#383336] bg-[#161416]'
                   }`}
                 />
               ))}
@@ -324,7 +324,7 @@ export default function OrderHistoryDrawer({
                   key={digit}
                   type="button"
                   onClick={() => handlePinDigit(digit)}
-                  className="h-14 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-xl font-black text-white active:scale-95 transition-all cursor-pointer shadow-xs"
+                  className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] text-xl font-black text-[#f8f9fa] active:scale-95 transition-all cursor-pointer"
                 >
                   {digit}
                 </button>
@@ -332,21 +332,21 @@ export default function OrderHistoryDrawer({
               <button
                 type="button"
                 onClick={() => setPinInput('')}
-                className="h-14 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-xs font-bold text-slate-400 border border-slate-700/60 active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] text-xs font-bold text-[#adb5bd] border border-[#2b272a] active:scale-95 transition-all cursor-pointer"
               >
                 CLEAR
               </button>
               <button
                 type="button"
                 onClick={() => handlePinDigit('0')}
-                className="h-14 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-xl font-black text-white active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] border border-[#2b272a] text-xl font-black text-[#f8f9fa] active:scale-95 transition-all cursor-pointer"
               >
                 0
               </button>
               <button
                 type="button"
                 onClick={handlePinDelete}
-                className="h-14 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-slate-300 border border-slate-700/60 flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+                className="h-14 rounded-xl bg-[#161416] hover:bg-[#221f21] text-[#ced4da] border border-[#2b272a] flex items-center justify-center active:scale-95 transition-all cursor-pointer"
               >
                 <Delete size={20} />
               </button>
@@ -356,16 +356,16 @@ export default function OrderHistoryDrawer({
           /* VIEW 2: ORDER HISTORY & VOID BILL PANEL */
           <div className="flex-1 flex flex-col">
             {/* Filter Mode Selector & Date Pickers */}
-            <div className="bg-slate-950 p-3 rounded-xl border border-slate-800 mb-3 space-y-2">
+            <div className="bg-[#161416] p-3 rounded-xl border border-[#2b272a] mb-3 space-y-2">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 bg-slate-900 p-1 rounded-lg border border-slate-800">
+                <div className="flex items-center gap-1.5 bg-[#0b090a] p-1 rounded-lg border border-[#2b272a]">
                   <button
                     type="button"
                     onClick={() => setFilterMode('TODAY')}
                     className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
                       filterMode === 'TODAY'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-[#f8f9fa] text-[#0b090a]'
+                        : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                   >
                     Today
@@ -375,8 +375,8 @@ export default function OrderHistoryDrawer({
                     onClick={() => setFilterMode('CUSTOM')}
                     className={`px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                       filterMode === 'CUSTOM'
-                        ? 'bg-blue-600 text-white shadow-xs'
-                        : 'text-slate-400 hover:text-white'
+                        ? 'bg-[#f8f9fa] text-[#0b090a]'
+                        : 'text-[#adb5bd] hover:text-[#f8f9fa]'
                     }`}
                   >
                     <Calendar size={12} />
@@ -387,7 +387,7 @@ export default function OrderHistoryDrawer({
                 <button
                   type="button"
                   onClick={fetchSales}
-                  className="flex items-center gap-1.5 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-blue-400 hover:text-blue-300 rounded-lg font-bold transition-colors cursor-pointer"
+                  className="flex items-center gap-1.5 px-2.5 py-1 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-xs text-[#f8f9fa] rounded-lg font-bold transition-colors cursor-pointer"
                   title="Refresh Sales"
                 >
                   <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
@@ -397,33 +397,33 @@ export default function OrderHistoryDrawer({
 
               {/* Custom Date Range Selector */}
               {filterMode === 'CUSTOM' && (
-                <div className="flex items-center gap-2 pt-1 border-t border-slate-800/80">
+                <div className="flex items-center gap-2 pt-1 border-t border-[#2b272a]">
                   <div className="flex-1 flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400 font-bold">From:</span>
+                    <span className="text-[11px] text-[#adb5bd] font-bold">From:</span>
                     <input
                       type="date"
                       value={startDate}
                       onChange={(e) => setStartDate(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-blue-500"
+                      className="w-full bg-[#0b090a] border border-[#383336] rounded-lg px-2 py-1 text-xs text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                     />
                   </div>
                   <div className="flex-1 flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400 font-bold">To:</span>
+                    <span className="text-[11px] text-[#adb5bd] font-bold">To:</span>
                     <input
                       type="date"
                       value={endDate}
                       onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-blue-500"
+                      className="w-full bg-[#0b090a] border border-[#383336] rounded-lg px-2 py-1 text-xs text-[#f8f9fa] focus:outline-none focus:border-[#f8f9fa]"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between text-[11px] text-slate-400 font-bold px-0.5 pt-0.5">
+              <div className="flex items-center justify-between text-[11px] text-[#adb5bd] font-bold px-0.5 pt-0.5">
                 <span>
                   {filterMode === 'TODAY' ? "Today's Receipts" : `Receipts (${startDate} to ${endDate})`}
                 </span>
-                <span className="text-white font-black">{sales.length} Bills</span>
+                <span className="text-[#f8f9fa] font-black">{sales.length} Bills</span>
               </div>
             </div>
 
@@ -432,8 +432,8 @@ export default function OrderHistoryDrawer({
               <div
                 className={`text-xs font-bold px-3 py-2.5 rounded-lg mb-3 flex items-center gap-2 ${
                   statusMessage.type === 'success'
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                    : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
+                    : 'bg-rose-500/15 text-rose-300 border border-rose-500/35'
                 }`}
               >
                 {statusMessage.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
@@ -443,17 +443,17 @@ export default function OrderHistoryDrawer({
 
             {/* Confirmation Dialog Overlay */}
             {confirmSale && (
-              <div className="bg-rose-950/80 border border-rose-600/80 rounded-xl p-4 mb-4 shadow-xl">
+              <div className="bg-[#161416] border border-rose-500/50 rounded-xl p-4 mb-4 shadow-xl">
                 <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 rounded-full bg-rose-600/30 text-rose-400 flex items-center justify-center shrink-0 mt-0.5">
+                  <div className="w-10 h-10 rounded-full bg-rose-500/15 text-rose-400 border border-rose-500/30 flex items-center justify-center shrink-0 mt-0.5">
                     <Ban size={22} />
                   </div>
                   <div className="flex-1">
-                    <h4 className="text-sm font-black text-white">Authorize Void & Issue Credit Note?</h4>
-                    <p className="text-xs text-rose-200 mt-1">
-                      Are you sure you want to void <strong className="text-white">#{confirmSale.invoiceNo}</strong> (BD {Number(confirmSale.totalAmount || confirmSale.total || 0).toFixed(3)})?
+                    <h4 className="text-sm font-black text-[#f8f9fa]">Authorize Void & Issue Credit Note?</h4>
+                    <p className="text-xs text-rose-300 mt-1">
+                      Are you sure you want to void <strong className="text-[#f8f9fa]">#{confirmSale.invoiceNo}</strong> (BD {Number(confirmSale.totalAmount || confirmSale.total || 0).toFixed(3)})?
                     </p>
-                    <p className="text-[11px] text-slate-300 mt-1">
+                    <p className="text-[11px] text-[#adb5bd] mt-1">
                       This will legally reverse the 10% VAT, restore all items to physical inventory, and output a paper Credit Note on the thermal printer.
                     </p>
                     <div className="flex items-center gap-2 mt-3.5">
@@ -461,7 +461,7 @@ export default function OrderHistoryDrawer({
                         type="button"
                         onClick={() => handleExecuteVoid(confirmSale)}
                         disabled={voidingSaleId === confirmSale.id}
-                        className="px-4 py-2 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs rounded-lg transition-all cursor-pointer shadow-md flex items-center gap-1.5"
+                        className="px-4 py-2 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs rounded-lg transition-all cursor-pointer flex items-center gap-1.5"
                       >
                         <Ban size={14} />
                         {voidingSaleId === confirmSale.id ? 'Voiding in SQLite...' : 'Confirm & Void Bill'}
@@ -469,7 +469,7 @@ export default function OrderHistoryDrawer({
                       <button
                         type="button"
                         onClick={() => setConfirmSale(null)}
-                        className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                        className="px-3 py-2 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] font-bold text-xs rounded-lg transition-colors cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -481,10 +481,10 @@ export default function OrderHistoryDrawer({
 
             {/* Sales List */}
             {sales.length === 0 ? (
-              <div className="bg-slate-800/60 border border-dashed border-slate-700 rounded-xl p-8 text-center my-6 flex flex-col items-center">
-                <Receipt size={36} className="text-slate-500 mb-2" />
-                <h4 className="text-sm font-bold text-slate-300 mb-1">No Transactions Today</h4>
-                <p className="text-xs text-slate-400 max-w-xs">
+              <div className="bg-[#161416] border border-dashed border-[#383336] rounded-xl p-8 text-center my-6 flex flex-col items-center">
+                <Receipt size={36} className="text-[#adb5bd] mb-2" />
+                <h4 className="text-sm font-bold text-[#f8f9fa] mb-1">No Transactions Today</h4>
+                <p className="text-xs text-[#adb5bd] max-w-xs">
                   Ring up customer sales on the register to view receipt history and void bills here.
                 </p>
               </div>
@@ -501,31 +501,31 @@ export default function OrderHistoryDrawer({
                       key={sale.id}
                       className={`p-4 rounded-xl border transition-all ${
                         isVoided
-                          ? 'bg-slate-900/60 border-slate-800 opacity-60'
-                          : 'bg-slate-800/90 border-slate-700/80 shadow-xs'
+                          ? 'bg-[#0b090a] border-[#2b272a] opacity-60'
+                          : 'bg-[#161416] border-[#2b272a]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
                           <div className="flex items-center gap-2">
-                            <h4 className="text-sm font-black text-white font-mono">
+                            <h4 className="text-sm font-black text-[#f8f9fa] font-mono">
                               {sale.invoiceNo}
                             </h4>
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-black tracking-wide uppercase border ${
                                 isVoided
-                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                  : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                               }`}
                             >
                               {isVoided ? 'VOIDED / REFUNDED' : 'COMPLETED'}
                             </span>
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#221f21] border border-[#383336] text-[#ced4da]">
                               {sale.paymentType}
                             </span>
                           </div>
 
-                          <p className="text-xs text-slate-400 mt-1 flex items-center gap-2">
+                          <p className="text-xs text-[#adb5bd] mt-1 flex items-center gap-2">
                             <span className="flex items-center gap-1">
                               <Clock size={12} />
                               {new Date(sale.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
@@ -538,7 +538,7 @@ export default function OrderHistoryDrawer({
 
                           {/* Line items brief */}
                           {sale.items && sale.items.length > 0 && (
-                            <p className="text-[11px] text-slate-400 mt-1.5 line-clamp-1 italic">
+                            <p className="text-[11px] text-[#adb5bd] mt-1.5 line-clamp-1 italic">
                               {sale.items.map((i) => `${i.productName || i.name} (${i.quantity}x)`).join(', ')}
                             </p>
                           )}
@@ -546,7 +546,7 @@ export default function OrderHistoryDrawer({
 
                         {/* Amount & Void Button */}
                         <div className="flex flex-col items-end gap-2 shrink-0">
-                          <span className={`text-base font-black ${isVoided ? 'line-through text-slate-500' : 'text-emerald-400'}`}>
+                          <span className={`text-base font-black ${isVoided ? 'line-through text-[#6c757d]' : 'text-[#10b981]'}`}>
                             BHD {total.toFixed(3)}
                           </span>
 
@@ -555,7 +555,7 @@ export default function OrderHistoryDrawer({
                               type="button"
                               onClick={() => setConfirmSale(sale)}
                               disabled={voidingSaleId === sale.id}
-                              className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs cursor-pointer shadow-md transition-all flex items-center gap-1.5"
+                              className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs cursor-pointer transition-all flex items-center gap-1.5"
                               title="Void Bill & Restore Inventory (Requires Manager PIN)"
                             >
                               <Ban size={13} />
@@ -573,7 +573,7 @@ export default function OrderHistoryDrawer({
                                   items: sale.items || []
                                 });
                               }}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white font-bold text-[11px] cursor-pointer transition-colors flex items-center gap-1"
+                              className="px-2.5 py-1.5 rounded-lg bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] hover:text-[#f8f9fa] font-bold text-[11px] cursor-pointer transition-colors flex items-center gap-1"
                               title="Reprint Credit Note"
                             >
                               <PrinterIcon size={12} />

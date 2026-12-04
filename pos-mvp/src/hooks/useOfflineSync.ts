@@ -1,5 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getOfflineSales, markOfflineSalesSynced, getOfflineSalesCount, getOfflineKhataSettlementsCount } from '../utils/nativeDb';
+import {
+  getOfflineSales,
+  markOfflineSalesSynced,
+  getOfflineSalesCount,
+  getOfflineKhataSettlements,
+  getOfflineKhataSettlementsCount,
+  markOfflineKhataSettlementSynced,
+  getOfflineKhataEvents
+} from '../utils/nativeDb';
 import { syncOfflineKhataEvents, syncOfflineKhataSettlements } from '../utils/offlineSync';
 import { generateCompliantInvoiceNumber } from '../utils/nbrInvoice';
 import { getManagerPin } from '../utils/authUtils';
@@ -37,8 +45,10 @@ export function useOfflineSync(apiBaseUrl?: string) {
 
   const updatePendingCount = useCallback(async () => {
     try {
-      const salesCount = await getOfflineSalesCount();
-      const settlementsCount = await getOfflineKhataSettlementsCount();
+      const [salesCount, settlementsCount] = await Promise.all([
+        getOfflineSalesCount(),
+        getOfflineKhataSettlementsCount()
+      ]);
       const prods = getPendingProducts();
       setPendingCount(salesCount + settlementsCount + prods.length);
     } catch {
@@ -46,13 +56,42 @@ export function useOfflineSync(apiBaseUrl?: string) {
     }
   }, [getPendingProducts]);
 
-  // Drain offline sales & products queue to Master Server
+  const getQueueDetails = useCallback(async () => {
+    const [sales, settlements, khataEvents] = await Promise.all([
+      getQueue(),
+      getOfflineKhataSettlements(),
+      getOfflineKhataEvents()
+    ]);
+    const products = getPendingProducts();
+    return { sales, settlements, products, khataEvents };
+  }, [getQueue, getPendingProducts]);
+
+  const dismissQueueItem = useCallback(async (kind: 'sale' | 'settlement' | 'product', id: string) => {
+    if (!id) return;
+    if (kind === 'sale') {
+      await markOfflineSalesSynced([id]);
+    } else if (kind === 'settlement') {
+      await markOfflineKhataSettlementSynced(id);
+    } else if (kind === 'product') {
+      try {
+        const remaining = getPendingProducts().filter((p: any) => (p.id || p.barcode || p.name) !== id);
+        localStorage.setItem('askar_pending_products', JSON.stringify(remaining));
+      } catch {}
+    }
+    await updatePendingCount();
+  }, [getPendingProducts, updatePendingCount]);
+
+  // Drain offline sales, settlements & products queue to Master Server
   const drainQueue = useCallback(async () => {
     if (isDrainingRef.current) return;
-    const queue = await getQueue();
+    const [queue, settlementsCount, khataEvents] = await Promise.all([
+      getQueue(),
+      getOfflineKhataSettlementsCount(),
+      getOfflineKhataEvents()
+    ]);
     const pendingProds = getPendingProducts();
 
-    if (queue.length === 0 && pendingProds.length === 0) {
+    if (queue.length === 0 && pendingProds.length === 0 && settlementsCount === 0 && khataEvents.length === 0) {
       setPendingCount(0);
       return { success: true, processed: 0 };
     }
@@ -117,9 +156,16 @@ export function useOfflineSync(apiBaseUrl?: string) {
 
       for (const base of targetCandidates) {
         try {
+          const syncHeaders: Record<string, string> = {
+            'Content-Type': 'application/json',
+            'x-pos-client': 'store-pos'
+          };
+          const pin = getManagerPin();
+          if (pin) syncHeaders['x-manager-pin'] = pin;
+
           const response = await fetch(`${base}/api/sync/sales`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: syncHeaders,
             body: JSON.stringify({ sales: normalizedSales }),
             signal: AbortSignal.timeout(6000)
           });
@@ -130,10 +176,13 @@ export function useOfflineSync(apiBaseUrl?: string) {
             const syncedIds = normalizedSales.map(s => s.id);
             await markOfflineSalesSynced(syncedIds);
             setLastDrainTime(new Date());
-            processedCount = resData.processed || normalizedSales.length;
+            processedCount += resData.processed || normalizedSales.length;
             console.log(`🟢 [useOfflineSync] Successfully drained offline queue (${processedCount} sales) to ${base}`);
             success = true;
             break;
+          } else {
+            const errTxt = await response.text().catch(() => '');
+            setLastError(`Sales sync HTTP ${response.status}: ${errTxt.slice(0, 120)}`);
           }
         } catch (err: any) {
           setLastError(err?.message || 'Sync network error');
@@ -159,8 +208,9 @@ export function useOfflineSync(apiBaseUrl?: string) {
               body: JSON.stringify(item.payload || item),
               signal: AbortSignal.timeout(4000)
             });
-            if (pRes.ok) {
+            if (pRes.ok || pRes.status === 409) {
               sent = true;
+              processedCount++;
               console.log('✅ [useOfflineSync] Drained pending offline product:', item.payload?.name || item.name);
               break;
             }
@@ -175,15 +225,23 @@ export function useOfflineSync(apiBaseUrl?: string) {
       } catch {}
     }
 
-    await updatePendingCount();
-
-    // Also trigger asynchronous CRDT Khata offline queue synchronization (charges & settlements)
-    syncOfflineKhataEvents().catch((err) => {
+    // 3. CRDT Khata offline synchronization (charges & settlements) - await before recalculating badge
+    try {
+      const kRes = await syncOfflineKhataEvents();
+      processedCount += kRes?.processed || 0;
+    } catch (err) {
       console.warn('⚠️ [useOfflineSync] Background Khata sync error:', err);
-    });
-    syncOfflineKhataSettlements().catch((err) => {
+    }
+
+    try {
+      const sRes = await syncOfflineKhataSettlements();
+      processedCount += sRes?.processed || 0;
+      if (sRes?.success) success = true;
+    } catch (err) {
       console.warn('⚠️ [useOfflineSync] Background Khata settlements sync error:', err);
-    });
+    }
+
+    await updatePendingCount();
 
     isDrainingRef.current = false;
     setIsDraining(false);
@@ -226,7 +284,9 @@ export function useOfflineSync(apiBaseUrl?: string) {
     lastDrainTime,
     lastError,
     drainQueue,
-    updatePendingCount
+    updatePendingCount,
+    getQueueDetails,
+    dismissQueueItem
   };
 }
 

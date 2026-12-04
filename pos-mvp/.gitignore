@@ -42,6 +42,8 @@ dev.db*
 
 # Heavy tools, binary archives & temporary screenshots
 release/
+releases/
+backups/
 platform-tools/
 archives/
 scratch/
@@ -53,3 +55,6 @@ scratch/
 audit_report*
 master_audit*
 scratch_audit*
+
+.vercel
+.env*

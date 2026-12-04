@@ -11,6 +11,7 @@ export const useCheckoutProcessor = () => {
   const carts = useCartStore((s) => s.carts);
   const activeCartId = useCartStore((s) => s.activeCartId);
   const cart = useCartStore((s) => s.items as unknown as (CartItem & Product)[]);
+  const customer = useCartStore((s) => s.customer);
   const activeCart = useCartStore((s) => s.carts.find((c) => c.id === s.activeCartId) || s.carts[0]);
 
   // Memoized Bahrain NBR Tax Calculations using canonical .price, .qty, and .vatRate exclusively
@@ -87,11 +88,28 @@ export const useCheckoutProcessor = () => {
     useCartStore.getState().applyPriceOverride(indexOrId as any, newUnitPrice, discountLabel);
   };
 
+  const setCustomer = (updater: any, targetCartId?: string) => {
+    useCartStore.getState().setCustomer(updater, targetCartId);
+  };
+
+  const attachNfcCustomerSmart = (cust: any, options?: { allowOverwriteIfFull?: boolean }) => {
+    return useCartStore.getState().attachNfcCustomerSmart(cust, options);
+  };
+
+  const refreshCustomerAcrossCarts = (updatedCust: any) => {
+    useCartStore.getState().refreshCustomerAcrossCarts(updatedCust);
+  };
+
+  const updateCustomersAcrossCarts = (customerId: string, updater: (prev: any) => any) => {
+    useCartStore.getState().updateCustomersAcrossCarts(customerId, updater);
+  };
+
   return {
     cart,
     carts,
     activeCartId,
     activeCart,
+    customer,
     cartTotals,
     addItem,
     updateQuantity,
@@ -101,6 +119,10 @@ export const useCheckoutProcessor = () => {
     addNewTab,
     closeTab,
     setActiveCartId,
+    setCustomer,
+    attachNfcCustomerSmart,
+    refreshCustomerAcrossCarts,
+    updateCustomersAcrossCarts,
     applyPriceOverride
   };
 };

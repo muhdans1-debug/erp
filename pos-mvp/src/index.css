@@ -41,6 +41,15 @@ body {
   transform: translateZ(0);            /* Force GPU compositing layer */
 }
 
+.scroll-zone-x {
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;                 /* Dedicated horizontal finger swipe on touchscreen */
+  -webkit-overflow-scrolling: touch;   /* Momentum scroll on Android/iOS */
+  overscroll-behavior-x: contain;
+  transform: translateZ(0);
+}
+
 /* ══════════════════════════════════════════════════
    Scrollbar Hide Utility (Touch Scrolling Safe Zones)
    ══════════════════════════════════════════════════ */

@@ -114,56 +114,63 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 animate-in fade-in">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden border border-slate-100 flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in">
+      <div className="bg-[#0b090a] rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-[#2b272a] text-[#f8f9fa] flex flex-col">
         {/* Header */}
-        <div className="bg-red-50 p-4 flex justify-between items-center border-b border-red-100">
-          <h3 className="text-xl font-bold text-red-700 flex items-center gap-2">
-            <MinusCircle className="text-red-600" size={22} />
-            <span>Record Cash Out (Drawer Payout)</span>
-          </h3>
+        <div className="bg-[#161416] px-5 py-4 flex justify-between items-center border-b border-[#2b272a]">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#221f21] border border-[#383336] flex items-center justify-center text-[#f8f9fa]">
+              <MinusCircle size={18} />
+            </div>
+            <div>
+              <h3 className="text-base font-black text-[#f8f9fa] leading-tight">
+                Record Cash Out (Drawer Payout)
+              </h3>
+              <p className="text-[11px] text-[#adb5bd]">Register 01 • Instant Till Deduction</p>
+            </div>
+          </div>
           <button 
             onClick={onClose} 
-            className="text-red-500 hover:bg-red-100 p-2 rounded-full transition-colors cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
           >
-            <X size={20}/>
+            <X size={18}/>
           </button>
         </div>
 
         {feedback && (
-          <div className={`p-3 text-xs font-bold flex items-center gap-2 ${feedback.type === 'success' ? 'bg-emerald-50 text-emerald-800' : 'bg-red-50 text-red-800'}`}>
+          <div className={`p-3 text-xs font-bold flex items-center gap-2 border-b ${feedback.type === 'success' ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-rose-500/15 border-rose-500/35 text-rose-300'}`}>
             {feedback.type === 'success' ? <CheckCircle2 size={16} /> : <ShieldAlert size={16} />}
             <span>{feedback.message}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
           {/* Business vs Personal Toggle */}
           <div>
-            <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+            <label className="block text-[11px] font-black text-[#adb5bd] uppercase tracking-wider mb-1.5">
               Account Classification
             </label>
-            <div className="flex gap-2 p-1 bg-slate-100 rounded-xl">
+            <div className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#161416] border border-[#2b272a] rounded-xl">
               <button 
                 type="button" 
                 onClick={() => setFormData({ ...formData, type: 'BUSINESS', category: 'RENT' })} 
-                className={`flex-1 py-2.5 rounded-lg font-bold text-sm transition-all cursor-pointer ${
-                  formData.type === 'BUSINESS' ? 'bg-white shadow-sm text-slate-900 border border-slate-200' : 'text-slate-500 hover:text-slate-800'
+                className={`py-2.5 rounded-lg font-extrabold text-xs sm:text-sm transition-all cursor-pointer ${
+                  formData.type === 'BUSINESS' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-white'
                 }`}
               >
-                🏢 Business Expense
+                Business Expense
               </button>
               <button 
                 type="button" 
                 onClick={() => setFormData({ ...formData, type: 'PERSONAL', category: 'OWNER_DRAW' })} 
-                className={`flex-1 py-2.5 rounded-lg font-bold text-sm transition-all cursor-pointer ${
-                  formData.type === 'PERSONAL' ? 'bg-white shadow-sm text-slate-900 border border-slate-200' : 'text-slate-500 hover:text-slate-800'
+                className={`py-2.5 rounded-lg font-extrabold text-xs sm:text-sm transition-all cursor-pointer ${
+                  formData.type === 'PERSONAL' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-white'
                 }`}
               >
-                👤 Personal Draw
+                Personal Draw
               </button>
             </div>
-            <p className="text-[11px] text-slate-400 mt-1">
+            <p className="text-[11px] text-[#6c757d] mt-1.5">
               {formData.type === 'BUSINESS' 
                 ? 'Counts as shop operating cost against Gross Profit.' 
                 : 'Tracks owner cash withdrawals without skewing business operating profit.'}
@@ -172,11 +179,11 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
 
           {/* Category Dropdown */}
           <div>
-            <label className="block font-bold text-slate-700 text-sm mb-1">Category</label>
+            <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider mb-1.5">Category</label>
             <select 
               value={formData.category} 
               onChange={e => setFormData({ ...formData, category: e.target.value })}
-              className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold outline-none focus:border-red-500 focus:ring-1 focus:ring-red-400"
+              className="w-full p-3 bg-[#161416] border border-[#383336] text-[#f8f9fa] rounded-xl text-sm font-bold outline-none focus:border-[#f8f9fa]"
             >
               {formData.type === 'BUSINESS' ? (
                 <>
@@ -185,7 +192,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
                   <option value="SALARY">Staff Salary</option>
                   <option value="MAINTENANCE">Shop Maintenance</option>
                   <option value="SUPPLIER">Supplier Cash Payment</option>
-                  <option value="PACKAGING">Packaging & Bags</option>
+                  <option value="PACKAGING">Packaging &amp; Bags</option>
                   <option value="MUNICIPAL">Municipal Fees</option>
                   <option value="MISC_BUSINESS">Miscellaneous Shop Expense</option>
                 </>
@@ -204,9 +211,9 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
 
           {/* Amount in BD */}
           <div>
-            <label className="block font-bold text-slate-700 text-sm mb-1">Amount (BD)</label>
+            <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider mb-1.5">Amount (BD)</label>
             <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-bold font-mono text-lg">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#adb5bd] font-bold font-mono text-lg">
                 BD
               </span>
               <input 
@@ -216,7 +223,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
                 required 
                 value={formData.amount} 
                 onChange={e => setFormData({ ...formData, amount: e.target.value })} 
-                className="w-full text-2xl font-black pl-12 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl outline-none focus:border-red-500 focus:ring-1 focus:ring-red-400 text-red-600 font-mono" 
+                className="w-full text-2xl font-black pl-12 pr-4 py-3 bg-[#161416] border border-[#383336] rounded-xl outline-none focus:border-rose-500 text-rose-400 font-mono placeholder-[#6c757d]" 
                 placeholder="0.000" 
               />
             </div>
@@ -224,13 +231,13 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
 
           {/* Optional Description */}
           <div>
-            <label className="block font-bold text-slate-700 text-sm mb-1">Description / Notes</label>
+            <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider mb-1.5">Description / Notes</label>
             <input 
               type="text" 
               value={formData.description} 
               onChange={e => setFormData({ ...formData, description: e.target.value })} 
-              className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:border-red-500" 
-              placeholder="e.g. Home electricity bill for October" 
+              className="w-full p-3 bg-[#161416] border border-[#383336] text-[#f8f9fa] placeholder-[#6c757d] rounded-xl text-sm outline-none focus:border-[#f8f9fa]" 
+              placeholder="e.g. Almarai fresh milk cash delivery payout" 
             />
           </div>
 
@@ -238,9 +245,9 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
           <button 
             type="submit" 
             disabled={loading}
-            className="w-full h-14 bg-red-600 hover:bg-red-700 text-white font-bold text-lg rounded-xl active:scale-95 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-50"
+            className="w-full h-14 bg-[#dc2626] hover:bg-red-500 text-white font-black text-base rounded-xl active:scale-[0.99] transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-50"
           >
-            <Banknote size={22} />
+            <Banknote size={20} />
             <span>{loading ? 'Recording...' : 'Take Cash from Drawer'}</span>
           </button>
         </form>

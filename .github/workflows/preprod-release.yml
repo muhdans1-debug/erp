@@ -1,0 +1,48 @@
+name: Askar ERP Pre-Production Release Gate
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  verify-release:
+    name: Build, Lint & Math Invariants
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Verify posMath financial & VAT invariants
+        run: node pos-mvp/tests/unit/posmath_invariants.mjs
+
+      - name: Run SQLite retail SLA benchmark
+        run: npm --prefix pos-mvp run benchmark:pos
+
+      - name: Typecheck & build pos-mvp
+        run: npm --prefix pos-mvp run build
+
+      - name: Typecheck askar-edge-api
+        run: npm --prefix askar-edge-api run build
+
+      - name: Lint & build askar-admin-dashboard
+        run: |
+          npm --prefix askar-admin-dashboard run lint
+          npm --prefix askar-admin-dashboard run build
+
+      - name: Lint & build askar-khata-pwa
+        run: |
+          npm --prefix askar-khata-pwa run lint
+          npm --prefix askar-khata-pwa run build

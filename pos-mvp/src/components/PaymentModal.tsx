@@ -36,6 +36,7 @@ import { DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
 import { getRegionalIsoString, getSynchronizedDate } from '../utils/time';
 import { saveRecentSale } from '../services/recentSalesService';
 import { safeUUID } from '../utils/idUtils';
+import { calcChangeDue } from '../utils/posMath';
 
 export interface PaymentItem {
   id: string;
@@ -157,7 +158,6 @@ export default function PaymentModal({
     return () => window.removeEventListener('pos-printer-config-changed', handlePrinterCfg);
   }, []);
 
-  const [copiedMobile, setCopiedMobile] = useState(false);
   const [copiedIban, setCopiedIban] = useState(false);
 
   useEffect(() => {
@@ -235,13 +235,15 @@ export default function PaymentModal({
     }
   }, [isOpen, initialMethod]);
 
-  // Cash Tendered & Change Calculations
+  // Cash Tendered & Change Calculations using Unified posMath Engine
   const parsedTender = parseFloat(cashTendered);
-  const activeTendered = selectedMethod === 'CASH'
+  const tenderInput = selectedMethod === 'CASH'
     ? (cashTendered.trim() !== '' && !isNaN(parsedTender) ? parsedTender : tenderedAmount)
     : totalAmount;
-  const changeDue = activeTendered > totalAmount ? activeTendered - totalAmount : 0;
-  const isShort = selectedMethod === 'CASH' && activeTendered < totalAmount && cashTendered.trim() !== '';
+  const tenderCalc = calcChangeDue(tenderInput, totalAmount);
+  const activeTendered = tenderCalc.tenderedAmount;
+  const changeDue = tenderCalc.changeDue;
+  const isShort = selectedMethod === 'CASH' && tenderCalc.isShort && cashTendered.trim() !== '';
 
   if (!isOpen) return null;
 
@@ -678,12 +680,13 @@ export default function PaymentModal({
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.75)',
+        backgroundColor: 'rgba(0, 0, 0, 0.78)',
+        backdropFilter: 'blur(4px)',
         zIndex: 99999,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px',
+        padding: '14px',
         fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
       }}
     >
@@ -754,70 +757,76 @@ export default function PaymentModal({
       <div
         className="no-print"
         style={{
-          backgroundColor: '#0f172a',
-          color: '#f8fafc',
-          borderRadius: '20px',
+          backgroundColor: '#0b090a',
+          color: '#f8f9fa',
+          borderRadius: '22px',
           width: '100%',
-          maxWidth: completedSale ? '480px' : '620px',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.1)',
+          maxWidth: completedSale ? '500px' : '780px',
+          border: '1px solid #2b272a',
+          boxShadow: '0 28px 64px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.06)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          maxHeight: '94vh',
-          transition: 'all 0.25s ease',
+          maxHeight: '95vh',
+          transition: 'all 0.2s ease',
         }}
       >
         {/* MODAL HEADER */}
         <div
           style={{
-            padding: '16px 20px',
-            backgroundColor: selectedMethod === 'BENEFIT_PAY' ? '#991b1b' : '#1e293b',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
+            padding: '13px 22px',
+            backgroundColor: '#161416',
+            borderBottom: '1px solid #2b272a',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             transition: 'background-color 0.2s ease',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
             <div
               style={{
-                width: '42px',
-                height: '42px',
-                borderRadius: '12px',
-                backgroundColor: selectedMethod === 'BENEFIT_PAY' ? '#dc2626' : '#334155',
+                width: '44px',
+                height: '44px',
+                borderRadius: '13px',
+                backgroundColor:
+                  selectedMethod === 'BENEFIT_PAY'
+                    ? 'rgba(253, 29, 29, 0.16)'
+                    : selectedMethod === 'CARD'
+                      ? '#27272a'
+                      : '#221f21',
+                border: `1px solid ${selectedMethod === 'BENEFIT_PAY' ? 'rgba(253, 29, 29, 0.45)' : selectedMethod === 'CARD' ? '#52525b' : '#383336'}`,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.25)',
               }}
             >
-              {selectedMethod === 'BENEFIT_PAY' && <Smartphone size={24} color="#ffffff" />}
-              {selectedMethod === 'CASH' && <Banknote size={24} color="#34d399" />}
-              {selectedMethod === 'CARD' && <CreditCard size={24} color="#60a5fa" />}
+              {selectedMethod === 'BENEFIT_PAY' && <Smartphone size={23} color="#FD1D1D" />}
+              {selectedMethod === 'CASH' && <Banknote size={23} color="#10b981" />}
+              {selectedMethod === 'CARD' && <CreditCard size={23} color="#d4d4d8" />}
             </div>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h2 style={{ fontSize: '18px', fontWeight: 'bold', margin: 0, color: '#ffffff' }}>
+                <h2 style={{ fontSize: '19px', fontWeight: 900, margin: 0, color: '#f8f9fa', letterSpacing: '-0.01em' }}>
                   {completedSale ? 'Payment Receipt' : 'Checkout & Payment'}
                 </h2>
-                {selectedMethod === 'BENEFIT_PAY' && (
+                {selectedMethod === 'BENEFIT_PAY' && !completedSale && (
                   <span
                     style={{
-                      backgroundColor: '#ef4444',
+                      backgroundColor: '#FD1D1D',
                       color: '#ffffff',
                       fontSize: '10px',
-                      fontWeight: '800',
-                      padding: '2px 6px',
-                      borderRadius: '4px',
-                      letterSpacing: '0.5px',
+                      fontWeight: 900,
+                      padding: '2px 7px',
+                      borderRadius: '5px',
+                      letterSpacing: '0.06em',
                     }}
                   >
                     FAWRI+
                   </span>
                 )}
               </div>
-              <p style={{ fontSize: '12px', margin: '2px 0 0 0', color: '#e2e8f0', opacity: 0.85 }}>
+              <p style={{ fontSize: '12.5px', margin: '2px 0 0 0', color: '#adb5bd' }}>
                 {completedSale
                   ? `Invoice ${completedSale.invoiceNo} successfully finalized`
                   : 'Select payment method and present details to customer'}
@@ -828,23 +837,24 @@ export default function PaymentModal({
           <button
             onClick={onClose}
             style={{
-              backgroundColor: 'transparent',
-              border: 'none',
-              color: '#cbd5e1',
+              backgroundColor: '#221f21',
+              border: '1px solid #383336',
+              color: '#adb5bd',
               cursor: 'pointer',
-              padding: '6px',
-              borderRadius: '8px',
+              width: '38px',
+              height: '38px',
+              borderRadius: '10px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
             }}
           >
-            <X size={20} />
+            <X size={19} />
           </button>
         </div>
 
         {/* MODAL BODY */}
-        <div style={{ padding: '20px', overflowY: 'auto', flex: 1 }}>
+        <div style={{ padding: '14px 22px 16px', overflowY: 'auto', flex: 1, backgroundColor: '#0b090a' }}>
           {completedSale ? (
             /* VIEW 1: SUCCESS CONFIRMATION & PRINT ACTION */
             <div>
@@ -1123,140 +1133,162 @@ export default function PaymentModal({
                   display: 'grid',
                   gridTemplateColumns: 'repeat(3, 1fr)',
                   gap: '8px',
-                  backgroundColor: '#1e293b',
-                  padding: '6px',
+                  backgroundColor: '#161416',
+                  border: '1px solid #2b272a',
+                  padding: '5px',
                   borderRadius: '14px',
-                  marginBottom: '20px',
+                  marginBottom: '12px',
                 }}
               >
                 <button
                   type="button"
                   onClick={() => setSelectedMethod('BENEFIT_PAY')}
                   style={{
-                    backgroundColor: selectedMethod === 'BENEFIT_PAY' ? '#dc2626' : 'transparent',
-                    color: '#ffffff',
+                    height: '48px',
+                    backgroundColor: selectedMethod === 'BENEFIT_PAY' ? '#FD1D1D' : 'transparent',
+                    color: selectedMethod === 'BENEFIT_PAY' ? '#ffffff' : '#adb5bd',
                     border: 'none',
                     borderRadius: '10px',
-                    padding: '10px 6px',
-                    fontWeight: 'bold',
-                    fontSize: '13px',
+                    fontWeight: 900,
+                    fontSize: '14px',
+                    letterSpacing: '0.02em',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: '6px',
+                    gap: '8px',
                     cursor: 'pointer',
-                    boxShadow: selectedMethod === 'BENEFIT_PAY' ? '0 4px 12px rgba(220, 38, 38, 0.3)' : 'none',
+                    boxShadow: selectedMethod === 'BENEFIT_PAY' ? '0 4px 16px rgba(253, 29, 29, 0.36)' : 'none',
                     transition: 'all 0.15s ease',
                   }}
                 >
-                  <Smartphone size={16} />
-                  <span>BenefitPay</span>
+                  <Smartphone size={17} />
+                  <span>BENEFIT PAY</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSelectedMethod('CASH')}
                   style={{
-                    backgroundColor: selectedMethod === 'CASH' ? '#059669' : 'transparent',
-                    color: '#ffffff',
+                    height: '48px',
+                    backgroundColor: selectedMethod === 'CASH' ? '#10b981' : 'transparent',
+                    color: selectedMethod === 'CASH' ? '#ffffff' : '#adb5bd',
                     border: 'none',
                     borderRadius: '10px',
-                    padding: '10px 6px',
-                    fontWeight: 'bold',
-                    fontSize: '13px',
+                    fontWeight: 900,
+                    fontSize: '14px',
+                    letterSpacing: '0.02em',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: '6px',
+                    gap: '8px',
                     cursor: 'pointer',
-                    boxShadow: selectedMethod === 'CASH' ? '0 4px 12px rgba(5, 150, 105, 0.3)' : 'none',
+                    boxShadow: selectedMethod === 'CASH' ? '0 4px 14px rgba(16, 185, 129, 0.3)' : 'none',
                     transition: 'all 0.15s ease',
                   }}
                 >
-                  <Banknote size={16} />
-                  <span>Cash</span>
+                  <Banknote size={17} />
+                  <span>CASH</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSelectedMethod('CARD')}
                   style={{
-                    backgroundColor: selectedMethod === 'CARD' ? '#2563eb' : 'transparent',
-                    color: '#ffffff',
-                    border: 'none',
+                    height: '48px',
+                    backgroundColor: selectedMethod === 'CARD' ? '#52525b' : 'transparent',
+                    color: selectedMethod === 'CARD' ? '#f8f9fa' : '#adb5bd',
+                    border: selectedMethod === 'CARD' ? '1px solid #71717a' : '1px solid transparent',
                     borderRadius: '10px',
-                    padding: '10px 6px',
-                    fontWeight: 'bold',
-                    fontSize: '13px',
+                    fontWeight: 900,
+                    fontSize: '14px',
+                    letterSpacing: '0.02em',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: '6px',
+                    gap: '8px',
                     cursor: 'pointer',
-                    boxShadow: selectedMethod === 'CARD' ? '0 4px 12px rgba(37, 99, 235, 0.3)' : 'none',
+                    boxShadow: selectedMethod === 'CARD' ? '0 4px 14px rgba(82, 82, 91, 0.35)' : 'none',
                     transition: 'all 0.15s ease',
                   }}
                 >
-                  <CreditCard size={16} />
-                  <span>Card POS</span>
+                  <CreditCard size={17} />
+                  <span>CARD</span>
                 </button>
               </div>
 
-              {/* METHOD TAB A: BENEFITPAY (FAWRI+ DYNAMIC QR) */}
+              {/* METHOD TAB A: BENEFIT PAY (FAWRI+ DYNAMIC QR — 2-COL NON-SCROLLING) */}
               {selectedMethod === 'BENEFIT_PAY' && (
-                <div>
-                  <div
-                    style={{
-                      backgroundColor: '#1e293b',
-                      borderRadius: '16px',
-                      padding: '20px',
-                      border: '1px solid #334155',
-                      textAlign: 'center',
-                      position: 'relative',
-                    }}
-                  >
-                    {/* BENEFITPAY OWNER ACCOUNT BANNER */}
+                <div
+                  style={{
+                    backgroundColor: '#161416',
+                    borderRadius: '18px',
+                    padding: '18px',
+                    border: '1px solid #2b272a',
+                    display: 'grid',
+                    gridTemplateColumns: '275px 1fr',
+                    gap: '18px',
+                    alignItems: 'center',
+                  }}
+                >
+                  {/* LEFT: QR PANEL */}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                    <div
+                      style={{
+                        backgroundColor: '#ffffff',
+                        padding: '12px',
+                        borderRadius: '16px',
+                        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.48)',
+                      }}
+                    >
+                      <QRCodeSVG
+                        value={qrPayload}
+                        size={215}
+                        level="M"
+                        includeMargin={true}
+                        fgColor="#000000"
+                        bgColor="#ffffff"
+                      />
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#adb5bd', textAlign: 'center', lineHeight: 1.35 }}>
+                      امسح رمز الاستجابة السريعة للدفع عبر تطبيق بنفت بي
+                    </div>
+                  </div>
+
+                  {/* RIGHT: FAWRI+ ACCOUNT & AMOUNT */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '11px' }}>
                     <div
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        fontSize: '11px',
-                        color: '#94a3b8',
-                        marginBottom: '14px',
-                        padding: '10px 14px',
-                        backgroundColor: '#0f172a',
+                        padding: '10px 12px',
+                        backgroundColor: '#0b090a',
                         borderRadius: '10px',
-                        border: '1px solid #334155',
+                        border: '1px solid #2b272a',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', textAlign: 'left' }}>
-                        <span style={{ fontSize: '18px' }}>🇧🇭</span>
-                        <div>
-                          <div style={{ fontSize: '10px', color: '#94a3b8', fontWeight: 600, textTransform: 'uppercase' }}>
-                            {benefitConfig.accountType === 'MOBILE_FAWRI'
-                              ? 'Owner Fawri+ Mobile:'
-                              : 'Fawri+ Merchant ID:'}
-                          </div>
-                          <div style={{ fontSize: '13px', fontWeight: 800, color: '#38bdf8', fontFamily: 'monospace' }}>
-                            {benefitConfig.accountType === 'MOBILE_FAWRI'
-                              ? (benefitConfig.mobileNumber || 'Not Set')
-                              : (benefitConfig.merchantId || 'Not Set')}
-                          </div>
+                      <div>
+                        <div style={{ fontSize: '10px', color: '#adb5bd', fontWeight: 800, textTransform: 'uppercase' }}>
+                          {benefitConfig.accountType === 'MOBILE_FAWRI' ? 'Owner Fawri+ Mobile' : 'Fawri+ Merchant ID'}
+                        </div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#f8f9fa', fontFamily: 'monospace', marginTop: '2px' }}>
+                          {benefitConfig.accountType === 'MOBILE_FAWRI'
+                            ? (benefitConfig.mobileNumber || 'Not Set')
+                            : (benefitConfig.merchantId || 'Not Set')}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setShowBenefitConfigModal(true)}
                         style={{
-                          backgroundColor: '#1e293b',
-                          border: '1px solid #475569',
-                          color: '#38bdf8',
-                          fontSize: '11px',
-                          fontWeight: 'bold',
+                          backgroundColor: '#221f21',
+                          border: '1px solid #383336',
+                          color: '#f8f9fa',
+                          fontSize: '11.5px',
+                          fontWeight: 800,
                           display: 'flex',
                           alignItems: 'center',
-                          gap: '4px',
+                          gap: '5px',
                           padding: '6px 10px',
                           borderRadius: '8px',
                           cursor: 'pointer',
@@ -1267,140 +1299,87 @@ export default function PaymentModal({
                       </button>
                     </div>
 
-                    {/* TOTAL TO PAY PROMINENT BANNER */}
-                    <div style={{ marginBottom: '14px' }}>
-                      <div style={{ fontSize: '12px', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                        Scan & Pay via BenefitPay
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '32px',
-                          fontWeight: '800',
-                          color: '#ef4444',
-                          letterSpacing: '-0.5px',
-                          margin: '4px 0',
-                        }}
-                      >
+                    <div
+                      style={{
+                        backgroundColor: '#0b090a',
+                        border: '1px solid #2b272a',
+                        borderRadius: '12px',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <span style={{ fontSize: '11px', fontWeight: 800, color: '#adb5bd', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                        Scan &amp; Pay Total
+                      </span>
+                      <span style={{ fontSize: '30px', fontWeight: 900, color: '#FD1D1D', fontFamily: 'monospace' }}>
                         BD {totalAmount.toFixed(3)}
-                      </div>
-                      <div style={{ fontSize: '11px', color: '#64748b' }}>
-                        امسح رمز الاستجابة السريعة للدفع عبر تطبيق بنفت بي
-                      </div>
+                      </span>
                     </div>
 
                     {/* QR FORMAT SELECTOR PILLS */}
-                    <div style={{ display: 'flex', justifyContent: 'center', gap: '6px', marginBottom: '12px' }}>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         onClick={() => setQrFormat('BENEFIT_JSON')}
                         style={{
-                          backgroundColor: qrFormat === 'BENEFIT_JSON' ? '#dc2626' : '#0f172a',
+                          backgroundColor: qrFormat === 'BENEFIT_JSON' ? '#FD1D1D' : '#221f21',
                           color: '#ffffff',
-                          border: qrFormat === 'BENEFIT_JSON' ? '1px solid #ef4444' : '1px solid #334155',
+                          border: qrFormat === 'BENEFIT_JSON' ? '1px solid #ff5252' : '1px solid #383336',
                           borderRadius: '8px',
-                          padding: '4px 10px',
+                          padding: '5px 10px',
                           fontSize: '11px',
-                          fontWeight: 700,
+                          fontWeight: 800,
                           cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px',
                         }}
                       >
-                        <span>⚡ BenefitPay App (IBAN)</span>
+                        ⚡ BenefitPay App (IBAN)
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setQrFormat('RAW_IBAN')}
                         style={{
-                          backgroundColor: qrFormat === 'RAW_IBAN' ? '#2563eb' : '#0f172a',
+                          backgroundColor: qrFormat === 'RAW_IBAN' ? '#FD1D1D' : '#221f21',
                           color: '#ffffff',
-                          border: qrFormat === 'RAW_IBAN' ? '1px solid #3b82f6' : '1px solid #334155',
+                          border: qrFormat === 'RAW_IBAN' ? '1px solid #ff5252' : '1px solid #383336',
                           borderRadius: '8px',
-                          padding: '4px 10px',
+                          padding: '5px 10px',
                           fontSize: '11px',
-                          fontWeight: 700,
+                          fontWeight: 800,
                           cursor: 'pointer',
                         }}
                       >
-                        <span>Raw IBAN</span>
+                        Raw IBAN
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setQrFormat('EMV_MERCHANT')}
                         style={{
-                          backgroundColor: qrFormat === 'EMV_MERCHANT' ? '#059669' : '#0f172a',
+                          backgroundColor: qrFormat === 'EMV_MERCHANT' ? '#FD1D1D' : '#221f21',
                           color: '#ffffff',
-                          border: qrFormat === 'EMV_MERCHANT' ? '1px solid #10b981' : '1px solid #334155',
+                          border: qrFormat === 'EMV_MERCHANT' ? '1px solid #ff5252' : '1px solid #383336',
                           borderRadius: '8px',
-                          padding: '4px 10px',
+                          padding: '5px 10px',
                           fontSize: '11px',
-                          fontWeight: 700,
+                          fontWeight: 800,
                           cursor: 'pointer',
                         }}
                       >
-                        <span>EMVCo QRCPS</span>
+                        EMVCo QRCPS
                       </button>
                     </div>
 
-                    {/* DYNAMIC QR CODE DISPLAY */}
-                    <div
-                      style={{
-                        backgroundColor: '#ffffff',
-                        display: 'inline-block',
-                        padding: '14px',
-                        borderRadius: '16px',
-                        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-                        marginBottom: '10px',
-                      }}
-                    >
-                      <QRCodeSVG
-                        value={qrPayload}
-                        size={256}
-                        level="M"
-                        includeMargin={true}
-                        fgColor="#000000"
-                        bgColor="#ffffff"
-                      />
-                    </div>
-
-                    {/* OWNER BENEFICIARY DETAILS */}
-                    <div style={{ marginBottom: '12px' }}>
-                      <div style={{ fontSize: '14px', fontWeight: 800, color: '#f1f5f9' }}>
+                    {/* BENEFICIARY DETAILS */}
+                    <div style={{ fontSize: '12px', color: '#adb5bd', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                      <div style={{ fontSize: '13.5px', fontWeight: 900, color: '#f8f9fa' }}>
                         {benefitConfig.merchantName || 'layali sbi'}
                       </div>
-                      {benefitConfig.accountType === 'MOBILE_FAWRI' ? (
-                        benefitConfig.mobileNumber && (
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '3px' }}>
-                            <span style={{ fontSize: '13px', color: '#34d399', fontWeight: 700, fontFamily: 'monospace' }}>
-                              Fawri+ Mobile: {benefitConfig.mobileNumber}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(benefitConfig.mobileNumber || '');
-                                setCopiedMobile(true);
-                                setTimeout(() => setCopiedMobile(false), 2000);
-                              }}
-                              style={{ background: 'none', border: 'none', color: copiedMobile ? '#34d399' : '#94a3b8', cursor: 'pointer', padding: '2px' }}
-                              title="Copy Mobile Number"
-                            >
-                              {copiedMobile ? <Check size={13} /> : <Copy size={13} />}
-                            </button>
-                          </div>
-                        )
-                      ) : (
-                        <div style={{ fontSize: '12px', color: '#38bdf8', fontWeight: 700, fontFamily: 'monospace', marginTop: '3px' }}>
-                          Merchant ID: {benefitConfig.merchantId || '97300182'} • Terminal: {benefitConfig.branchId || 'POS-01'}
-                        </div>
-                      )}
                       {benefitConfig.iban && (
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                          <span style={{ fontSize: '11px', color: '#94a3b8', fontFamily: 'monospace' }}>
-                            IBAN: {benefitConfig.iban}
-                          </span>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontFamily: 'monospace', fontSize: '11px' }}>
+                          <span>IBAN: {benefitConfig.iban}</span>
                           <button
                             type="button"
                             onClick={() => {
@@ -1408,85 +1387,43 @@ export default function PaymentModal({
                               setCopiedIban(true);
                               setTimeout(() => setCopiedIban(false), 2000);
                             }}
-                            style={{ background: 'none', border: 'none', color: copiedIban ? '#34d399' : '#94a3b8', cursor: 'pointer', padding: '2px' }}
+                            style={{ background: 'none', border: 'none', color: copiedIban ? '#34d399' : '#adb5bd', cursor: 'pointer', padding: '1px' }}
                             title="Copy IBAN"
                           >
                             {copiedIban ? <Check size={12} /> : <Copy size={12} />}
                           </button>
                         </div>
                       )}
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontFamily: 'monospace', fontSize: '11px' }}>
+                        <span>Ref: <strong style={{ color: '#f8f9fa' }}>{transactionRef}</strong></span>
+                        <button
+                          type="button"
+                          onClick={handleCopyRef}
+                          style={{ background: 'none', border: 'none', color: copiedRef ? '#34d399' : '#adb5bd', cursor: 'pointer', padding: '1px' }}
+                          title="Copy Reference"
+                        >
+                          {copiedRef ? <Check size={12} /> : <Copy size={12} />}
+                        </button>
+                      </div>
                     </div>
 
-                    {/* TRANSACTION REFERENCE STRIP */}
-                    <div
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        backgroundColor: '#0f172a',
-                        padding: '6px 12px',
-                        borderRadius: '8px',
-                        border: '1px solid #334155',
-                        fontSize: '11px',
-                        color: '#94a3b8',
-                      }}
-                    >
-                      <span>Fawri+ Ref:</span>
-                      <strong style={{ color: '#38bdf8' }}>{transactionRef}</strong>
-                      <button
-                        type="button"
-                        onClick={handleCopyRef}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          color: copiedRef ? '#34d399' : '#94a3b8',
-                          cursor: 'pointer',
-                          padding: '2px',
-                          display: 'flex',
-                          alignItems: 'center',
-                        }}
-                        title="Copy Reference"
-                      >
-                        {copiedRef ? <Check size={14} /> : <Copy size={14} />}
-                      </button>
-                    </div>
-
-                    {/* STATUS & CASHIER ACTION PROMPT */}
                     {webhookAutoSettled ? (
-                      <div
-                        style={{
-                          marginTop: '12px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: '6px',
-                          fontSize: '13px',
-                          fontWeight: 'bold',
-                          color: '#34d399',
-                        }}
-                      >
-                        <CheckCircle2 size={16} />
-                        <span>⚡ BenefitPay Fawri+ Confirmed! Printing receipt...</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', fontWeight: 800, color: '#34d399' }}>
+                        <CheckCircle2 size={15} />
+                        <span>BenefitPay Fawri+ Confirmed! Printing receipt...</span>
                       </div>
                     ) : (
                       <div
                         style={{
-                          marginTop: '12px',
-                          padding: '8px 12px',
-                          backgroundColor: 'rgba(56, 189, 248, 0.08)',
-                          border: '1px solid rgba(56, 189, 248, 0.2)',
-                          borderRadius: '8px',
+                          padding: '8px 10px',
+                          backgroundColor: 'rgba(253, 29, 29, 0.08)',
+                          border: '1px solid rgba(253, 29, 29, 0.28)',
+                          borderRadius: '9px',
                           fontSize: '11px',
-                          color: '#94a3b8',
-                          textAlign: 'center',
+                          color: '#ced4da',
                         }}
                       >
-                        <div style={{ color: '#38bdf8', fontWeight: 700, marginBottom: '2px' }}>
-                          📲 Customer scans with BenefitPay app & approves Fawri+ transfer
-                        </div>
-                        <div>
-                          Once customer confirms on their phone, tap <strong style={{ color: '#f1f5f9' }}>Confirm BenefitPay</strong> below to print receipt.
-                        </div>
+                        Once customer approves transfer in BenefitPay, tap <strong style={{ color: '#f8f9fa' }}>Confirm BenefitPay</strong> below.
                       </div>
                     )}
                   </div>
@@ -1495,11 +1432,11 @@ export default function PaymentModal({
 
               {/* METHOD TAB B: CASH */}
               {selectedMethod === 'CASH' && (
-                <div className="bg-slate-800 rounded-2xl p-6 border border-slate-700 text-center space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
-                    <div className="flex items-center gap-2 text-emerald-400">
-                      <Banknote size={28} />
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                <div className="bg-[#161416] rounded-2xl p-4 border border-[#2b272a] text-center space-y-3">
+                  <div className="flex items-center justify-between border-b border-[#2b272a] pb-2.5">
+                    <div className="flex items-center gap-2.5 text-[#10b981]">
+                      <Banknote size={26} />
+                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#adb5bd]">
                         Total Amount Due
                       </span>
                     </div>
@@ -1507,13 +1444,13 @@ export default function PaymentModal({
                       <button
                         type="button"
                         onClick={() => openCashDrawer({ reason: 'PAYMENT_MODAL_QUICK_POP' })}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-black transition active:scale-95 cursor-pointer shadow-xs"
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/45 text-xs font-black transition active:scale-95 cursor-pointer"
                         title="Open Sunmi Cash Drawer [F9]"
                       >
-                        <Coins size={14} className="text-amber-400" />
+                        <Coins size={14} className="text-amber-300" />
                         <span>Pop Drawer (F9)</span>
                       </button>
-                      <div className="font-mono text-3xl font-black text-emerald-400">
+                      <div className="font-mono text-3xl font-black text-[#10b981]">
                         BD {totalAmount.toFixed(3)}
                       </div>
                     </div>
@@ -1521,22 +1458,22 @@ export default function PaymentModal({
 
                   {/* Fitts's Law Quick Tender Buttons */}
                   <div>
-                    <div className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2 text-left">
+                    <div className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider mb-2.5 text-left">
                       Quick Denomination Tender
                     </div>
-                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
                       <button
                         type="button"
                         onClick={() => {
                           setCashTendered(totalAmount.toFixed(3));
                           setTenderedAmount(totalAmount);
                         }}
-                        className={`h-14 rounded-xl font-mono font-black text-xs flex flex-col items-center justify-center active:opacity-85 cursor-pointer border ${Math.abs(activeTendered - totalAmount) < 0.001 && cashTendered === totalAmount.toFixed(3)
-                          ? 'bg-emerald-600 text-white border-emerald-400 shadow-md ring-2 ring-emerald-400/40'
-                          : 'bg-slate-700/80 hover:bg-slate-700 text-slate-200 border-slate-600'
+                        className={`h-[62px] rounded-xl font-mono font-black text-xs flex flex-col items-center justify-center active:opacity-85 cursor-pointer border transition-all ${Math.abs(activeTendered - totalAmount) < 0.001 && cashTendered === totalAmount.toFixed(3)
+                          ? 'bg-[#10b981] text-white border-emerald-300 shadow-[0_6px_16px_rgba(16,185,129,0.25)] ring-2 ring-[#10b981]/35'
+                          : 'bg-[#221f21] hover:bg-[#2c282b] text-[#f8f9fa] border-[#383336]'
                           }`}
                       >
-                        <span className="text-[10px] font-sans font-bold text-emerald-200">EXACT</span>
+                        <span className="text-[10px] font-sans font-extrabold opacity-90">EXACT</span>
                         <span>BD {totalAmount.toFixed(3)}</span>
                       </button>
 
@@ -1550,12 +1487,12 @@ export default function PaymentModal({
                               setCashTendered(val.toFixed(3));
                               setTenderedAmount(val);
                             }}
-                            className={`h-14 rounded-xl font-mono font-black text-xs flex flex-col items-center justify-center active:opacity-85 cursor-pointer border ${isSelected
-                              ? 'bg-emerald-600 text-white border-emerald-400 shadow-md ring-2 ring-emerald-400/40'
-                              : 'bg-slate-700/80 hover:bg-slate-700 text-slate-200 border-slate-600'
+                            className={`h-[62px] rounded-xl font-mono font-black text-xs flex flex-col items-center justify-center active:opacity-85 cursor-pointer border transition-all ${isSelected
+                              ? 'bg-[#10b981] text-white border-emerald-300 shadow-[0_6px_16px_rgba(16,185,129,0.25)] ring-2 ring-[#10b981]/35'
+                              : 'bg-[#221f21] hover:bg-[#2c282b] text-[#f8f9fa] border-[#383336]'
                               }`}
                           >
-                            <span className="text-[10px] font-sans font-bold text-slate-400">NOTE</span>
+                            <span className="text-[10px] font-sans font-bold text-[#adb5bd]">NOTE</span>
                             <span>BD {val.toFixed(3)}</span>
                           </button>
                         );
@@ -1564,16 +1501,16 @@ export default function PaymentModal({
                   </div>
 
                   {/* Cash Tendered Input & Change Calculator */}
-                  <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-700/80 space-y-3">
-                    <label className="block text-slate-300 font-bold text-xs uppercase tracking-wider text-left">
+                  <div className="bg-[#0b090a] p-3 rounded-xl border border-[#2b272a] space-y-2.5">
+                    <label className="block text-[#adb5bd] font-bold text-xs uppercase tracking-wider text-left">
                       Amount Customer Handed You:
                     </label>
                     <div className="flex items-center gap-3">
-                      <span className="text-xl font-black text-emerald-400 font-mono">BHD</span>
+                      <span className="text-xl font-black text-[#10b981] font-mono">BHD</span>
                       <input
                         type="number"
                         step="0.050"
-                        className="w-full text-2xl font-mono font-black p-3 bg-slate-950 border-2 border-slate-700 rounded-xl text-white focus:border-emerald-500 focus:outline-hidden"
+                        className="w-full text-2xl font-mono font-black p-2.5 bg-[#161416] border-2 border-[#383336] rounded-xl text-[#f8f9fa] focus:border-[#10b981] focus:outline-hidden"
                         value={cashTendered}
                         onChange={(e) => {
                           setCashTendered(e.target.value);
@@ -1589,7 +1526,7 @@ export default function PaymentModal({
                             setCashTendered('');
                             setTenderedAmount(totalAmount);
                           }}
-                          className="px-3 py-2 text-slate-400 hover:text-white bg-slate-800 rounded-lg text-xs font-bold"
+                          className="px-3.5 py-2.5 text-[#f8f9fa] hover:bg-[#2d292c] bg-[#221f21] border border-[#383336] rounded-lg text-xs font-bold cursor-pointer"
                         >
                           Clear
                         </button>
@@ -1597,9 +1534,9 @@ export default function PaymentModal({
                     </div>
 
                     {/* Change Due Display */}
-                    <div className="mt-3 flex justify-between items-center p-4 bg-slate-950 rounded-xl border border-slate-800">
-                      <span className="text-base text-slate-300 font-bold">Change to Return:</span>
-                      <span className={`text-3xl font-mono font-extrabold ${changeDue > 0 ? 'text-emerald-400' : 'text-slate-500'}`}>
+                    <div className="mt-1.5 flex justify-between items-center p-2.5 bg-[#161416] rounded-xl border border-[#2b272a]">
+                      <span className="text-sm text-[#f8f9fa] font-bold">Change to Return:</span>
+                      <span className={`text-2xl font-mono font-black ${changeDue > 0 ? 'text-[#10b981]' : 'text-[#adb5bd]'}`}>
                         BHD {changeDue.toFixed(3)}
                       </span>
                     </div>
@@ -1613,34 +1550,55 @@ export default function PaymentModal({
                 </div>
               )}
 
-              {/* METHOD TAB C: CARD */}
+              {/* METHOD TAB C: CARD (GRAY) */}
               {selectedMethod === 'CARD' && (
                 <div
                   style={{
-                    backgroundColor: '#1e293b',
-                    borderRadius: '16px',
-                    padding: '24px',
-                    border: '1px solid #334155',
+                    backgroundColor: '#161416',
+                    borderRadius: '18px',
+                    padding: '28px 24px',
+                    border: '1px solid #2b272a',
                     textAlign: 'center',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '10px',
                   }}
                 >
-                  <CreditCard size={48} color="#3b82f6" style={{ margin: '0 auto 12px' }} />
-                  <div style={{ fontSize: '13px', color: '#94a3b8' }}>Card Terminal Charge:</div>
-                  <div style={{ fontSize: '36px', fontWeight: '800', color: '#3b82f6', margin: '4px 0 16px' }} className="font-mono">
+                  <div
+                    style={{
+                      width: '68px',
+                      height: '68px',
+                      borderRadius: '18px',
+                      backgroundColor: '#27272a',
+                      border: '1px solid #52525b',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#e4e4e7',
+                      marginBottom: '4px',
+                    }}
+                  >
+                    <CreditCard size={34} />
+                  </div>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: '#a1a1aa', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                    Card Terminal Charge
+                  </div>
+                  <div style={{ fontSize: '38px', fontWeight: 900, color: '#d4d4d8' }} className="font-mono">
                     BD {totalAmount.toFixed(3)}
                   </div>
-                  <div style={{ fontSize: '12px', color: '#cbd5e1' }}>
-                    Tap, insert, or swipe debit/credit card on the external bank terminal.
+                  <div style={{ fontSize: '12.5px', color: '#adb5bd', maxWidth: '400px' }}>
+                    Tap, insert, or swipe debit / credit card on the external bank POS terminal, then tap <strong style={{ color: '#f8f9fa' }}>Confirm Card Sale</strong> below.
                   </div>
                 </div>
               )}
 
               {/* PRINT TOGGLE & NETWORK SUNMI SELECTOR BAR */}
-              <div className="flex flex-col gap-2.5 p-3 bg-slate-800/80 rounded-xl border border-slate-700/80 mt-5">
+              <div className="flex flex-col gap-2 p-3 bg-[#161416] rounded-2xl border border-[#2b272a] mt-3">
                 <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Printer size={18} className={autoPrint ? 'text-emerald-400' : 'text-slate-400'} />
-                    <span className="text-xs font-bold text-slate-200">
+                  <div className="flex items-center gap-2.5">
+                    <Printer size={18} className="text-[#adb5bd]" />
+                    <span className="text-xs font-bold text-[#f8f9fa]">
                       Auto-Print 58mm Thermal Receipt
                     </span>
                   </div>
@@ -1652,22 +1610,19 @@ export default function PaymentModal({
                       localStorage.setItem('pos_auto_print_receipt', JSON.stringify(next));
                       onToggleAutoPrint?.(next);
                     }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer ${autoPrint
-                        ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-500/30'
-                        : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                      }`}
+                    className="px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer bg-[#f8f9fa] hover:bg-white text-[#0b090a] border-2 border-white shadow-xs"
                   >
-                    <span>{autoPrint ? 'PRINT: ON' : 'PRINT: OFF (Selective)'}</span>
+                    <span>{autoPrint ? 'PRINT: ON' : 'PRINT: OFF'}</span>
                   </button>
                 </div>
 
                 {/* Network Sunmi Printer Controls (Visible on Laptop / Desktop Web POS) */}
                 {!isNative && (
-                  <div className="flex items-center justify-between pt-2 border-t border-slate-700/60">
+                  <div className="flex items-center justify-between pt-2 border-t border-[#2b272a]">
                     <div className="flex items-center gap-2">
-                      <span className={`w-2 h-2 rounded-full ${printerConfig.mode === 'SUNMI_NETWORK' ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                      <span className="text-[11px] font-semibold text-slate-300">
-                        Printer: <strong className={printerConfig.mode === 'SUNMI_NETWORK' ? 'text-emerald-300' : 'text-slate-400'}>
+                      <span className={`w-2 h-2 rounded-full ${printerConfig.mode === 'SUNMI_NETWORK' ? 'bg-emerald-400 animate-pulse' : 'bg-[#6c757d]'}`} />
+                      <span className="text-[11px] font-semibold text-[#adb5bd]">
+                        Printer: <strong className={printerConfig.mode === 'SUNMI_NETWORK' ? 'text-emerald-400' : 'text-[#f8f9fa]'}>
                           {printerConfig.mode === 'SUNMI_NETWORK' ? `Sunmi Handheld (${printerConfig.targetTerminal || 'T1'})` : 'This Laptop (Browser)'}
                         </strong>
                       </span>
@@ -1685,7 +1640,7 @@ export default function PaymentModal({
                           }
                         }}
                         disabled={testingSunmi}
-                        className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#f8f9fa] transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         title="Send a quick test receipt to Sunmi printer"
                       >
                         {testingSunmi ? 'Testing...' : 'Test Sunmi'}
@@ -1698,7 +1653,7 @@ export default function PaymentModal({
                           const updated = setNetworkPrinterConfig({ mode: nextMode });
                           setPrinterConfigState(updated);
                         }}
-                        className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-slate-700 hover:bg-slate-600 text-cyan-300 transition-colors cursor-pointer"
+                        className="px-2.5 py-1 rounded-md text-[10px] font-bold bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#ced4da] transition-colors cursor-pointer"
                       >
                         {printerConfig.mode === 'SUNMI_NETWORK' ? 'Use Laptop' : 'Use Sunmi'}
                       </button>
@@ -1708,11 +1663,11 @@ export default function PaymentModal({
               </div>
 
               {/* FOOTER ACTION BUTTONS */}
-              <div className="flex items-center gap-3 mt-6">
+              <div className="flex items-center gap-3.5 mt-3">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-16 px-6 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-base rounded-xl active:opacity-85 border border-slate-700 cursor-pointer shadow-xs"
+                  className="h-14 px-7 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] font-extrabold text-base rounded-2xl active:opacity-85 border border-[#383336] cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -1721,14 +1676,19 @@ export default function PaymentModal({
                   type="button"
                   disabled={processing || (selectedMethod === 'CASH' && isShort)}
                   onClick={handleConfirmPayment}
-                  className={`h-16 flex-1 rounded-xl font-bold text-lg text-white flex items-center justify-center gap-2 active:opacity-85 cursor-pointer shadow-md disabled:opacity-50 disabled:cursor-not-allowed ${selectedMethod === 'BENEFIT_PAY'
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : selectedMethod === 'CASH'
-                      ? isShort
-                        ? 'bg-slate-700 text-slate-400 cursor-not-allowed'
-                        : 'bg-emerald-600 hover:bg-emerald-700'
-                      : 'bg-blue-600 hover:bg-blue-700'
-                    }`}
+                  style={{
+                    backgroundColor:
+                      selectedMethod === 'BENEFIT_PAY'
+                        ? '#FD1D1D'
+                        : selectedMethod === 'CASH'
+                          ? isShort
+                            ? '#221f21'
+                            : '#10b981'
+                          : '#52525b',
+                    borderColor:
+                      selectedMethod === 'CARD' ? '#71717a' : 'transparent',
+                  }}
+                  className={`h-14 flex-1 rounded-2xl border font-black text-lg text-white flex items-center justify-center gap-2 active:opacity-90 cursor-pointer shadow-lg disabled:opacity-50 disabled:cursor-not-allowed`}
                 >
                   {processing ? (
                     <>

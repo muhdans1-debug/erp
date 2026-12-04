@@ -372,15 +372,16 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
       <div
         className="no-print"
         style={{
-          backgroundColor: '#0f172a',
-          color: '#f8fafc',
-          borderRadius: '16px',
+          backgroundColor: '#0b090a',
+          color: '#f8f9fa',
+          borderRadius: '18px',
           width: '100%',
-          maxWidth: completedRefund ? '560px' : '820px',
-          maxHeight: '92vh',
+          maxWidth: completedRefund ? '560px' : '960px',
+          maxHeight: '94vh',
           display: 'flex',
           flexDirection: 'column',
-          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1)',
+          border: '1px solid #2b272a',
+          boxShadow: '0 28px 80px rgba(0, 0, 0, 0.9)',
           overflow: 'hidden',
           transition: 'all 0.25s ease',
         }}
@@ -388,34 +389,34 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
         {/* HEADER */}
         <div
           style={{
-            padding: '16px 20px',
-            backgroundColor: '#1e293b',
-            borderBottom: '1px solid #334155',
+            padding: '14px 20px',
+            backgroundColor: '#161416',
+            borderBottom: '1px solid #2b272a',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <div
               style={{
                 width: '38px',
                 height: '38px',
                 borderRadius: '10px',
-                backgroundColor: '#dc2626',
+                backgroundColor: '#221f21',
+                border: '1px solid #383336',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                boxShadow: '0 2px 8px rgba(220, 38, 38, 0.4)',
               }}
             >
-              <RotateCcw size={20} color="#ffffff" />
+              <RotateCcw size={18} color="#f8f9fa" />
             </div>
             <div>
-              <h2 style={{ fontSize: '17px', fontWeight: 'bold', margin: 0, color: '#f8fafc' }}>
+              <h2 style={{ fontSize: '17px', fontWeight: 900, margin: 0, color: '#f8f9fa' }}>
                 {completedRefund ? 'Credit Note Receipt' : 'Return & Refund Engine'}
               </h2>
-              <p style={{ fontSize: '11px', margin: 0, color: '#94a3b8' }}>
+              <p style={{ fontSize: '11px', margin: 0, color: '#adb5bd' }}>
                 {completedRefund
                   ? `Generated for Invoice #${completedRefund.sale.invoiceNo}`
                   : 'Automated Stock Restocking, Wastage Routing & Till Reconciliation'}
@@ -448,9 +449,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
             <div>
               <div
                 style={{
-                  backgroundColor: '#064e3b',
-                  border: '1px solid #059669',
-                  borderRadius: '10px',
+                  backgroundColor: '#161416',
+                  border: '1px solid rgba(16, 185, 129, 0.4)',
+                  borderRadius: '12px',
                   padding: '12px 16px',
                   marginBottom: '16px',
                   display: 'flex',
@@ -458,13 +459,13 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                   gap: '12px',
                 }}
               >
-                <CheckCircle2 size={24} color="#34d399" />
+                <CheckCircle2 size={24} color="#10b981" />
                 <div>
-                  <div style={{ fontWeight: 'bold', color: '#6ee7b7', fontSize: '14px' }}>
+                  <div style={{ fontWeight: 'bold', color: '#10b981', fontSize: '14px' }}>
                     Refund Processed Successfully!
                   </div>
-                  <div style={{ color: '#a7f3d0', fontSize: '12px' }}>
-                    Credit Note <strong style={{ color: '#ffffff' }}>{completedRefund.creditNoteNo}</strong> has been
+                  <div style={{ color: '#adb5bd', fontSize: '12px' }}>
+                    Credit Note <strong style={{ color: '#f8f9fa' }}>{completedRefund.creditNoteNo}</strong> has been
                     generated. Financials and stock records were updated atomically.
                   </div>
                 </div>
@@ -614,10 +615,10 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                   onClick={handlePrintCreditNote}
                   style={{
                     flex: 1,
-                    backgroundColor: '#0284c7',
+                    backgroundColor: '#10b981',
                     color: '#ffffff',
                     border: 'none',
-                    borderRadius: '10px',
+                    borderRadius: '12px',
                     padding: '12px',
                     fontWeight: 'bold',
                     fontSize: '14px',
@@ -626,7 +627,6 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                     justifyContent: 'center',
                     gap: '8px',
                     cursor: 'pointer',
-                    boxShadow: '0 4px 12px rgba(2, 132, 199, 0.3)',
                   }}
                 >
                   <Printer size={18} />
@@ -639,10 +639,10 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                     setInvoiceQuery('');
                   }}
                   style={{
-                    backgroundColor: '#334155',
-                    color: '#f8fafc',
-                    border: 'none',
-                    borderRadius: '10px',
+                    backgroundColor: '#221f21',
+                    color: '#f8f9fa',
+                    border: '1px solid #383336',
+                    borderRadius: '12px',
                     padding: '12px 18px',
                     fontWeight: 'bold',
                     fontSize: '14px',
@@ -654,10 +654,10 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                 <button
                   onClick={onClose}
                   style={{
-                    backgroundColor: '#1e293b',
-                    color: '#94a3b8',
-                    border: '1px solid #475569',
-                    borderRadius: '10px',
+                    backgroundColor: '#161416',
+                    color: '#adb5bd',
+                    border: '1px solid #2b272a',
+                    borderRadius: '12px',
                     padding: '12px 18px',
                     fontWeight: 'bold',
                     fontSize: '14px',
@@ -676,7 +676,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                 <div style={{ position: 'relative', flex: 1 }}>
                   <Search
                     size={18}
-                    color="#94a3b8"
+                    color="#adb5bd"
                     style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
                   />
                   <input
@@ -688,9 +688,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                     style={{
                       width: '100%',
                       boxSizing: 'border-box',
-                      backgroundColor: '#1e293b',
-                      color: '#f8fafc',
-                      border: '1px solid #475569',
+                      backgroundColor: '#161416',
+                      color: '#f8f9fa',
+                      border: '1px solid #383336',
                       borderRadius: '10px',
                       padding: '11px 12px 11px 40px',
                       fontSize: '14px',
@@ -702,12 +702,12 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                   type="submit"
                   disabled={searching}
                   style={{
-                    backgroundColor: '#0284c7',
-                    color: '#ffffff',
+                    backgroundColor: '#f8f9fa',
+                    color: '#0b090a',
                     border: 'none',
                     borderRadius: '10px',
                     padding: '0 20px',
-                    fontWeight: 'bold',
+                    fontWeight: 900,
                     fontSize: '14px',
                     cursor: searching ? 'not-allowed' : 'pointer',
                     display: 'flex',
@@ -746,43 +746,43 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                   {/* INVOICE SUMMARY STRIP */}
                   <div
                     style={{
-                      backgroundColor: '#1e293b',
+                      backgroundColor: '#161416',
                       borderRadius: '12px',
                       padding: '14px 16px',
-                      marginBottom: '18px',
-                      border: '1px solid #334155',
+                      marginBottom: '16px',
+                      border: '1px solid #2b272a',
                       display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
                       gap: '12px',
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Invoice Number</div>
-                      <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#38bdf8' }}>
+                      <div style={{ fontSize: '10.5px', color: '#adb5bd', textTransform: 'uppercase', fontWeight: 700 }}>Invoice Number</div>
+                      <div style={{ fontSize: '14px', fontWeight: 900, color: '#f8f9fa', fontFamily: 'monospace' }}>
                         #{sale.invoiceNo}
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Sale Date & Time</div>
-                      <div style={{ fontSize: '13px', color: '#f8fafc' }}>
+                      <div style={{ fontSize: '10.5px', color: '#adb5bd', textTransform: 'uppercase', fontWeight: 700 }}>Sale Date &amp; Time</div>
+                      <div style={{ fontSize: '13px', color: '#f8f9fa', fontFamily: 'monospace' }}>
                         {new Date(sale.createdAt).toLocaleDateString()} {new Date(sale.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Original Total</div>
-                      <div style={{ fontSize: '14px', fontWeight: 'bold', color: '#10b981' }}>
+                      <div style={{ fontSize: '10.5px', color: '#adb5bd', textTransform: 'uppercase', fontWeight: 700 }}>Original Total</div>
+                      <div style={{ fontSize: '14px', fontWeight: 900, color: '#34d399', fontFamily: 'monospace' }}>
                         BD {Number(sale.total).toFixed(3)}
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Payment Method</div>
-                      <div style={{ fontSize: '13px', color: '#cbd5e1' }}>
+                      <div style={{ fontSize: '10.5px', color: '#adb5bd', textTransform: 'uppercase', fontWeight: 700 }}>Payment Method</div>
+                      <div style={{ fontSize: '13px', fontWeight: 800, color: '#f8f9fa' }}>
                         {sale.paymentType || 'CASH'}
                       </div>
                     </div>
                     <div>
-                      <div style={{ fontSize: '11px', color: '#94a3b8' }}>Customer</div>
-                      <div style={{ fontSize: '13px', fontWeight: '500', color: sale.customer ? '#a78bfa' : '#64748b' }}>
+                      <div style={{ fontSize: '10.5px', color: '#adb5bd', textTransform: 'uppercase', fontWeight: 700 }}>Customer</div>
+                      <div style={{ fontSize: '13px', fontWeight: '700', color: sale.customer ? '#c7d2fe' : '#adb5bd' }}>
                         {sale.customer ? sale.customer.name : 'Walk-in'}
                       </div>
                     </div>
@@ -825,17 +825,17 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                       }}
                     >
                       <div>
-                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#cbd5e1' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: '#f8f9fa' }}>
                           Select Items to Return
                         </span>
-                        <span style={{ fontSize: '12px', color: '#94a3b8', marginLeft: '8px' }}>
+                        <span style={{ fontSize: '12px', color: '#adb5bd', marginLeft: '8px' }}>
                           ({selectedItemsToRefund.length} of {sale.items.length} selected)
                         </span>
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontSize: '12px', color: '#94a3b8' }}>Return Reason:</span>
+                          <span style={{ fontSize: '12px', color: '#adb5bd' }}>Return Reason:</span>
                           <select
                             value={globalReason}
                             onChange={(e) => {
@@ -851,10 +851,10 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                               });
                             }}
                             style={{
-                              backgroundColor: '#1e293b',
-                              color: '#f8fafc',
-                              border: '1px solid #475569',
-                              borderRadius: '6px',
+                              backgroundColor: '#161416',
+                              color: '#f8f9fa',
+                              border: '1px solid #383336',
+                              borderRadius: '8px',
                               padding: '5px 8px',
                               fontSize: '12px',
                               outline: 'none',
@@ -868,16 +868,16 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <span style={{ fontSize: '12px', color: '#94a3b8' }}>Cashier:</span>
+                          <span style={{ fontSize: '12px', color: '#adb5bd' }}>Cashier:</span>
                           <input
                             type="text"
                             value={cashierName}
                             onChange={(e) => setCashierName(e.target.value)}
                             style={{
-                              backgroundColor: '#1e293b',
-                              color: '#f8fafc',
-                              border: '1px solid #475569',
-                              borderRadius: '6px',
+                              backgroundColor: '#161416',
+                              color: '#f8f9fa',
+                              border: '1px solid #383336',
+                              borderRadius: '8px',
                               padding: '5px 8px',
                               fontSize: '12px',
                               width: '100px',
@@ -890,15 +890,15 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
 
                     <div
                       style={{
-                        borderRadius: '10px',
-                        border: '1px solid #334155',
+                        borderRadius: '12px',
+                        border: '1px solid #2b272a',
                         overflow: 'hidden',
-                        backgroundColor: '#1e293b',
+                        backgroundColor: '#161416',
                       }}
                     >
                       <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px' }}>
                         <thead>
-                          <tr style={{ backgroundColor: '#0f172a', borderBottom: '1px solid #334155', color: '#94a3b8' }}>
+                          <tr style={{ backgroundColor: '#050405', borderBottom: '1px solid #2b272a', color: '#adb5bd' }}>
                             <th style={{ padding: '10px 12px', width: '40px' }}>✓</th>
                             <th style={{ padding: '10px 12px' }}>Item Description</th>
                             <th style={{ padding: '10px 12px', textAlign: 'center', width: '110px' }}>Return Qty</th>
@@ -922,8 +922,8 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                               <tr
                                 key={item.id}
                                 style={{
-                                  borderBottom: '1px solid #334155',
-                                  backgroundColor: state.selected ? 'rgba(56, 189, 248, 0.05)' : 'transparent',
+                                  borderBottom: '1px solid #2b272a',
+                                  backgroundColor: state.selected ? 'rgba(255, 255, 255, 0.03)' : 'transparent',
                                   transition: 'background-color 0.15s ease',
                                 }}
                               >
@@ -936,7 +936,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                     style={{
                                       width: '18px',
                                       height: '18px',
-                                      accentColor: '#0284c7',
+                                      accentColor: '#f8f9fa',
                                       cursor: 'pointer',
                                     }}
                                   />
@@ -944,10 +944,10 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
 
                                 {/* ITEM NAME & BARCODE */}
                                 <td style={{ padding: '10px 12px' }}>
-                                  <div style={{ fontWeight: '600', color: state.selected ? '#f8fafc' : '#94a3b8' }}>
+                                  <div style={{ fontWeight: '700', color: state.selected ? '#f8f9fa' : '#adb5bd' }}>
                                     {item.productName}
                                   </div>
-                                  <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                  <div style={{ fontSize: '11px', color: '#6c757d', fontFamily: 'monospace' }}>
                                     Barcode: {item.barcode || item.productId} • Sold: {item.quantity} pcs
                                   </div>
                                 </td>
@@ -958,9 +958,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                     style={{
                                       display: 'inline-flex',
                                       alignItems: 'center',
-                                      backgroundColor: '#0f172a',
-                                      borderRadius: '6px',
-                                      border: '1px solid #475569',
+                                      backgroundColor: '#0b090a',
+                                      borderRadius: '8px',
+                                      border: '1px solid #383336',
                                     }}
                                   >
                                     <button
@@ -970,7 +970,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                       style={{
                                         border: 'none',
                                         background: 'transparent',
-                                        color: '#cbd5e1',
+                                        color: '#ced4da',
                                         padding: '4px 8px',
                                         cursor: 'pointer',
                                         fontWeight: 'bold',
@@ -983,8 +983,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                         padding: '4px 8px',
                                         minWidth: '24px',
                                         textAlign: 'center',
-                                        fontWeight: 'bold',
-                                        color: state.selected ? '#38bdf8' : '#64748b',
+                                        fontWeight: 900,
+                                        fontFamily: 'monospace',
+                                        color: state.selected ? '#f8f9fa' : '#6c757d',
                                       }}
                                     >
                                       {state.quantity}
@@ -996,7 +997,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                       style={{
                                         border: 'none',
                                         background: 'transparent',
-                                        color: '#cbd5e1',
+                                        color: '#ced4da',
                                         padding: '4px 8px',
                                         cursor: 'pointer',
                                         fontWeight: 'bold',
@@ -1008,7 +1009,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                 </td>
 
                                 {/* UNIT PRICE */}
-                                <td style={{ padding: '10px 12px', textAlign: 'right', color: '#94a3b8' }}>
+                                <td style={{ padding: '10px 12px', textAlign: 'right', color: '#adb5bd', fontFamily: 'monospace' }}>
                                   BD {unitPrice.toFixed(3)}
                                 </td>
 
@@ -1017,8 +1018,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                   style={{
                                     padding: '10px 12px',
                                     textAlign: 'right',
-                                    fontWeight: 'bold',
-                                    color: state.selected ? '#10b981' : '#64748b',
+                                    fontWeight: 900,
+                                    fontFamily: 'monospace',
+                                    color: state.selected ? '#34d399' : '#6c757d',
                                   }}
                                 >
                                   BD {lineSubtotal.toFixed(3)}
@@ -1032,9 +1034,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                     onChange={(e) => updateItemReason(item.id, e.target.value)}
                                     style={{
                                       width: '100%',
-                                      backgroundColor: '#0f172a',
-                                      color: '#f8fafc',
-                                      border: '1px solid #475569',
+                                      backgroundColor: '#0b090a',
+                                      color: '#f8f9fa',
+                                      border: '1px solid #383336',
                                       borderRadius: '6px',
                                       padding: '5px 8px',
                                       fontSize: '12px',
@@ -1055,7 +1057,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                                       gap: '6px',
                                       fontSize: '11px',
                                       cursor: state.selected ? 'pointer' : 'not-allowed',
-                                      color: state.isDamaged ? '#f87171' : '#64748b',
+                                      color: state.isDamaged ? '#f87171' : '#adb5bd',
                                     }}
                                   >
                                     <input
@@ -1082,16 +1084,16 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                       display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
                       gap: '16px',
-                      backgroundColor: '#1e293b',
+                      backgroundColor: '#161416',
                       borderRadius: '12px',
                       padding: '16px',
-                      border: '1px solid #334155',
+                      border: '1px solid #2b272a',
                       marginBottom: '16px',
                     }}
                   >
                     {/* DESTINATION SELECTION */}
                     <div>
-                      <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#cbd5e1', marginBottom: '8px' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#f8f9fa', marginBottom: '8px' }}>
                         Refund Payout Destination:
                       </div>
                       <div style={{ display: 'flex', gap: '10px' }}>
@@ -1100,13 +1102,13 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                           onClick={() => setDestination('CASH')}
                           style={{
                             flex: 1,
-                            backgroundColor: destination === 'CASH' ? '#0284c7' : '#0f172a',
-                            color: destination === 'CASH' ? '#ffffff' : '#94a3b8',
-                            border: `1px solid ${destination === 'CASH' ? '#38bdf8' : '#334155'}`,
-                            borderRadius: '8px',
+                            backgroundColor: destination === 'CASH' ? '#f8f9fa' : '#221f21',
+                            color: destination === 'CASH' ? '#0b090a' : '#adb5bd',
+                            border: `1px solid ${destination === 'CASH' ? '#ffffff' : '#383336'}`,
+                            borderRadius: '9px',
                             padding: '10px',
                             fontSize: '12px',
-                            fontWeight: 'bold',
+                            fontWeight: 900,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -1124,13 +1126,13 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                           onClick={() => setDestination('KHATA_CREDIT')}
                           style={{
                             flex: 1,
-                            backgroundColor: destination === 'KHATA_CREDIT' ? '#8b5cf6' : '#0f172a',
-                            color: destination === 'KHATA_CREDIT' ? '#ffffff' : sale.customerId ? '#94a3b8' : '#475569',
-                            border: `1px solid ${destination === 'KHATA_CREDIT' ? '#a78bfa' : '#334155'}`,
-                            borderRadius: '8px',
+                            backgroundColor: destination === 'KHATA_CREDIT' ? '#4f46e5' : '#221f21',
+                            color: destination === 'KHATA_CREDIT' ? '#ffffff' : sale.customerId ? '#adb5bd' : '#6c757d',
+                            border: `1px solid ${destination === 'KHATA_CREDIT' ? '#6366f1' : '#383336'}`,
+                            borderRadius: '9px',
                             padding: '10px',
                             fontSize: '12px',
-                            fontWeight: 'bold',
+                            fontWeight: 900,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -1144,7 +1146,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                           <span>Khata Credit</span>
                         </button>
                       </div>
-                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '6px' }}>
+                      <div style={{ fontSize: '11px', color: '#adb5bd', marginTop: '6px' }}>
                         {destination === 'CASH'
                           ? 'Deducts cash from register float (recorded as refund expense in till).'
                           : sale.customer
@@ -1156,20 +1158,20 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                     {/* TOTAL REFUND CALCULATION */}
                     <div
                       style={{
-                        backgroundColor: '#0f172a',
-                        borderRadius: '8px',
+                        backgroundColor: '#0b090a',
+                        borderRadius: '10px',
                         padding: '12px 16px',
-                        border: '1px solid #334155',
+                        border: '1px solid #2b272a',
                         display: 'flex',
                         flexDirection: 'column',
                         justifyContent: 'center',
                       }}
                     >
-                      <div style={{ fontSize: '12px', color: '#94a3b8' }}>Total Refund Due:</div>
-                      <div style={{ fontSize: '24px', fontWeight: 'bold', color: '#ef4444' }}>
+                      <div style={{ fontSize: '12px', color: '#adb5bd', fontWeight: 700 }}>Total Refund Due:</div>
+                      <div style={{ fontSize: '24px', fontWeight: 900, color: '#f87171', fontFamily: 'monospace' }}>
                         BD {totalRefundAmount.toFixed(3)}
                       </div>
-                      <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
+                      <div style={{ fontSize: '11px', color: '#6c757d', marginTop: '2px' }}>
                         {selectedItemsToRefund.length} item(s) selected
                       </div>
                     </div>
@@ -1202,9 +1204,9 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                       type="button"
                       onClick={onClose}
                       style={{
-                        backgroundColor: '#334155',
-                        color: '#f8fafc',
-                        border: 'none',
+                        backgroundColor: '#221f21',
+                        color: '#f8f9fa',
+                        border: '1px solid #383336',
                         borderRadius: '10px',
                         padding: '12px 20px',
                         fontWeight: 'bold',
@@ -1219,18 +1221,18 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
                       disabled={submitting || selectedItemsToRefund.length === 0}
                       onClick={handleProcessRefund}
                       style={{
-                        backgroundColor: selectedItemsToRefund.length === 0 ? '#475569' : '#dc2626',
-                        color: '#ffffff',
-                        border: 'none',
+                        backgroundColor: selectedItemsToRefund.length === 0 ? '#221f21' : '#dc2626',
+                        color: selectedItemsToRefund.length === 0 ? '#6c757d' : '#ffffff',
+                        border: selectedItemsToRefund.length === 0 ? '1px solid #383336' : '1px solid #ef4444',
                         borderRadius: '10px',
                         padding: '12px 24px',
-                        fontWeight: 'bold',
+                        fontWeight: 900,
                         fontSize: '14px',
                         cursor: submitting || selectedItemsToRefund.length === 0 ? 'not-allowed' : 'pointer',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '8px',
-                        boxShadow: '0 4px 12px rgba(220, 38, 38, 0.3)',
+                        boxShadow: selectedItemsToRefund.length === 0 ? 'none' : '0 8px 24px rgba(220, 38, 38, 0.28)',
                       }}
                     >
                       <RotateCcw size={18} />

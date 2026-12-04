@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Plus } from 'lucide-react';
 import { Product } from '../types/pos';
 
@@ -19,17 +19,36 @@ const defaultGetCategoryTheme = (cat?: string) => {
   const label = cat ? cat.charAt(0) + cat.slice(1).toLowerCase() : 'Essentials';
   switch (raw) {
     case 'PRODUCE':
-      return { card: 'bg-emerald-50/90 hover:bg-emerald-100 border-emerald-200 text-emerald-950', badge: 'bg-emerald-200/80 text-emerald-800', label };
+      return {
+        card: 'bg-[#283618] hover:bg-[#31421e] border-[rgba(163,190,128,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(40,54,24,0.65),inset_0_1px_0_rgba(205,224,174,0.22)]',
+        badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(248,247,244,0.22)]',
+        label
+      };
     case 'BAKERY':
-      return { card: 'bg-amber-50/90 hover:bg-amber-100 border-amber-200 text-amber-950', badge: 'bg-amber-200/80 text-amber-800', label };
+      return {
+        card: 'bg-[#dda15e] hover:bg-[#e5ad6e] border-[rgba(255,224,178,0.55)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(221,161,94,0.34),inset_0_1px_0_rgba(255,244,224,0.55)]',
+        badge: 'bg-[rgba(29,29,31,0.14)] text-[#1D1D1F] border border-[rgba(29,29,31,0.18)]',
+        label
+      };
     case 'DAIRY':
-      return { card: 'bg-sky-50/90 hover:bg-sky-100 border-sky-200 text-sky-950', badge: 'bg-sky-200/80 text-sky-800', label };
+      return {
+        card: 'bg-[#F8F7F4] hover:bg-[#ffffff] border-[rgba(255,255,255,0.9)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(248,247,244,0.24),inset_0_1px_0_rgba(255,255,255,0.98)]',
+        badge: 'bg-[rgba(29,29,31,0.09)] text-[#1D1D1F] border border-[rgba(29,29,31,0.15)]',
+        label
+      };
     case 'MEAT':
-      return { card: 'bg-rose-50/90 hover:bg-rose-100 border-rose-200 text-rose-950', badge: 'bg-rose-200/80 text-rose-800', label };
     case 'PROMO':
-      return { card: 'bg-purple-50/90 hover:bg-purple-100 border-purple-200 text-purple-950', badge: 'bg-purple-200/80 text-purple-800', label };
+      return {
+        card: 'bg-[#011b4c] hover:bg-[#022463] border-[rgba(96,165,250,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(1,27,76,0.78),inset_0_1px_0_rgba(147,197,253,0.22)]',
+        badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(147,197,253,0.28)]',
+        label
+      };
     default:
-      return { card: 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-900', badge: 'bg-slate-200 text-slate-700', label };
+      return {
+        card: 'bg-[#1D1D1F] hover:bg-[#262629] border-[rgba(248,247,244,0.16)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_4px_12px_-2px_rgba(248,247,244,0.08),inset_0_1px_0_rgba(255,255,255,0.15)]',
+        badge: 'bg-[rgba(248,247,244,0.11)] text-[#F8F7F4] border border-[rgba(248,247,244,0.16)]',
+        label
+      };
   }
 };
 
@@ -49,13 +68,25 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
   onSelectAllCategory: _onSelectAllCategory,
   getCategoryTheme = defaultGetCategoryTheme
 }) => {
+  const { catalogById, catalogByBarcode } = useMemo(() => {
+    const byId = new Map<string, Product>();
+    const byBarcode = new Map<string, Product>();
+    for (let i = 0; i < catalog.length; i++) {
+      const p = catalog[i];
+      if (!p) continue;
+      if (p.id !== undefined && p.id !== null) byId.set(String(p.id), p);
+      if (p.barcode) byBarcode.set(String(p.barcode), p);
+    }
+    return { catalogById: byId, catalogByBarcode: byBarcode };
+  }, [catalog]);
+
   return (
     <div className="grid grid-cols-3 xl:grid-cols-4 gap-2.5">
       {products.map((prod) => {
         const theme = getCategoryTheme(prod.category);
-        const catalogItem = catalog.find(
-          (p) => p.id === prod.id || (p.barcode && prod.barcode && p.barcode === prod.barcode)
-        );
+        const catalogItem =
+          catalogById.get(String(prod.id)) ??
+          (prod.barcode ? catalogByBarcode.get(String(prod.barcode)) : undefined);
         const currentStock = catalogItem?.stockQuantity !== undefined
           ? Number(catalogItem.stockQuantity)
           : (prod.stockQuantity !== undefined ? Number(prod.stockQuantity) : null);
@@ -68,23 +99,23 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
             key={prod.id}
             type="button"
             onClick={() => onProductClick(prod)}
-            className={`min-h-[85px] p-3 rounded-2xl flex flex-col justify-between border cursor-pointer active:opacity-85 shadow-xs text-left relative ${
+            className={`min-h-[92px] p-3 rounded-2xl flex flex-col justify-between border cursor-pointer active:opacity-85 text-left relative transition-all duration-75 ${
               isSelectedForSwap
-                ? 'border-2 border-blue-600 ring-4 ring-blue-400 bg-blue-100 text-blue-950 shadow-lg scale-102 '
+                ? 'border-2 border-[#f8f9fa] ring-2 ring-white/40 bg-[#1c191b] text-[#f8f9fa] shadow-lg'
                 : isEditMode
-                ? 'border-2 border-dashed border-amber-500 ring-2 ring-amber-300/60 bg-amber-50/80 hover:bg-amber-100 text-amber-950 shadow-md'
+                ? 'border-2 border-dashed border-amber-400/80 ring-1 ring-amber-400/30 bg-[#161416] hover:bg-[#221f21] text-[#f8f9fa]'
                 : isOutOfStock
-                ? 'bg-slate-100 border-slate-200 text-slate-400 opacity-60'
+                ? 'bg-[#161416] border-[#2b272a] text-[#6c757d] opacity-60'
                 : theme.card
             }`}
           >
             {isEditMode && (
-              <span className={`absolute -top-2 -right-1.5 px-2 py-0.5 text-white text-[9px] rounded-full font-black uppercase shadow-xs tracking-wider border border-white ${
+              <span className={`absolute -top-2 -right-1.5 px-2 py-0.5 text-[9px] rounded-full font-black uppercase shadow-xs tracking-wider border ${
                 isSelectedForSwap
-                  ? 'bg-blue-600 '
+                  ? 'bg-[#f8f9fa] text-[#0b090a] border-white'
                   : isPositionSwapActive
-                  ? (swapSourceProduct ? 'bg-emerald-600' : 'bg-blue-600')
-                  : 'bg-amber-600'
+                  ? (swapSourceProduct ? 'bg-[#10b981] text-[#052e16] border-emerald-300' : 'bg-[#f8f9fa] text-[#0b090a] border-white')
+                  : 'bg-[#221f21] text-amber-300 border-amber-400/50'
               }`}>
                 {isSelectedForSwap
                   ? '1️⃣ SOURCE'
@@ -95,11 +126,11 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
             )}
             <div className="flex items-center justify-between gap-1 w-full">
               <div className="flex items-center gap-1 overflow-hidden">
-                <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-md uppercase tracking-wider ${theme.badge}`}>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md uppercase tracking-wider ${theme.badge}`}>
                   {theme.label}
                 </span>
                 {(prod.plu_code || (prod as any).pluCode || (catalogItem?.plu_code)) && (
-                  <span className="text-[10px] font-black font-mono px-1.5 py-0.2 rounded-md bg-blue-600 text-white shadow-xs shrink-0">
+                  <span className="text-[10px] font-black font-mono px-1.5 py-0.5 rounded-md bg-[#011b4c] text-[#F8F7F4] border border-blue-400/35 shadow-xs shrink-0">
                     #{prod.plu_code || (prod as any).pluCode || (catalogItem?.plu_code)}
                   </span>
                 )}
@@ -113,30 +144,30 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
                   {currentStock} LEFT
                 </span>
               ) : prod.vatRate === 0 ? (
-                <span className="text-[9px] font-mono font-semibold opacity-75 text-emerald-800">
+                <span className="text-[9px] font-mono font-bold opacity-85">
                   0% VAT
                 </span>
               ) : null}
             </div>
-            <div className="my-1">
-              <h4 className={`font-bold text-xs sm:text-sm leading-tight line-clamp-2 ${isOutOfStock && !isEditMode ? 'line-through text-slate-400' : ''}`}>
+            <div className="my-1.5">
+              <h4 className={`font-extrabold text-xs sm:text-sm leading-tight line-clamp-2 ${isOutOfStock && !isEditMode ? 'line-through opacity-50' : ''}`}>
                 {prod.name}
               </h4>
             </div>
-            <div className="flex items-center justify-between w-full pt-1 border-t border-black/5">
+            <div className="flex items-center justify-between w-full pt-1.5 border-t border-current/15">
               <span className="font-black text-xs sm:text-sm font-mono tabular-nums">
                 BD {Number(prod.price ?? (prod as any).sellingPrice ?? 0).toFixed(3)}
               </span>
               <span className={`text-[10px] font-bold ${
                 isEditMode
-                  ? 'text-amber-800 underline'
+                  ? 'text-amber-300 underline'
                   : isOutOfStock
-                  ? 'text-red-600 font-extrabold'
+                  ? 'text-red-400 font-extrabold'
                   : isLowStock
-                  ? 'text-amber-700 font-bold'
-                  : 'opacity-60'
+                  ? 'text-amber-400 font-bold'
+                  : 'opacity-70'
               }`}>
-                {isEditMode ? 'Customize ⚙️' : isOutOfStock ? '0 in Stock' : currentStock !== null ? `${currentStock} in stock` : '+ Tap'}
+                {isEditMode ? 'Customize' : isOutOfStock ? '0 in Stock' : currentStock !== null ? `${currentStock} in stock` : '+ Tap'}
               </span>
             </div>
           </button>
@@ -148,7 +179,7 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
         <button
           type="button"
           onClick={onAddQuickProduct}
-          className="min-h-[85px] p-3 rounded-2xl flex flex-col items-center justify-center border-2 border-dashed border-blue-400 bg-blue-50/60 hover:bg-blue-100/80 text-blue-700 cursor-pointer active:opacity-85 shadow-xs"
+          className="min-h-[92px] p-3 rounded-2xl flex flex-col items-center justify-center border-2 border-dashed border-[#383336] bg-[#161416] hover:bg-[#221f21] text-[#f8f9fa] cursor-pointer active:opacity-85"
         >
           <Plus size={22} className="stroke-[3] mb-0.5" />
           <span className="text-xs font-bold">Add Item to Grid</span>
@@ -156,11 +187,11 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
       )}
 
       {products.length === 0 && !isEditMode && (
-        <div className="col-span-full text-center py-12 px-4 bg-white/60 border border-dashed border-slate-300 rounded-3xl my-4">
+        <div className="col-span-full text-center py-12 px-4 bg-[#161416] border border-dashed border-[#2b272a] rounded-3xl my-4">
           <div className="text-3xl mb-2">⚡</div>
-          <p className="font-black text-slate-700 text-sm">Quick Grid is Empty</p>
-          <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-            Ready for your selective items. Tap <strong className="text-amber-700">"Edit Grid"</strong> in the top-right header to add your specific items.
+          <p className="font-black text-[#f8f9fa] text-sm">Quick Grid is Empty</p>
+          <p className="text-xs text-[#adb5bd] mt-1 max-w-sm mx-auto">
+            Ready for your selective items. Tap <strong className="text-amber-300">"Edit Grid"</strong> in the top-right header to add your specific items.
           </p>
         </div>
       )}

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
-import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
+import { getRequestDb, type Env } from '../db.ts';
+import { tenantMiddleware, getSaleTenantSql, type TenantContext } from '../middleware/tenant.ts';
 import { requireManagerAuth } from '../middleware/auth.ts';
 import { 
   getRegionalPeriodRange, 
@@ -11,6 +11,15 @@ import {
   REGIONAL_TIMEZONE,
   ensureRegionalIso
 } from '../utils/time.ts';
+import { calcExpectedDrawerCash, toFils, fromFils } from '../shared/domainRules.ts';
+
+function strictTenantFilterSql(tenantId: string, defaultTenantId: string, alias = ''): string {
+  const col = alias ? `${alias}.tenantId` : 'tenantId';
+  if (tenantId === defaultTenantId) {
+    return `(${col} = ? OR ${col} = 'tenant_1' OR ${col} IS NULL)`;
+  }
+  return `(${col} = ?)`;
+}
 
 export const reportsRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -21,7 +30,7 @@ reportsRouter.use('*', requireManagerAuth);
  * Manager Sales Report (Date range & Multi-Store Filter)
  */
 reportsRouter.get('/sales', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const from = c.req.query('from') || c.req.query('startDate');
@@ -37,7 +46,7 @@ reportsRouter.get('/sales', async (c) => {
       FROM Sale s
       LEFT JOIN Customer c ON s.customerId = c.id
       LEFT JOIN Store st ON s.storeId = st.id
-      WHERE (s.tenantId = ? OR s.tenantId IS NULL)
+      WHERE ${getSaleTenantSql(tenantId, 's')}
     `;
     const args: any[] = [tenantId];
 
@@ -70,7 +79,7 @@ reportsRouter.get('/sales', async (c) => {
  * Powers "Overview & Analytics" in askar-admin-dashboard (ManagerDashboard.tsx)
  */
 reportsRouter.get('/financials', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const period = c.req.query('period') || 'day';
@@ -84,7 +93,7 @@ reportsRouter.get('/financials', async (c) => {
     let salesSql = `
       SELECT id, total, subtotal, paymentType, createdAt, status
       FROM Sale
-      WHERE (tenantId = ? OR tenantId IS NULL)
+      WHERE ${getSaleTenantSql(tenantId)}
         AND (createdAt >= ? OR datetime(createdAt) >= datetime(?))
         AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))
     `;
@@ -130,7 +139,7 @@ reportsRouter.get('/financials', async (c) => {
       FROM SaleItem si
       JOIN Sale s ON si.saleId = s.id
       LEFT JOIN Product p ON si.productId = p.id
-      WHERE (s.tenantId = ? OR s.tenantId IS NULL)
+      WHERE ${getSaleTenantSql(tenantId, 's')}
         AND (s.createdAt >= ? OR datetime(s.createdAt) >= datetime(?))
         AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))
     `;
@@ -292,7 +301,7 @@ reportsRouter.get('/financials', async (c) => {
  * Connects directly to FinancialDashboard.tsx
  */
 reportsRouter.get('/pnl', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const period = c.req.query('period') || 'month';
 
@@ -302,7 +311,7 @@ reportsRouter.get('/pnl', async (c) => {
     // 1. Fetch Sales & Line Items
     const salesRes = await db.execute({
       sql: `SELECT id, total, subtotal, vatTotal FROM Sale 
-            WHERE (tenantId = ? OR tenantId IS NULL) 
+            WHERE ${getSaleTenantSql(tenantId)} 
               AND (createdAt >= ? OR datetime(createdAt) >= datetime(?))
               AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
       args: [tenantId, startIso, startIso]
@@ -320,7 +329,7 @@ reportsRouter.get('/pnl', async (c) => {
             FROM SaleItem si
             JOIN Sale s ON si.saleId = s.id
             LEFT JOIN Product p ON si.productId = p.id
-            WHERE (s.tenantId = ? OR s.tenantId IS NULL)
+            WHERE ${getSaleTenantSql(tenantId, 's')}
               AND (s.createdAt >= ? OR datetime(s.createdAt) >= datetime(?))
               AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
       args: [tenantId, startIso, startIso]
@@ -384,13 +393,18 @@ reportsRouter.get('/pnl', async (c) => {
   }
 });
 
+const expenseTenantColCache = new WeakMap<object, boolean>();
+
 /**
- * Command Center Unified Ledger & KPI Engine
- * Connects directly to MasterReport.tsx
+ * Command Center & Starter Unified Ledger KPI Engine
+ * Enforces strict tenant/store isolation and exact parity with isolated pos-mvp /api/reports/unified.
  */
 reportsRouter.get('/unified', async (c) => {
-  const db = getDb(c.env);
-  const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const db = getRequestDb(c);
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const defaultStore = c.env.DEFAULT_STORE_ID || 'store_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
+  const storeId = c.req.query('storeId') || c.get('storeId') || defaultStore;
   const range = (c.req.query('range') || 'TODAY').toUpperCase();
   const qStartDate = c.req.query('startDate');
   const qEndDate = c.req.query('endDate');
@@ -400,71 +414,189 @@ reportsRouter.get('/unified', async (c) => {
   const endParam = qEndDate || (range === 'CUSTOM' ? customDate : undefined);
   const { startIso, endIso } = getRegionalPeriodRange(range, startParam, endParam);
 
+  const saleTenantCond = strictTenantFilterSql(tenantId, defaultTenant, 's');
+  const bareTenantCond = strictTenantFilterSql(tenantId, defaultTenant, '');
+  const khataTenantCond = strictTenantFilterSql(tenantId, defaultTenant, 'k');
+
+  const filterSpecificStore = Boolean(storeId && storeId !== 'all');
+  const saleStoreCond = filterSpecificStore
+    ? (storeId === defaultStore ? `AND (s.storeId = ? OR s.storeId IS NULL)` : `AND s.storeId = ?`)
+    : '';
+  const saleStoreArgs = filterSpecificStore ? [storeId] : [];
+
   try {
-    const [salesRes, expensesRes, khataRes, wastageRes] = await Promise.all([
+    let expenseHasTenantCol = expenseTenantColCache.get(db);
+    if (expenseHasTenantCol === undefined) {
+      try {
+        const pragmaExp = await db.execute(`PRAGMA table_info(Expense)`);
+        expenseHasTenantCol = (pragmaExp.rows || []).some((r: any) => String(r.name) === 'tenantId');
+      } catch {
+        expenseHasTenantCol = false;
+      }
+      expenseTenantColCache.set(db, expenseHasTenantCol);
+    }
+
+    const expenseQuery = expenseHasTenantCol
+      ? db.execute({
+          sql: `SELECT id, category, description, amount, type, createdAt
+                FROM Expense
+                WHERE ${bareTenantCond}
+                  AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+          args: [tenantId, startIso, endIso, startIso, endIso]
+        })
+      : (tenantId === defaultTenant
+          ? db.execute({
+              sql: `SELECT id, category, description, amount, type, createdAt
+                    FROM Expense
+                    WHERE (createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?))`,
+              args: [startIso, endIso, startIso, endIso]
+            })
+          : Promise.resolve({ rows: [] }));
+
+    const [salesRes, itemsCostRes, messInfoRes, expensesRes, khataRes, wastageRes] = await Promise.all([
       db.execute({
-        sql: `SELECT id, invoiceNo, total, paymentType, createdAt FROM Sale 
-              WHERE (tenantId = ? OR tenantId IS NULL)
-                AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
-                AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
+        sql: `SELECT s.id, s.invoiceNo, s.total, s.totalAmount, s.vatTotal, s.totalVat, s.paymentType, s.customerId, s.createdAt,
+                     c.name as customerName
+              FROM Sale s
+              LEFT JOIN Customer c ON s.customerId = c.id
+              WHERE ${saleTenantCond} ${saleStoreCond}
+                AND ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
+        args: [tenantId, ...saleStoreArgs, startIso, endIso, startIso, endIso]
+      }),
+      db.execute({
+        sql: `SELECT i.saleId,
+                     COALESCE(SUM(COALESCE(i.quantity, 1) * COALESCE(NULLIF(i.costAtSale, 0), NULLIF(p.unitCost, 0), p.purchasePrice, 0)), 0) AS saleCogs,
+                     COUNT(i.id) AS itemCount
+              FROM SaleItem i
+              JOIN Sale s ON i.saleId = s.id
+              LEFT JOIN Product p ON i.productId = p.id
+              WHERE ${saleTenantCond} ${saleStoreCond}
+                AND ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))
+              GROUP BY i.saleId`,
+        args: [tenantId, ...saleStoreArgs, startIso, endIso, startIso, endIso]
+      }).catch(() => ({ rows: [] })),
+      db.execute({
+        sql: `SELECT k.sale_id as saleId, mg.group_name as messName, MAX(k.reference) as reference
+              FROM KhataLedger k
+              LEFT JOIN MessGroup mg ON k.mess_id = mg.id
+              WHERE ${khataTenantCond}
+                AND k.sale_id IS NOT NULL
+                AND k.mess_id IS NOT NULL
+                AND ((k.timestamp BETWEEN ? AND ?) OR (datetime(k.timestamp) BETWEEN datetime(?) AND datetime(?)))
+              GROUP BY k.sale_id, mg.group_name`,
+        args: [tenantId, startIso, endIso, startIso, endIso]
+      }).catch(() => ({ rows: [] })),
+      expenseQuery,
+      db.execute({
+        sql: `SELECT k.id, k.customerId, k.amount, k.type, k.reference, k.timestamp, c.name as customerName
+              FROM KhataLedger k
+              LEFT JOIN Customer c ON k.customerId = c.id
+              WHERE ${khataTenantCond}
+                AND ((k.timestamp BETWEEN ? AND ?) OR (datetime(k.timestamp) BETWEEN datetime(?) AND datetime(?)))
+                AND (k.type IN ('PAYMENT', 'PAYMENT_IN') OR k.amount < 0)
+                AND (COALESCE(k.reference, '') NOT LIKE 'VOID Reversal%'
+                     AND COALESCE(k.reference, '') NOT LIKE 'Refund Credit Note%'
+                     AND COALESCE(k.reference, '') NOT LIKE 'Mess Equal Split Rebalance%')`,
         args: [tenantId, startIso, endIso, startIso, endIso]
       }),
       db.execute({
-        sql: `SELECT id, category, description, amount, type, createdAt FROM Expense 
-              WHERE (createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?))`,
-        args: [startIso, endIso, startIso, endIso]
-      }),
-      db.execute({
-        sql: `SELECT k.id, k.customerId, k.amount, k.type, k.timestamp, c.name as customerName 
-              FROM KhataLedger k 
-              LEFT JOIN Customer c ON k.customerId = c.id
-              WHERE ((k.timestamp BETWEEN ? AND ?) OR (datetime(k.timestamp) BETWEEN datetime(?) AND datetime(?)))
-                AND (k.type IN ('PAYMENT', 'PAYMENT_IN') OR k.amount < 0)
-                AND (COALESCE(k.reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(k.reference, '') NOT LIKE 'Refund Credit Note%')`,
-        args: [startIso, endIso, startIso, endIso]
-      }),
-      db.execute({
-        sql: `SELECT id, productName, quantity, reason, totalLoss, createdAt FROM WastageLog 
-              WHERE (createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?))`,
-        args: [startIso, endIso, startIso, endIso]
+        sql: `SELECT id, productName, quantity, reason, totalLoss, createdAt
+              FROM WastageLog
+              WHERE ${bareTenantCond}
+                AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+        args: [tenantId, startIso, endIso, startIso, endIso]
       })
     ]);
 
     const allSales = salesRes.rows || [];
+    const saleCogsMap = new Map<string, { cogs: number; itemCount: number }>();
+    (itemsCostRes.rows || []).forEach((r: any) => {
+      saleCogsMap.set(String(r.saleId), {
+        cogs: Number(r.saleCogs || 0),
+        itemCount: Number(r.itemCount || 0)
+      });
+    });
+    const saleMessMap = new Map<string, { messName: string | null; shopperName: string | null }>();
+    (messInfoRes.rows || []).forEach((r: any) => {
+      const ref = String(r.reference || '');
+      const shopperMatch = ref.match(/\(Shopper:\s*([^)]+)\)/i);
+      saleMessMap.set(String(r.saleId), {
+        messName: r.messName ? String(r.messName).trim() : null,
+        shopperName: shopperMatch?.[1] ? shopperMatch[1].trim() : null
+      });
+    });
+
     const allExpenses = expensesRes.rows || [];
     const allKhata = khataRes.rows || [];
     const allWastage = wastageRes.rows || [];
 
     const unifiedList: any[] = [];
     let totalSales = 0;
+    let totalVat = 0;
+    let totalCogs = 0;
     let totalImmediateCashIn = 0;
+    let totalBankIn = 0;
+    let totalCreditSales = 0;
     let totalExpenses = 0;
     let totalKhataCollected = 0;
+    let totalCashKhataCollected = 0;
     let totalWastageLoss = 0;
 
     // Process Sales
     allSales.forEach((sale: any) => {
-      const amt = Number(sale.total) || 0;
+      const amt = Number(sale.total ?? sale.totalAmount ?? 0) || 0;
+      const saleVat = Number(sale.vatTotal ?? sale.totalVat ?? 0) || 0;
       const isNegative = amt < 0;
       if (isNegative) {
         totalExpenses += Math.abs(amt);
       } else {
         totalSales += amt;
+        totalVat += saleVat;
+        const costInfo = saleCogsMap.get(String(sale.id));
+        if (costInfo && costInfo.cogs > 0) {
+          totalCogs += costInfo.cogs;
+        }
         const rawPt = String(sale.paymentType || '').toUpperCase();
-        const isCreditSale = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT'].includes(rawPt);
-        if (!isCreditSale) {
+        const isCreditSale = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT', 'CREDIT_PERSONAL', 'CREDIT_MESS'].includes(rawPt);
+        const isBankSale = ['CARD', 'DEBIT_CARD', 'CREDIT_CARD', 'BENEFIT', 'BENEFIT_PAY', 'BENEFITPAY', 'BANK'].includes(rawPt);
+        if (isCreditSale) {
+          totalCreditSales += amt;
+        } else if (isBankSale) {
+          totalBankIn += amt;
+        } else {
           totalImmediateCashIn += amt;
         }
       }
 
       const pType = sale.paymentType ? ` (${sale.paymentType})` : '';
+      const rawPtUpper = String(sale.paymentType || '').toUpperCase();
+      const isCreditType = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT', 'CREDIT_PERSONAL', 'CREDIT_MESS'].includes(rawPtUpper);
+      const messMeta = saleMessMap.get(String(sale.id));
+      const custName = sale.customerName ? String(sale.customerName).trim() : null;
+      const messName = messMeta?.messName || null;
+      const shopperName = messMeta?.shopperName || (messName ? custName : null);
+
+      let desc = `Invoice #${sale.invoiceNo}${pType}`;
+      if (messName) {
+        desc = shopperName ? `${shopperName} • ${messName}` : `${messName} (Mess)`;
+      } else if (isCreditType && custName) {
+        desc = `${custName} (Khata)`;
+      }
+
       unifiedList.push({
         id: `sale-${sale.id}`,
         rawDate: sale.createdAt,
         time: new Date(sale.createdAt).toLocaleTimeString('en-US', { timeZone: REGIONAL_TIMEZONE, hour: '2-digit', minute: '2-digit', hour12: true }),
         dateStr: new Date(sale.createdAt).toLocaleDateString('en-GB', { timeZone: REGIONAL_TIMEZONE }),
         type: isNegative ? 'REFUND' : 'SALE',
-        desc: `Invoice #${sale.invoiceNo}${pType}`,
+        paymentType: sale.paymentType || 'CASH',
+        invoiceNo: sale.invoiceNo || null,
+        customerName: custName,
+        messName,
+        shopperName,
+        desc,
         amount: Math.abs(amt),
         direction: isNegative ? 'OUT' : 'IN',
       });
@@ -487,10 +619,15 @@ reportsRouter.get('/unified', async (c) => {
       });
     });
 
-    // Process Khata Payments
+    // Process Khata Payments (Debt Collections)
     allKhata.forEach((entry: any) => {
       const amt = Math.abs(Number(entry.amount) || 0);
       totalKhataCollected += amt;
+      const refUpper = String(entry.reference || '').toUpperCase();
+      const isBankKhata = /(BENEFIT|FAWRI|BANK\s*TRANSFER|BANK\b|DEBIT\s*CARD|CREDIT\s*CARD|POS\s*CARD)/.test(refUpper);
+      if (!isBankKhata) {
+        totalCashKhataCollected += amt;
+      }
       const custName = entry.customerName || 'Credit Customer';
       unifiedList.push({
         id: `khata-${entry.id}`,
@@ -522,14 +659,23 @@ reportsRouter.get('/unified', async (c) => {
 
     unifiedList.sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime());
 
-    const grossProfit = Math.max(0, totalSales - totalWastageLoss);
-    const netCash = (totalImmediateCashIn + totalKhataCollected) - totalExpenses;
+    const vatFils = toFils(totalVat);
+    const cogsFils = toFils(totalCogs);
+    const netRevFils = toFils(totalSales) - vatFils;
+    const baseGrossProfit = fromFils(netRevFils - cogsFils);
+    const grossProfit = Math.max(0, Number((baseGrossProfit - totalWastageLoss).toFixed(3)));
+    const netCash = (totalImmediateCashIn + totalCashKhataCollected) - totalExpenses;
 
     return c.json({
       success: true,
       range,
       kpis: {
         sales: Number(totalSales.toFixed(3)),
+        cashSales: Number(totalImmediateCashIn.toFixed(3)),
+        bankSales: Number(totalBankIn.toFixed(3)),
+        creditSales: Number(totalCreditSales.toFixed(3)),
+        totalVat: fromFils(vatFils),
+        cogs: fromFils(cogsFils),
         expenses: Number(totalExpenses.toFixed(3)),
         khataCollected: Number(totalKhataCollected.toFixed(3)),
         wastageLoss: Number(totalWastageLoss.toFixed(3)),
@@ -548,7 +694,7 @@ reportsRouter.get('/unified', async (c) => {
  * Connects directly to FinancialReportWidget.tsx
  */
 reportsRouter.get('/financial', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const { startDate, endDate, period } = c.req.query();
 
@@ -557,7 +703,7 @@ reportsRouter.get('/financial', async (c) => {
   try {
     const salesRes = await db.execute({
       sql: `SELECT * FROM Sale 
-            WHERE (tenantId = ? OR tenantId IS NULL)
+            WHERE ${getSaleTenantSql(tenantId)}
               AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
               AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED')) 
             ORDER BY createdAt DESC`,
@@ -659,7 +805,7 @@ reportsRouter.get('/financial', async (c) => {
  * Compatible with FinancialDashboard.tsx and FinancialsVatReturn.tsx
  */
 reportsRouter.get('/vat-return', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const qStartDate = c.req.query('startDate');
   const qEndDate = c.req.query('endDate');
@@ -670,7 +816,7 @@ reportsRouter.get('/vat-return', async (c) => {
     const [salesRes, itemsRes, expensesRes, poRes] = await Promise.all([
       db.execute({
         sql: `SELECT id, total, subtotal, vatTotal, totalVat, createdAt FROM Sale 
-              WHERE (tenantId = ? OR tenantId IS NULL)
+              WHERE ${getSaleTenantSql(tenantId)}
                 AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?))) 
                 AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
         args: [tenantId, startIso, endIso, startIso, endIso]
@@ -679,7 +825,7 @@ reportsRouter.get('/vat-return', async (c) => {
         sql: `SELECT si.saleId, si.priceAtSale, si.quantity, si.vatAmount, si.vatRateAtSale 
               FROM SaleItem si
               JOIN Sale s ON si.saleId = s.id
-              WHERE (s.tenantId = ? OR s.tenantId IS NULL)
+              WHERE ${getSaleTenantSql(tenantId, 's')}
                 AND ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?))) 
                 AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
         args: [tenantId, startIso, endIso, startIso, endIso]
@@ -776,7 +922,7 @@ reportsRouter.get('/vat-return', async (c) => {
  * Connects directly to ZReportModal.tsx
  */
 reportsRouter.get('/z-report/:shiftId?', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const shiftId = c.req.param('shiftId') || c.req.query('shiftId');
 
   try {
@@ -876,8 +1022,13 @@ reportsRouter.get('/z-report/:shiftId?', async (c) => {
       });
     } catch {}
 
-    const rawExpected = openingCash + cashSales + shiftKhataCash - refunds - supplierPayments;
-    const expectedDrawerCash = Number(rawExpected.toFixed(3));
+    const expectedDrawerCash = calcExpectedDrawerCash({
+      openingFloat: openingCash,
+      cashSales,
+      khataCashIn: shiftKhataCash,
+      cashRefunds: refunds,
+      cashPayouts: supplierPayments
+    });
 
     return c.json({
       success: true,
@@ -915,7 +1066,7 @@ reportsRouter.get('/z-report/:shiftId?', async (c) => {
 
 // 1. Khata Risk & Bahrain Payday Aging Engine
 reportsRouter.get('/khata-aging', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const now = Date.now();
   const today = new Date();
   const currentDayOfMonth = today.getDate();
@@ -1075,7 +1226,7 @@ reportsRouter.get('/khata-aging', async (c) => {
 
 // 2. Checkout Velocity & Fraud Sentinel
 reportsRouter.get('/checkout-velocity', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const today = new Date().toISOString().slice(0, 10);
   const todayPattern = `${today}%`;
 
@@ -1130,7 +1281,7 @@ reportsRouter.get('/sync-telemetry', async (c) => {
 
 // 4. Daily Closing Brief
 reportsRouter.get('/daily-closing-brief', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const today = new Date().toISOString().slice(0, 10);
   const startIso = `${today}T00:00:00.000Z`;
   const endIso = `${today}T23:59:59.999Z`;
@@ -1197,7 +1348,7 @@ reportsRouter.get('/daily-closing-brief', async (c) => {
 // 5. Predictive Shelf-Depletion Velocity Radar
 reportsRouter.get('/depletion-velocity', async (c) => {
   try {
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     const now = Date.now();
     const twoHoursAgoIso = new Date(now - (2 * 60 * 60 * 1000)).toISOString();
 
@@ -1254,5 +1405,262 @@ reportsRouter.get('/depletion-velocity', async (c) => {
       monitoredWindowHours: 2,
       note: 'Fallback to zero risk: ' + (err?.message || '')
     });
+  }
+});
+
+/**
+ * External CPA & Tax Export Sinks (?format=nbr_vat|zoho_csv|tally_xml)
+ */
+const escapeCsvCellReport = (val: any): string => {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+};
+
+const escapeXmlReport = (val: any): string => String(val ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&apos;');
+
+const round3 = (n: number): number => Number(Number(n || 0).toFixed(3));
+
+reportsRouter.get('/export', async (c) => {
+  const db = getRequestDb(c);
+  const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+
+  try {
+    const rawFmt = String(c.req.query('format') || 'nbr_vat').toLowerCase().trim();
+    const format = rawFmt === 'nbr' ? 'nbr_vat' : (rawFmt === 'zoho' ? 'zoho_csv' : (rawFmt === 'tally' ? 'tally_xml' : rawFmt));
+    if (!['nbr_vat', 'zoho_csv', 'tally_xml'].includes(format)) {
+      return c.json({ success: false, error: 'Unsupported export format. Use nbr_vat, zoho_csv, or tally_xml.' }, 400);
+    }
+
+    const period = c.req.query('period') || (format === 'nbr_vat' ? 'quarter' : 'month');
+    const startDate = c.req.query('startDate') || c.req.query('from');
+    const endDate = c.req.query('endDate') || c.req.query('to');
+    const { startIso, endIso, startDateStr, endDateStr } = getRegionalPeriodRange(period, startDate, endDate);
+
+    const [salesRes, itemsRes, expRes, poRes] = await Promise.all([
+      db.execute({
+        sql: `SELECT id, invoiceNo, subtotal, vatTotal, totalVat, total, totalAmount, paymentType, createdAt
+              FROM Sale
+              WHERE ${getSaleTenantSql(tenantId)}
+                AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))
+              ORDER BY createdAt ASC`,
+        args: [tenantId, startIso, endIso, startIso, endIso]
+      }),
+      db.execute({
+        sql: `SELECT i.saleId, i.priceAtSale, i.quantity, i.vatAmount, i.vatRateAtSale
+              FROM SaleItem i
+              JOIN Sale s ON i.saleId = s.id
+              WHERE ${getSaleTenantSql(tenantId, 's')}
+                AND ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
+        args: [tenantId, startIso, endIso, startIso, endIso]
+      }),
+      db.execute({
+        sql: `SELECT id, type, category, amount, vatPaid, description, createdAt
+              FROM Expense
+              WHERE type = 'BUSINESS'
+                AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+              ORDER BY createdAt ASC`,
+        args: [startIso, endIso, startIso, endIso]
+      }),
+      db.execute({
+        sql: `SELECT id, supplierName, estimatedCost, vatPaid, createdAt
+              FROM PurchaseOrder
+              WHERE status IN ('RECEIVED', 'APPROVED')
+                AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+        args: [startIso, endIso, startIso, endIso]
+      })
+    ]);
+
+    const sales = salesRes.rows || [];
+    const items = itemsRes.rows || [];
+    const expenses = expRes.rows || [];
+    const pos = poRes.rows || [];
+
+    if (format === 'nbr_vat') {
+      const itemMap = new Map<string, any[]>();
+      for (const it of items) {
+        const sid = String(it.saleId);
+        if (!itemMap.has(sid)) itemMap.set(sid, []);
+        itemMap.get(sid)!.push(it);
+      }
+
+      let outputVat = 0;
+      let standardRatedSales = 0;
+      let zeroRatedSales = 0;
+      for (const s of sales as any[]) {
+        const sItems = itemMap.get(String(s.id)) || [];
+        if (sItems.length > 0) {
+          for (const it of sItems) {
+            const itemTax = Number(it.vatAmount || 0);
+            const itemTotal = (Number(it.priceAtSale) || 0) * (Number(it.quantity) || 1);
+            outputVat += itemTax;
+            if (it.vatRateAtSale === 0) zeroRatedSales += itemTotal;
+            else standardRatedSales += (itemTotal - itemTax);
+          }
+        } else {
+          const vatVal = Number(s.totalVat ?? s.vatTotal ?? 0);
+          outputVat += vatVal;
+          standardRatedSales += Number(s.subtotal ?? (Number(s.total || 0) - vatVal)) || 0;
+        }
+      }
+
+      const inputVatExp = expenses.reduce((sum: number, e: any) => sum + Number(e.vatPaid || 0), 0);
+      const inputVatPo = pos.reduce((sum: number, p: any) => sum + Number(p.vatPaid || 0), 0);
+      const totalInputVat = round3(inputVatExp + inputVatPo);
+      const totalOutputVat = round3(outputVat);
+      const netVatDue = round3(totalOutputVat - totalInputVat);
+      const totalTaxable = round3(standardRatedSales + zeroRatedSales);
+
+      const rows = [
+        ['Section', 'BoxCode', 'Description', 'AmountBHD', 'VatAmountBHD', 'Currency', 'PeriodStart', 'PeriodEnd'],
+        ['OUTPUT_TAX', 'BOX_1', 'Standard Rated Domestic Supplies (10% VAT)', round3(standardRatedSales).toFixed(3), totalOutputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+        ['OUTPUT_TAX', 'BOX_3', 'Zero-Rated Supplies (0% Basic Food)', round3(zeroRatedSales).toFixed(3), '0.000', 'BHD', startDateStr, endDateStr],
+        ['OUTPUT_TAX', 'BOX_6', 'Total Output Supplies & VAT', totalTaxable.toFixed(3), totalOutputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+        ['INPUT_TAX', 'BOX_7A', 'Recoverable Input VAT on Business Expenses', expenses.reduce((s: number, e: any) => s + Number(e.amount || 0), 0).toFixed(3), round3(inputVatExp).toFixed(3), 'BHD', startDateStr, endDateStr],
+        ['INPUT_TAX', 'BOX_7B', 'Recoverable Input VAT on Supplier Purchase Orders', pos.reduce((s: number, p: any) => s + Number(p.estimatedCost || 0), 0).toFixed(3), round3(inputVatPo).toFixed(3), 'BHD', startDateStr, endDateStr],
+        ['INPUT_TAX', 'BOX_8', 'Total Recoverable Input VAT', '0.000', totalInputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+        ['SUMMARY', 'BOX_14', 'Net VAT Payable / (Refundable) to NBR', '0.000', netVatDue.toFixed(3), 'BHD', startDateStr, endDateStr]
+      ];
+      const csv = rows.map((r) => r.map(escapeCsvCellReport).join(',')).join('\n');
+      return c.text(csv, 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="nbr-vat-return-${startDateStr}_to_${endDateStr}.csv"`
+      });
+    }
+
+    if (format === 'zoho_csv') {
+      const lines: any[][] = [
+        ['Journal Date', 'Reference Number', 'Journal Number Prefix', 'Notes', 'Account', 'Description', 'Debit', 'Credit', 'Currency', 'Tax Name', 'Tax Percentage']
+      ];
+      for (const s of sales as any[]) {
+        const jDate = String(s.createdAt || startDateStr).slice(0, 10);
+        const ref = s.invoiceNo || s.id;
+        const gross = round3(Number(s.total ?? s.totalAmount ?? 0));
+        if (gross <= 0) continue;
+        const vat = round3(Number(s.vatTotal ?? s.totalVat ?? 0));
+        const net = round3(gross - vat);
+        const pType = String(s.paymentType || 'CASH').toUpperCase();
+        const debitAccount = pType.includes('KHATA') || pType.includes('CREDIT')
+          ? 'Accounts Receivable (Khata)'
+          : (pType === 'CASH' ? 'Petty Cash / Till Drawer' : 'Bank / BenefitPay Clearing');
+        lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, debitAccount, `POS Receipt (${pType})`, gross.toFixed(3), '0.000', 'BHD', '', '']);
+        lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, 'Sales Revenue', `Retail Goods ${ref}`, '0.000', net.toFixed(3), 'BHD', vat > 0 ? 'Bahrain VAT 10%' : 'Zero Rated', vat > 0 ? '10' : '0']);
+        if (vat > 0) {
+          lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, 'Output VAT Payable', `NBR 10% VAT ${ref}`, '0.000', vat.toFixed(3), 'BHD', 'Bahrain VAT 10%', '10']);
+        }
+      }
+      for (const e of expenses as any[]) {
+        const jDate = String(e.createdAt || startDateStr).slice(0, 10);
+        const ref = `EXP-${String(e.id).slice(0, 8)}`;
+        const amt = round3(Number(e.amount || 0));
+        const vat = round3(Number(e.vatPaid || 0));
+        const netExp = round3(Math.max(0, amt - vat));
+        lines.push([jDate, ref, 'EXP-', e.description || e.category, `Expense: ${e.category}`, e.description || e.category, netExp.toFixed(3), '0.000', 'BHD', '', '']);
+        if (vat > 0) {
+          lines.push([jDate, ref, 'EXP-', e.description || e.category, 'Input VAT Recoverable', `Input VAT ${ref}`, vat.toFixed(3), '0.000', 'BHD', 'Bahrain VAT 10%', '10']);
+        }
+        lines.push([jDate, ref, 'EXP-', e.description || e.category, 'Petty Cash / Till Drawer', `Cash Payout ${ref}`, '0.000', amt.toFixed(3), 'BHD', '', '']);
+      }
+      const csv = lines.map((r) => r.map(escapeCsvCellReport).join(',')).join('\n');
+      return c.text(csv, 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="zoho-books-journal-${startDateStr}_to_${endDateStr}.csv"`
+      });
+    }
+
+    const voucherXmlParts: string[] = [];
+    for (const s of sales as any[]) {
+      const gross = round3(Number(s.total ?? s.totalAmount ?? 0));
+      if (gross <= 0) continue;
+      const vat = round3(Number(s.vatTotal ?? s.totalVat ?? 0));
+      const net = round3(gross - vat);
+      const ymd = String(s.createdAt || startDateStr).slice(0, 10).replace(/-/g, '');
+      const inv = escapeXmlReport(s.invoiceNo || s.id);
+      const pType = String(s.paymentType || 'CASH').toUpperCase();
+      const partyLedger = pType.includes('KHATA') || pType.includes('CREDIT')
+        ? 'Khata Debtors'
+        : (pType === 'CASH' ? 'Cash-in-Hand' : 'Bank Account');
+
+      voucherXmlParts.push(`      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <VOUCHER VCHTYPE="Sales" ACTION="Create">
+          <DATE>${ymd}</DATE>
+          <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>${inv}</VOUCHERNUMBER>
+          <PARTYLEDGERNAME>${escapeXmlReport(partyLedger)}</PARTYLEDGERNAME>
+          <NARRATION>POS Invoice ${inv} (${escapeXmlReport(pType)})</NARRATION>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>${escapeXmlReport(partyLedger)}</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <AMOUNT>-${gross.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Retail Sales</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${net.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>${vat > 0 ? `
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Output VAT 10%</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${vat.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>` : ''}
+        </VOUCHER>
+      </TALLYMESSAGE>`);
+    }
+
+    for (const e of expenses as any[]) {
+      const amt = round3(Number(e.amount || 0));
+      if (amt <= 0) continue;
+      const ymd = String(e.createdAt || startDateStr).slice(0, 10).replace(/-/g, '');
+      const ref = escapeXmlReport(`EXP-${String(e.id).slice(0, 8)}`);
+      voucherXmlParts.push(`      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <VOUCHER VCHTYPE="Payment" ACTION="Create">
+          <DATE>${ymd}</DATE>
+          <VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>${ref}</VOUCHERNUMBER>
+          <PARTYLEDGERNAME>${escapeXmlReport(e.category || 'Expenses')}</PARTYLEDGERNAME>
+          <NARRATION>${escapeXmlReport(e.description || e.category || 'Cash Out')}</NARRATION>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>${escapeXmlReport(e.category || 'Operating Expenses')}</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <AMOUNT>-${amt.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Cash-in-Hand</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${amt.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+        </VOUCHER>
+      </TALLYMESSAGE>`);
+    }
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+${voucherXmlParts.join('\n')}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+    return c.text(xml, 200, {
+      'Content-Type': 'application/xml; charset=utf-8',
+      'Content-Disposition': `attachment; filename="tally-prime-vouchers-${startDateStr}_to_${endDateStr}.xml"`
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'Export failed', details: err?.message }, 500);
   }
 });

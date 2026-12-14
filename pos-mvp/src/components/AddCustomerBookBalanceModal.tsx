@@ -62,7 +62,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
       const candidates = [
         apiBase,
         'http://localhost:3000',
-        'http://192.168.8.7:3000',
+        'http://192.168.8.45:3000',
         'https://askar-edge-api.layali-askar-pos.workers.dev'
       ].filter((val, idx, arr) => Boolean(val && val.trim()) && arr.indexOf(val) === idx);
 
@@ -135,7 +135,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
       <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] shadow-2xl max-w-md w-full border border-[#2b272a] overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-[#161416] border-b border-[#2b272a] text-[#f8f9fa] p-5 flex items-center justify-between">

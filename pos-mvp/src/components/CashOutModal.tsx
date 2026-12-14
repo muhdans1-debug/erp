@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { MinusCircle, X, Banknote, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { MinusCircle, X, Banknote, ShieldAlert, CheckCircle2, Camera, Truck, Trash2 } from 'lucide-react';
 import { kickCashDrawer } from '../services/cashDrawerService';
 import { getResilientApiCandidates, DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
 
@@ -10,6 +10,43 @@ interface CashOutModalProps {
   cashierName?: string;
 }
 
+async function compressBillPhotoToDataUrl(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof document === 'undefined' || !rawDataUrl.startsWith('data:image/')) {
+    return rawDataUrl;
+  }
+
+  return await new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1024;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
 export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseRecorded, cashierName }: CashOutModalProps) {
   const activeCashier = cashierName || (typeof window !== 'undefined' ? localStorage.getItem('active_cashier_name') || 'Cashier' : 'Cashier');
   
@@ -17,18 +54,58 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
     type: 'BUSINESS' as 'BUSINESS' | 'PERSONAL',
     category: 'RENT',
     amount: '',
+    vatPaid: '',
     description: '',
     recordedBy: activeCashier
   });
 
+  const [paidVanDriver, setPaidVanDriver] = useState(false);
+  const [billPhotoDataUrl, setBillPhotoDataUrl] = useState<string>('');
+  const [billPhotoRefText, setBillPhotoRefText] = useState<string>('');
+  const [billPhotoName, setBillPhotoName] = useState<string>('');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+
+  const handleToggleVanDriver = () => {
+    const next = !paidVanDriver;
+    setPaidVanDriver(next);
+    if (next) {
+      setFormData((prev) => ({
+        ...prev,
+        type: 'BUSINESS',
+        category: 'SUPPLIER'
+      }));
+    }
+  };
+
+  const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressBillPhotoToDataUrl(file);
+      setBillPhotoDataUrl(compressed);
+      setBillPhotoName(file.name);
+      if (!billPhotoRefText) {
+        setBillPhotoRefText(`bill_${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`);
+      }
+    } catch {
+      setFeedback({ type: 'error', message: 'Could not read selected bill photo.' });
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmount = parseFloat(formData.amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       setFeedback({ type: 'error', message: 'Please enter a valid amount greater than 0.' });
+      return;
+    }
+
+    const parsedVat = formData.vatPaid.trim() ? parseFloat(formData.vatPaid) : 0;
+    if (isNaN(parsedVat) || parsedVat < 0 || parsedVat > numAmount) {
+      setFeedback({ type: 'error', message: 'VAT amount must be between 0.000 and the total amount.' });
       return;
     }
 
@@ -44,9 +121,18 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
         'x-manager-pin': managerPin
       };
 
+      const resolvedPhotoRef = (billPhotoDataUrl || billPhotoRefText).trim();
       const payload = {
-        ...formData,
+        type: formData.type,
+        category: formData.category,
         amount: numAmount,
+        vatPaid: Number(parsedVat.toFixed(3)),
+        paidVanDriver,
+        description: paidVanDriver && !formData.description.trim()
+          ? 'Paid Van Driver (Delivery Bill Payout)'
+          : formData.description,
+        recordedBy: formData.recordedBy,
+        ...(resolvedPhotoRef ? { receiptPhotoUrl: resolvedPhotoRef, billImageRef: billPhotoRefText.trim() || resolvedPhotoRef } : {})
       };
 
       // Resilient Multi-Candidate Failover (Localhost -> Store LAN -> Cloudflare Edge)
@@ -56,7 +142,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
         primaryCandidate,
         ...rawCandidates,
         'http://localhost:3000',
-        'http://192.168.8.7:3000',
+        'http://192.168.8.45:3000',
         DEFAULT_EDGE_API_URL
       ].filter((v, i, a): v is string => Boolean(v && v.trim()) && a.indexOf(v) === i);
 
@@ -114,8 +200,8 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in">
-      <div className="bg-[#0b090a] rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden border border-[#2b272a] text-[#f8f9fa] flex flex-col">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
+      <div className="bg-[#0b090a] rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-hidden border border-[#2b272a] text-[#f8f9fa] flex flex-col">
         {/* Header */}
         <div className="bg-[#161416] px-5 py-4 flex justify-between items-center border-b border-[#2b272a]">
           <div className="flex items-center gap-3">
@@ -144,7 +230,31 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
+          {/* Paid Van Driver Quick Mode */}
+          <button
+            type="button"
+            onClick={handleToggleVanDriver}
+            className={`w-full flex items-center justify-between p-3 rounded-xl border transition-all cursor-pointer text-left ${
+              paidVanDriver
+                ? 'bg-amber-500/15 border-amber-400/60 text-amber-200'
+                : 'bg-[#161416] border-[#2b272a] text-[#ced4da] hover:border-[#383336]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${paidVanDriver ? 'bg-amber-500/25 text-amber-300' : 'bg-[#221f21] text-[#adb5bd]'}`}>
+                <Truck size={16} />
+              </div>
+              <div>
+                <div className="text-xs font-black">Paid Van Driver</div>
+                <div className="text-[10.5px] opacity-80">Supplier delivery cash payout with bill photo &amp; VAT</div>
+              </div>
+            </div>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${paidVanDriver ? 'bg-amber-400 text-black' : 'bg-[#221f21] text-[#adb5bd]'}`}>
+              {paidVanDriver ? 'ACTIVE' : 'OFF'}
+            </span>
+          </button>
+
           {/* Business vs Personal Toggle */}
           <div>
             <label className="block text-[11px] font-black text-[#adb5bd] uppercase tracking-wider mb-1.5">
@@ -162,7 +272,10 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
               </button>
               <button 
                 type="button" 
-                onClick={() => setFormData({ ...formData, type: 'PERSONAL', category: 'OWNER_DRAW' })} 
+                onClick={() => {
+                  setPaidVanDriver(false);
+                  setFormData({ ...formData, type: 'PERSONAL', category: 'OWNER_DRAW' });
+                }} 
                 className={`py-2.5 rounded-lg font-extrabold text-xs sm:text-sm transition-all cursor-pointer ${
                   formData.type === 'PERSONAL' ? 'bg-[#f8f9fa] text-[#0b090a]' : 'text-[#adb5bd] hover:text-white'
                 }`}
@@ -209,24 +322,117 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
             </select>
           </div>
 
-          {/* Amount in BD */}
-          <div>
-            <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider mb-1.5">Amount (BD)</label>
-            <div className="relative">
-              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#adb5bd] font-bold font-mono text-lg">
-                BD
-              </span>
-              <input 
-                type="number" 
-                step="0.001" 
-                min="0.001" 
-                required 
-                value={formData.amount} 
-                onChange={e => setFormData({ ...formData, amount: e.target.value })} 
-                className="w-full text-2xl font-black pl-12 pr-4 py-3 bg-[#161416] border border-[#383336] rounded-xl outline-none focus:border-rose-500 text-rose-400 font-mono placeholder-[#6c757d]" 
-                placeholder="0.000" 
+          {/* Amount & Optional VAT in BD */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider mb-1.5">Amount (BD)</label>
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#adb5bd] font-bold font-mono text-lg">
+                  BD
+                </span>
+                <input 
+                  type="number" 
+                  step="0.001" 
+                  min="0.001" 
+                  required 
+                  value={formData.amount} 
+                  onChange={e => setFormData({ ...formData, amount: e.target.value })} 
+                  className="w-full text-2xl font-black pl-12 pr-4 py-3 bg-[#161416] border border-[#383336] rounded-xl outline-none focus:border-rose-500 text-rose-400 font-mono placeholder-[#6c757d]" 
+                  placeholder="0.000" 
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block font-black text-[#adb5bd] text-[11px] uppercase tracking-wider">VAT (BD, Opt.)</label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const amt = parseFloat(formData.amount);
+                    if (!isNaN(amt) && amt > 0) {
+                      setFormData((prev) => ({ ...prev, vatPaid: (amt / 11).toFixed(3) }));
+                    }
+                  }}
+                  className="text-[10px] font-bold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  10% incl.
+                </button>
+              </div>
+              <input
+                type="number"
+                step="0.001"
+                min="0"
+                value={formData.vatPaid}
+                onChange={e => setFormData({ ...formData, vatPaid: e.target.value })}
+                className="w-full text-lg font-black px-3 py-3.5 bg-[#161416] border border-[#383336] rounded-xl outline-none focus:border-emerald-500 text-emerald-400 font-mono placeholder-[#6c757d]"
+                placeholder="0.000"
               />
             </div>
+          </div>
+
+          {/* Delivery Bill Photo Capture / Reference */}
+          <div className="bg-[#161416] border border-[#2b272a] rounded-xl p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-black text-[#adb5bd] uppercase tracking-wider">
+                {paidVanDriver ? 'Delivery Bill Photo / Ref' : 'Receipt / Bill Photo (Optional)'}
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handlePhotoSelected}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="px-2.5 py-1 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-xs font-bold text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera size={13} />
+                  {billPhotoDataUrl ? 'Retake Photo' : 'Capture / Attach Bill'}
+                </button>
+                {(billPhotoDataUrl || billPhotoRefText) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillPhotoDataUrl('');
+                      setBillPhotoName('');
+                      setBillPhotoRefText('');
+                      if (photoInputRef.current) photoInputRef.current.value = '';
+                    }}
+                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 cursor-pointer"
+                    title="Remove photo"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {billPhotoDataUrl && (
+              <div className="flex items-center gap-3 bg-[#0b090a] border border-[#2b272a] rounded-lg p-2">
+                <img
+                  src={billPhotoDataUrl}
+                  alt="Delivery bill preview"
+                  className="w-14 h-14 object-cover rounded border border-[#383336] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-emerald-300 truncate">{billPhotoName || 'Captured Bill Image'}</div>
+                  <div className="text-[10px] text-[#adb5bd] font-mono truncate">Attached for Accountant / VAT proof</div>
+                </div>
+              </div>
+            )}
+
+            <input
+              type="text"
+              value={billPhotoRefText}
+              onChange={(e) => setBillPhotoRefText(e.target.value)}
+              className="w-full px-3 py-2 bg-[#0b090a] border border-[#2b272a] text-[#f8f9fa] placeholder-[#6c757d] rounded-lg text-xs font-mono outline-none focus:border-[#f8f9fa]"
+              placeholder="Optional invoice/bill ref or photo URL (e.g. INV-ALM-9042)"
+            />
           </div>
 
           {/* Optional Description */}

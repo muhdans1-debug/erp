@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { getPendingTelemetryCount, flushTerminalTelemetry } from '../services/terminalTelemetry';
 
 export interface DeveloperDiagnosticsModalProps {
   isOpen: boolean;
@@ -40,11 +41,41 @@ export const DeveloperDiagnosticsModal: React.FC<DeveloperDiagnosticsModalProps>
   onOpenZReport,
 }) => {
   const [manualUidInput, setManualUidInput] = useState('');
+  const [blackboxOpen, setBlackboxOpen] = useState(false);
+  const [blackboxLogs, setBlackboxLogs] = useState<any[]>([]);
+  const [blackboxQuery, setBlackboxQuery] = useState('');
+  const [blackboxPin, setBlackboxPin] = useState(() => localStorage.getItem('manager_pin') || '1234');
+  const [blackboxLoading, setBlackboxLoading] = useState(false);
+  const [blackboxError, setBlackboxError] = useState<string | null>(null);
+
+  const loadBlackboxLogs = async () => {
+    setBlackboxLoading(true);
+    setBlackboxError(null);
+    try {
+      await flushTerminalTelemetry(true).catch(() => {});
+      const params = new URLSearchParams({ limit: '100' });
+      if (blackboxQuery.trim()) params.set('q', blackboxQuery.trim());
+      const res = await fetch(`${apiBase}/api/telemetry/actions?${params.toString()}`, {
+        headers: { 'x-manager-pin': blackboxPin.trim() || '1234', 'x-pos-client': 'store-pos' },
+        signal: AbortSignal.timeout(5000)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setBlackboxError(data.error || `HTTP ${res.status}`);
+      } else {
+        setBlackboxLogs(Array.isArray(data.actions) ? data.actions : []);
+      }
+    } catch (e: any) {
+      setBlackboxError(e?.message || 'Failed to fetch logs');
+    } finally {
+      setBlackboxLoading(false);
+    }
+  };
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+    <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-50 p-4">
       <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] max-w-2xl w-full p-6 shadow-2xl border border-[#2b272a]">
         <div className="flex justify-between items-center pb-4 border-b border-[#2b272a]">
           <div className="flex items-center gap-2.5">
@@ -251,6 +282,86 @@ export const DeveloperDiagnosticsModal: React.FC<DeveloperDiagnosticsModalProps>
                 🥩 Scale Beef 1.5kg (BD 4.800)
               </button>
             </div>
+          </div>
+
+          {/* Terminal Blackbox Click & Checkout Action Audit */}
+          <div className="bg-[#161416] p-3.5 rounded-xl border border-amber-500/40 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-[#f8f9fa]">Terminal Blackbox Logs (All Clicks &amp; Bills)</p>
+                <p className="text-xs text-[#adb5bd]">
+                  Pending local upload: <span className="font-mono text-amber-300">{getPendingTelemetryCount()}</span> events
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !blackboxOpen;
+                  setBlackboxOpen(next);
+                  if (next) void loadBlackboxLogs();
+                }}
+                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-xs font-black cursor-pointer"
+              >
+                {blackboxOpen ? 'Hide Logs' : 'View All Clicks'}
+              </button>
+            </div>
+            {blackboxOpen && (
+              <div className="space-y-2 pt-2 border-t border-[#2b272a]">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Filter customer, mess, button, or T1/T2..."
+                    value={blackboxQuery}
+                    onChange={(e) => setBlackboxQuery(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void loadBlackboxLogs(); }}
+                    className="flex-1 px-2.5 py-1.5 bg-[#0b090a] border border-[#383336] rounded text-xs text-[#f8f9fa]"
+                  />
+                  <input
+                    type="password"
+                    placeholder="PIN"
+                    value={blackboxPin}
+                    onChange={(e) => setBlackboxPin(e.target.value)}
+                    className="w-20 px-2 py-1.5 bg-[#0b090a] border border-[#383336] rounded text-xs text-[#f8f9fa] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void loadBlackboxLogs()}
+                    className="px-3 py-1.5 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#f8f9fa] rounded text-xs font-bold cursor-pointer"
+                  >
+                    {blackboxLoading ? 'Loading...' : 'Refresh'}
+                  </button>
+                </div>
+                {blackboxError && <p className="text-xs text-rose-400 font-bold">{blackboxError}</p>}
+                <div className="max-h-56 overflow-y-auto divide-y divide-[#2b272a] bg-[#0b090a] rounded border border-[#2b272a] px-2">
+                  {blackboxLogs.length === 0 ? (
+                    <p className="text-xs text-[#adb5bd] py-4 text-center">No matching terminal actions recorded yet.</p>
+                  ) : (
+                    blackboxLogs.map((ev) => (
+                      <div key={ev.id} className="py-1.5 text-[11px] flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-amber-300 mr-1.5">[{ev.terminalId}]</span>
+                          <span className="font-bold text-[#f8f9fa]">{ev.eventType}</span>
+                          {ev.actionLabel && <span className="text-[#adb5bd] ml-1.5">— {ev.actionLabel}</span>}
+                          {(ev.customerName || ev.messName || ev.invoiceNo) && (
+                            <div className="text-[10px] text-emerald-300 truncate">
+                              {[ev.customerName, ev.messName, ev.invoiceNo].filter(Boolean).join(' • ')}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0 font-mono text-[10px]">
+                          {ev.amount !== null && ev.amount !== undefined && (
+                            <div className="text-[#f8f9fa]">BD {Number(ev.amount).toFixed(3)}</div>
+                          )}
+                          <div className={ev.status === 'ERROR' || ev.status === 'BLOCKED' ? 'text-rose-400' : 'text-[#adb5bd]'}>
+                            {String(ev.clientTs || '').slice(11, 19)}
+                          </div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Active Shift Float & Cash Out */}

@@ -20,32 +20,32 @@ const defaultGetCategoryTheme = (cat?: string) => {
   switch (raw) {
     case 'PRODUCE':
       return {
-        card: 'bg-[#283618] hover:bg-[#31421e] border-[rgba(163,190,128,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(40,54,24,0.65),inset_0_1px_0_rgba(205,224,174,0.22)]',
+        card: 'bg-[#283618] hover:bg-[#31421e] border-[rgba(163,190,128,0.36)] text-[#F8F7F4] shadow-sm',
         badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(248,247,244,0.22)]',
         label
       };
     case 'BAKERY':
       return {
-        card: 'bg-[#dda15e] hover:bg-[#e5ad6e] border-[rgba(255,224,178,0.55)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(221,161,94,0.34),inset_0_1px_0_rgba(255,244,224,0.55)]',
+        card: 'bg-[#dda15e] hover:bg-[#e5ad6e] border-[rgba(255,224,178,0.55)] text-[#1D1D1F] shadow-sm',
         badge: 'bg-[rgba(29,29,31,0.14)] text-[#1D1D1F] border border-[rgba(29,29,31,0.18)]',
         label
       };
     case 'DAIRY':
       return {
-        card: 'bg-[#F8F7F4] hover:bg-[#ffffff] border-[rgba(255,255,255,0.9)] text-[#1D1D1F] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_16px_-4px_rgba(248,247,244,0.24),inset_0_1px_0_rgba(255,255,255,0.98)]',
+        card: 'bg-[#F8F7F4] hover:bg-[#ffffff] border-[rgba(255,255,255,0.9)] text-[#1D1D1F] shadow-sm',
         badge: 'bg-[rgba(29,29,31,0.09)] text-[#1D1D1F] border border-[rgba(29,29,31,0.15)]',
         label
       };
     case 'MEAT':
     case 'PROMO':
       return {
-        card: 'bg-[#011b4c] hover:bg-[#022463] border-[rgba(96,165,250,0.36)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_6px_18px_-4px_rgba(1,27,76,0.78),inset_0_1px_0_rgba(147,197,253,0.22)]',
+        card: 'bg-[#011b4c] hover:bg-[#022463] border-[rgba(96,165,250,0.36)] text-[#F8F7F4] shadow-sm',
         badge: 'bg-[rgba(248,247,244,0.14)] text-[#F8F7F4] border border-[rgba(147,197,253,0.28)]',
         label
       };
     default:
       return {
-        card: 'bg-[#1D1D1F] hover:bg-[#262629] border-[rgba(248,247,244,0.16)] text-[#F8F7F4] shadow-[0_12px_26px_-6px_rgba(0,0,0,0.94),0_4px_12px_-2px_rgba(248,247,244,0.08),inset_0_1px_0_rgba(255,255,255,0.15)]',
+        card: 'bg-[#1D1D1F] hover:bg-[#262629] border-[rgba(248,247,244,0.16)] text-[#F8F7F4] shadow-sm',
         badge: 'bg-[rgba(248,247,244,0.11)] text-[#F8F7F4] border border-[rgba(248,247,244,0.16)]',
         label
       };
@@ -99,7 +99,7 @@ export const QuickProductGrid = React.memo<QuickProductGridProps>(({
             key={prod.id}
             type="button"
             onClick={() => onProductClick(prod)}
-            className={`min-h-[92px] p-3 rounded-2xl flex flex-col justify-between border cursor-pointer active:opacity-85 text-left relative transition-all duration-75 ${
+            className={`min-h-[92px] p-3 rounded-2xl flex flex-col justify-between border cursor-pointer active:opacity-85 text-left relative ${
               isSelectedForSwap
                 ? 'border-2 border-[#f8f9fa] ring-2 ring-white/40 bg-[#1c191b] text-[#f8f9fa] shadow-lg'
                 : isEditMode

@@ -1,0 +1,9 @@
+{
+  "name": "@askar/shared-math",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    "./benefitPay": "./benefitPay.ts"
+  }
+}

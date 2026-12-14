@@ -407,7 +407,7 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
   const mostRecent = sales[0] || null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs p-2 sm:p-4 animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-2 sm:p-4">
       <div className="w-full max-w-5xl h-[94vh] flex flex-col bg-[#0b090a] border border-[#2b272a] rounded-[22px] shadow-2xl overflow-hidden">
         
         {/* Top Header Bar */}

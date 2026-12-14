@@ -383,7 +383,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-fadeIn">
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-3 sm:p-6">
       <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] shadow-[0_24px_60px_rgba(0,0,0,0.85)] w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] border border-[#2b272a]">
         
         {/* TOP HEADER */}

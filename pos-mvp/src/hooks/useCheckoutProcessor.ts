@@ -92,7 +92,10 @@ export const useCheckoutProcessor = () => {
     useCartStore.getState().setCustomer(updater, targetCartId);
   };
 
-  const attachNfcCustomerSmart = (cust: any, options?: { allowOverwriteIfFull?: boolean }) => {
+  const attachNfcCustomerSmart = (
+    cust: any,
+    options?: { allowOverwriteIfFull?: boolean; focusOnTap?: boolean; isPaymentOpen?: boolean }
+  ) => {
     return useCartStore.getState().attachNfcCustomerSmart(cust, options);
   };
 
@@ -125,5 +128,59 @@ export const useCheckoutProcessor = () => {
     updateCustomersAcrossCarts,
     applyPriceOverride
   };
+};
+
+/**
+ * Non-subscribing checkout action bundle for root CheckoutScreen.
+ * Prevents root parent re-renders on every cart item tap while keeping actions & synchronous getState() access.
+ */
+export const useCheckoutActions = () => {
+  return useMemo(
+    () => ({
+      addItem: (product: Product | CartItem, quantity: number = 1, isReturn: boolean = false) => {
+        useCartStore.getState().addItem(product as any, quantity, isReturn);
+      },
+      updateQuantity: (id: string, qty: number) => {
+        useCartStore.getState().updateQuantity(id, qty);
+      },
+      adjustItemQtyByIndex: (index: number, delta: number, isReturn: boolean = false) => {
+        useCartStore.getState().adjustItemQtyByIndex(index, delta, isReturn);
+      },
+      removeItem: (idOrIndex: string | number) => {
+        useCartStore.getState().removeItem(idOrIndex);
+      },
+      clearCart: () => {
+        useCartStore.getState().clearActiveCart();
+      },
+      addNewTab: () => {
+        useCartStore.getState().addNewTab();
+      },
+      closeTab: (tabId: string) => {
+        useCartStore.getState().closeTab(tabId);
+      },
+      setActiveCartId: (tabId: string) => {
+        useCartStore.getState().setActiveCartId(tabId);
+      },
+      applyPriceOverride: (indexOrId: string | number, newUnitPrice: number, discountLabel?: string) => {
+        useCartStore.getState().applyPriceOverride(indexOrId as any, newUnitPrice, discountLabel);
+      },
+      setCustomer: (updater: any, targetCartId?: string) => {
+        useCartStore.getState().setCustomer(updater, targetCartId);
+      },
+      attachNfcCustomerSmart: (
+        cust: any,
+        options?: { allowOverwriteIfFull?: boolean; focusOnTap?: boolean; isPaymentOpen?: boolean }
+      ) => {
+        return useCartStore.getState().attachNfcCustomerSmart(cust, options);
+      },
+      refreshCustomerAcrossCarts: (updatedCust: any) => {
+        useCartStore.getState().refreshCustomerAcrossCarts(updatedCust);
+      },
+      updateCustomersAcrossCarts: (customerId: string, updater: (prev: any) => any) => {
+        useCartStore.getState().updateCustomersAcrossCarts(customerId, updater);
+      }
+    }),
+    []
+  );
 };
 

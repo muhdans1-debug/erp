@@ -112,7 +112,7 @@ export default function SyncTrafficLight({
       {/* DISASTER RECOVERY & OFFLINE CONTROL MODAL                      */}
       {/* ------------------------------------------------------------- */}
       {showModal && (
-        <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">
+        <div className="fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50">
           <div className="bg-[#0b090a] rounded-2xl max-w-md w-full shadow-2xl border border-[#2b272a] overflow-hidden text-[#f8f9fa]">
             {/* Modal Header */}
             <div className="p-4 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between text-[#f8f9fa]">

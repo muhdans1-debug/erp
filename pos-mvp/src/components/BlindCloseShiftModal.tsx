@@ -260,7 +260,7 @@ export default function BlindCloseShiftModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4">
       <div className="bg-[#0b090a] rounded-2xl shadow-2xl w-full max-w-[650px] overflow-hidden flex flex-col border border-[#2b272a] text-[#f8f9fa] max-h-[95vh]">
         {/* Header */}
         <div className="px-5 py-4 bg-[#161416] border-b border-[#2b272a] flex justify-between items-center shrink-0">

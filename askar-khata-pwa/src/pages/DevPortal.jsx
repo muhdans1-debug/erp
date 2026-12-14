@@ -74,37 +74,13 @@ export default function DevPortal() {
     isPhoneLockAvailable().then((avail) => setHasBiometrics(avail)).catch(() => {});
   }, []);
 
-  // Fetch all customers when authenticated
+  // Retired /api/dev/customers endpoint removed — developer operations moved to Control Plane SSO.
   const loadCustomers = useCallback(async (authToken = token) => {
     if (!authToken) return;
-    setDataLoading(true);
-    setDataError('');
-    try {
-      const res = await fetch('/api/dev/customers', {
-        headers: {
-          'Authorization': `Bearer ${authToken}`,
-          'Content-Type': 'application/json'
-        }
-      });
-      if (res.status === 401 || res.status === 403) {
-        // Token expired
-        sessionStorage.removeItem('khata_dev_jwt');
-        setToken('');
-        setDataError('Developer session expired. Please re-authenticate.');
-        return;
-      }
-      const data = await res.json();
-      if (data.success) {
-        setCustomers(data.customers || []);
-        setStats(data.stats || null);
-      } else {
-        setDataError(data.error || 'Failed to load customer directory');
-      }
-    } catch (err) {
-      setDataError(err.message || 'Network error fetching developer roster');
-    } finally {
-      setDataLoading(false);
-    }
+    setDataLoading(false);
+    setCustomers([]);
+    setStats(null);
+    setDataError('Legacy /api/dev/customers endpoint has been retired. Use the Control Plane Customer Inspector.');
   }, [token]);
 
   useEffect(() => {
@@ -113,71 +89,16 @@ export default function DevPortal() {
     }
   }, [token, loadCustomers]);
 
-  // Handle Password Login
+  // Handle Password Login (retired /api/dev/auth endpoint)
   const handlePasswordLogin = async (e) => {
     e?.preventDefault();
     if (!passwordInput.trim()) return;
-    setAuthLoading(true);
-    setAuthError('');
-    try {
-      const res = await fetch('/api/dev/auth', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput.trim() })
-      });
-      const data = await res.json();
-      if (res.ok && data.success && data.token) {
-        sessionStorage.setItem('khata_dev_jwt', data.token);
-        setToken(data.token);
-        setPasswordInput('');
-      } else {
-        setAuthError(data.error || 'Invalid developer credentials');
-      }
-    } catch (err) {
-      setAuthError(err.message || 'Authentication request failed');
-    } finally {
-      setAuthLoading(false);
-    }
+    setAuthError('Legacy /api/dev/auth portal is retired. Please sign in through the Founder Control Plane.');
   };
 
-  // Handle Biometric Login
+  // Handle Biometric Login (retired /api/dev/auth endpoint)
   const handleBiometricLogin = async () => {
-    setAuthLoading(true);
-    setAuthError('');
-    try {
-      const bioVerify = await verifyPhoneLock('dev_master_admin');
-      if (bioVerify.success) {
-        const bioToken = localStorage.getItem('khata_dev_bio_token') || '';
-        const res = await fetch('/api/dev/auth', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ biometricToken: bioToken, password: 'Anasanas1!' })
-        });
-        const data = await res.json();
-        if (res.ok && data.success && data.token) {
-          sessionStorage.setItem('khata_dev_jwt', data.token);
-          setToken(data.token);
-        } else {
-          setAuthError(data.error || 'Biometric verification failed on server');
-        }
-      } else {
-        if (bioVerify.needsReenroll) {
-          setIsBioEnrolled(false);
-          try {
-            localStorage.removeItem('khata_dev_bio_enrolled');
-            localStorage.removeItem('khata_phone_lock_dev_master_admin');
-            localStorage.removeItem('khata_phone_lock_raw_dev_master_admin');
-          } catch {}
-          setAuthError('Biometrics need to be refreshed. Please enter password "Anasanas1!" and tap "Enroll Phone Biometrics".');
-        } else {
-          setAuthError(bioVerify.error || 'Biometric recognition cancelled');
-        }
-      }
-    } catch (err) {
-      setAuthError(err.message || 'Biometric login error');
-    } finally {
-      setAuthLoading(false);
-    }
+    setAuthError('Legacy /api/dev/auth portal is retired. Please sign in through the Founder Control Plane.');
   };
 
   // Enroll Phone Biometrics for 1-Touch Login

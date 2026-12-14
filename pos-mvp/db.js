@@ -4,59 +4,34 @@
 // ====================================================================
 
 import { createClient } from '@libsql/client';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
 import https from 'https';
 import { fileURLToPath } from 'url';
 
+import { loadAskarEnv } from './utils/envLoader.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Automatic Environment Configuration Loader (.env) before LibSQL initialization
-const envCandidatePaths = [
-  path.resolve(__dirname, '.env'),
-  path.resolve(process.cwd(), '.env'),
-  path.resolve(process.cwd(), 'pos-mvp', '.env')
-];
-for (const envFilePath of envCandidatePaths) {
-  if (fs.existsSync(envFilePath)) {
-    try {
-      const rawEnv = fs.readFileSync(envFilePath, 'utf8');
-      for (const line of rawEnv.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eqIdx = trimmed.indexOf('=');
-        if (eqIdx !== -1) {
-          const k = trimmed.slice(0, eqIdx).trim();
-          let v = trimmed.slice(eqIdx + 1).trim();
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-            v = v.slice(1, -1);
-          }
-          if (!process.env[k]) {
-            process.env[k] = v;
-          }
-        }
-      }
-    } catch { }
-  }
-}
-
-export const dataDir = process.env.ASKAR_DATA_PATH || __dirname;
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
+export const dataDir = loadAskarEnv();
 
 export const localDbPath = path.resolve(dataDir, 'local.db');
 
 // Resolve cloud credentials
 const url = process.env.TURSO_DATABASE_URL;
 const authToken = process.env.TURSO_AUTH_TOKEN;
+const isValidTursoUrl = typeof url === 'string' && /^(libsql|https):\/\/.+/i.test(url.trim());
 
 // Safe Initialization: Allow LibSQL and SQLite WAL engine to handle recovery natively without deleting local.db
-// Compute relative file URL path for Windows/Unix cross-platform compatibility
+// Compute file URL path cleanly (relative on same drive, absolute file:/// across drives)
 let relPath = path.relative(process.cwd(), localDbPath).replace(/\\/g, '/');
-if (!relPath.startsWith('.') && !relPath.startsWith('/')) relPath = './' + relPath;
-const localDbUrl = `file:${relPath}`;
+if (!relPath) relPath = 'local.db';
+if (!relPath.startsWith('.') && !relPath.startsWith('/') && !/^[A-Za-z]:\//.test(relPath)) {
+  relPath = './' + relPath;
+}
+const localDbUrl = /^[A-Za-z]:\//.test(relPath) ? `file:///${relPath}` : `file:${relPath}`;
 
 // 1. Initialize the Singleton LibSQL Client (Embedded Replica if valid credentials present & enabled, pure local SQLite by default)
 let clientConfig = {
@@ -65,26 +40,130 @@ let clientConfig = {
 };
 
 const isWellFormedJwt = typeof authToken === 'string' && authToken.split('.').length === 3;
-if (url && isWellFormedJwt && process.env.ENABLE_TURSO_REPLICA === 'true') {
-  clientConfig.syncUrl = url;
-  clientConfig.authToken = authToken;
+if (isWellFormedJwt && isValidTursoUrl && process.env.ENABLE_TURSO_REPLICA === 'true' && process.env.DISABLE_EXTERNAL_SYNC !== 'true') {
+  clientConfig.syncUrl = url.trim();
+  clientConfig.authToken = authToken.trim();
   console.log("🔒 Database client initialized with Turso Cloud replica.");
 } else {
   console.log("⚡ Database client running in high-performance standalone local SQLite mode (local.db).");
 }
 
 export const client = createClient(clientConfig);
-// Immediately set SQLite turbo pragmas to eliminate lockouts and minimize fsync latency
-client.execute('PRAGMA busy_timeout = 10000;').catch(() => { });
-client.execute('PRAGMA journal_mode = WAL;').catch(() => { });
-client.execute('PRAGMA synchronous = NORMAL;').catch(() => { });
-client.execute('PRAGMA mmap_size = 268435456;').catch(() => { });
-client.execute('PRAGMA cache_size = -64000;').catch(() => { });
-client.execute('PRAGMA temp_store = MEMORY;').catch(() => { });
+const rawExecute = client.execute.bind(client);
+const rawBatch = client.batch.bind(client);
+
+function isTransientSqliteBusyError(err) {
+  const msg = String(err?.message || '').toUpperCase();
+  const code = String(err?.code || '').toUpperCase();
+  const ext = String(err?.extendedCode || '').toUpperCase();
+  return (
+    code === 'SQLITE_BUSY' ||
+    ext.startsWith('SQLITE_BUSY') ||
+    msg.includes('SQLITE_BUSY') ||
+    msg.includes('DATABASE IS LOCKED') ||
+    msg.includes('CANNOT COMMIT TRANSACTION - SQL STATEMENTS IN PROGRESS')
+  );
+}
+
+async function withBusyRetry(fn, maxAttempts = 12) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isTransientSqliteBusyError(err) || attempt === maxAttempts - 1) {
+        throw err;
+      }
+      const delayMs = Math.min(250, 15 * Math.pow(1.4, attempt)) + Math.floor(Math.random() * 15);
+      await new Promise((res) => setTimeout(res, delayMs));
+    }
+  }
+}
+
+let txMutexChain = Promise.resolve();
+const acquireTxLock = () => {
+  let release;
+  const next = new Promise((resolve) => {
+    release = resolve;
+  });
+  const prev = txMutexChain;
+  txMutexChain = prev.then(() => next, () => next);
+  return prev.then(() => {
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        release();
+      }
+    };
+  });
+};
+
+const activeDbOps = new Set();
+let opSeq = 0;
+function trackOp(label, fn) {
+  const key = `${++opSeq}:${label}`;
+  activeDbOps.add(key);
+  return fn().finally(() => activeDbOps.delete(key));
+}
+
+client.execute = (stmtOrSql, args) => {
+  const s = (typeof stmtOrSql === 'string' ? stmtOrSql : stmtOrSql?.sql || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return withBusyRetry(() => trackOp(`EXEC:${s}`, () => rawExecute(stmtOrSql, args)));
+};
+client.batch = async (stmts, mode) => {
+  const release = await acquireTxLock();
+  try {
+    return await withBusyRetry(() => trackOp(`BATCH:${stmts?.length}`, () => rawBatch(stmts, mode)));
+  } finally {
+    release();
+  }
+};
+
+// Apply SQLite turbo pragmas sequentially; keep busy_timeout short (25ms) so native libsql
+// never freezes the single-threaded Node.js event loop while waiting on another connection.
+(async () => {
+  const pragmas = [
+    'PRAGMA busy_timeout = 25;',
+    'PRAGMA journal_mode = WAL;',
+    'PRAGMA synchronous = NORMAL;',
+    'PRAGMA mmap_size = 268435456;',
+    'PRAGMA cache_size = -64000;',
+    'PRAGMA temp_store = MEMORY;'
+  ];
+  for (const sql of pragmas) {
+    await rawExecute(sql).catch(() => {});
+  }
+})();
+
+/**
+ * Shared single-source SQL expression for deposit-isolated Khata debt calculation.
+ * Card security deposits and cash advances are strictly excluded.
+ * Voided charges are offset by their matching VOID_REVERSAL (-amount) entry,
+ * so excluding VOIDED/VOIDED-* while keeping VOID_REVERSAL would double-subtract.
+ */
+export function isolatedKhataSumExpr(alias = 'kl') {
+  const p = alias ? `${alias}.` : '';
+  return `ROUND(COALESCE(SUM(
+    CASE
+      WHEN ${p}type NOT IN ('CARD_DEPOSIT', 'CARD_REFUND', 'CARD_DEPOSIT_REFUND', 'CARD_DEPOSIT_VOID')
+           AND COALESCE(${p}subledger_type, 'PERSONAL') NOT IN ('DEPOSIT', 'DEPOSIT_DEFERRED', 'CASH_ADVANCE')
+      THEN ${p}amount
+      ELSE 0
+    END
+  ), 0), 3)`;
+}
+
+const tursoHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 10,
+  maxFreeSockets: 4
+});
 
 /**
  * Resilient HTTPS fetch adapter for LibSQL client on Windows.
- * Explicitly provides SNI (servername) to prevent AWS ALB/Turso TLS handshake resets.
+ * Explicitly provides SNI (servername) and HTTP keep-alive pooling to prevent
+ * AWS ALB/Turso TLS handshake resets and Windows ephemeral port exhaustion.
  */
 export async function resilientHttpsFetch(input, init = {}) {
   let urlStr = typeof input === 'string' ? input : (input?.url || '');
@@ -123,12 +202,12 @@ export async function resilientHttpsFetch(input, init = {}) {
           port: u.port || 443,
           path: u.pathname + u.search,
           method,
+          agent: tursoHttpsAgent,
           servername: u.hostname,
           headers: {
             ...headers,
             'host': u.hostname,
-            'user-agent': '@libsql/client-resilient',
-            'connection': 'close'
+            'user-agent': '@libsql/client-resilient'
           },
           timeout: 30000
         }, (res) => {
@@ -172,19 +251,37 @@ export async function resilientHttpsFetch(input, init = {}) {
 
 // 2. Direct Cloud Client for background non-blocking mirroring & cloud health
 export let tursoCloudClient = null;
-if (url && authToken) {
+export function reinitializeTursoCloudClient() {
+  if (
+    process.env.DISABLE_TURSO_CLOUD === 'true' ||
+    process.env.DISABLE_EXTERNAL_SYNC === 'true'
+  ) {
+    tursoCloudClient = null;
+    return null;
+  }
+  const activeUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+  const activeToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+  const validUrl = activeUrl.startsWith('libsql://') || activeUrl.startsWith('https://');
+  const validJwt = activeToken.split('.').length === 3;
+  if (!validUrl || !validJwt) {
+    tursoCloudClient = null;
+    return null;
+  }
   try {
-    const cloudHttpsUrl = url.replace(/^libsql:\/\//, 'https://');
+    const cloudHttpsUrl = activeUrl.replace(/^libsql:\/\//i, 'https://');
     tursoCloudClient = createClient({
       url: cloudHttpsUrl,
-      authToken,
+      authToken: activeToken,
       fetch: resilientHttpsFetch
     });
     console.log("☁️ [Turso] Direct Cloud client initialized with resilient HTTPS SNI adapter.");
+    return tursoCloudClient;
   } catch (cloudErr) {
     console.warn("⚠️ [Turso] Could not initialize direct cloud client:", cloudErr.message);
+    return null;
   }
 }
+reinitializeTursoCloudClient();
 
 const IDENTIFIER_REGEX = /^[a-zA-Z0-9_]+$/;
 function validateIdentifier(ident) {
@@ -416,40 +513,77 @@ export const ormHandler = (clientInstance) => new Proxy({}, {
 export const db = client;
 db.orm = ormHandler(client);
 
-// Atomic transaction support with .orm attached & SQLite busy retry resilience
+// Atomic transaction support with .orm attached, in-process serialization & SQLite busy retry resilience
 const nativeTransaction = client.transaction.bind(client);
+
 const getTxWithRetry = async (mode) => {
-  let retries = 5;
-  while (retries > 0) {
-    try {
-      return await nativeTransaction(mode);
-    } catch (err) {
-      if (err.message && err.message.includes('SQLITE_BUSY') && retries > 1) {
-        retries--;
-        await new Promise(res => setTimeout(res, 150));
-        continue;
-      }
-      throw err;
-    }
+  try {
+    return await withBusyRetry(async () => {
+      const tx = await nativeTransaction(mode);
+      try {
+        await tx.execute('PRAGMA busy_timeout = 25;');
+      } catch (_) {}
+      return tx;
+    }, 18);
+  } catch (err) {
+    console.error(`[TX-BUSY-FAIL pid=${process.pid} t=${Date.now()}]`, err?.message, 'ACTIVE_OPS:', Array.from(activeDbOps));
+    throw err;
   }
 };
 
 db.transaction = async (callbackOrMode = 'write') => {
+  const release = await acquireTxLock();
   if (typeof callbackOrMode === 'function') {
-    const tx = await getTxWithRetry('write');
-    tx.orm = ormHandler(tx);
+    let tx;
     try {
+      tx = await getTxWithRetry('write');
+      tx.orm = ormHandler(tx);
       const result = await callbackOrMode(tx);
       await tx.commit();
       return result;
     } catch (err) {
-      await tx.rollback().catch(() => { });
+      if (tx) {
+        await tx.rollback().catch(() => { });
+      }
       throw err;
+    } finally {
+      release();
     }
   } else {
-    const tx = await getTxWithRetry(callbackOrMode);
-    tx.orm = ormHandler(tx);
-    return tx;
+    try {
+      const tx = await getTxWithRetry(callbackOrMode);
+      tx.orm = ormHandler(tx);
+      const origCommit = tx.commit.bind(tx);
+      const origRollback = tx.rollback.bind(tx);
+      const origClose = tx.close ? tx.close.bind(tx) : null;
+      tx.commit = async (...args) => {
+        try {
+          return await origCommit(...args);
+        } finally {
+          release();
+        }
+      };
+      tx.rollback = async (...args) => {
+        try {
+          return await origRollback(...args);
+        } finally {
+          release();
+        }
+      };
+      if (origClose) {
+        tx.close = (...args) => {
+          try {
+            return origClose(...args);
+          } finally {
+            release();
+          }
+        };
+      }
+      return tx;
+    } catch (err) {
+      release();
+      throw err;
+    }
   }
 };
 
@@ -457,7 +591,7 @@ db.transaction = async (callbackOrMode = 'write') => {
 export async function initDatabase() {
   // Pure standalone local SQLite mode / replica safety checks
   try {
-    await client.execute('PRAGMA busy_timeout = 10000;');
+    await client.execute('PRAGMA busy_timeout = 25;');
     await client.execute('PRAGMA foreign_keys = ON;');
     await client.execute('PRAGMA journal_mode = WAL;');
     await client.execute('PRAGMA synchronous = NORMAL;');
@@ -503,6 +637,100 @@ export async function initDatabase() {
       await client.execute("ALTER TABLE Product ADD COLUMN is_weighed_item INTEGER DEFAULT 0");
       console.log('✅ [Migration] Added missing is_weighed_item column to Product');
     }
+    if (!colNames.has('plu_code')) {
+      await client.execute("ALTER TABLE Product ADD COLUMN plu_code TEXT");
+    }
+    if (!colNames.has('name_ar')) {
+      await client.execute("ALTER TABLE Product ADD COLUMN name_ar TEXT");
+    }
+
+    // Schema migrations for Shift, KhataLedger, and Sale tables (Starter / fresh schema parity)
+    const shiftInfo = await client.execute('PRAGMA table_info(Shift)');
+    const shiftCols = new Set((shiftInfo.rows || []).map(r => r.name));
+    if (!shiftCols.has('employeeId')) {
+      await client.execute("ALTER TABLE Shift ADD COLUMN employeeId TEXT");
+      console.log('✅ [Migration] Added employeeId to Shift');
+    }
+    if (!shiftCols.has('storeId')) {
+      await client.execute("ALTER TABLE Shift ADD COLUMN storeId TEXT");
+    }
+    if (!shiftCols.has('terminalId')) {
+      await client.execute("ALTER TABLE Shift ADD COLUMN terminalId TEXT DEFAULT 'R01'");
+    }
+
+    const ledgerInfo = await client.execute('PRAGMA table_info(KhataLedger)');
+    const ledgerCols = new Set((ledgerInfo.rows || []).map(r => r.name));
+    if (!ledgerCols.has('subledger_type')) {
+      await client.execute("ALTER TABLE KhataLedger ADD COLUMN subledger_type TEXT DEFAULT 'PERSONAL'");
+      console.log('✅ [Migration] Added subledger_type to KhataLedger');
+    }
+    if (!ledgerCols.has('storeId')) {
+      await client.execute("ALTER TABLE KhataLedger ADD COLUMN storeId TEXT");
+    }
+    if (!ledgerCols.has('notes')) {
+      await client.execute("ALTER TABLE KhataLedger ADD COLUMN notes TEXT");
+    }
+
+    const saleInfo = await client.execute('PRAGMA table_info(Sale)');
+    const saleCols = new Set((saleInfo.rows || []).map(r => r.name));
+    if (!saleCols.has('storeId')) {
+      await client.execute("ALTER TABLE Sale ADD COLUMN storeId TEXT");
+    }
+    if (!saleCols.has('terminalId')) {
+      await client.execute("ALTER TABLE Sale ADD COLUMN terminalId TEXT DEFAULT 'R01'");
+    }
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS QuickProduct (
+      id TEXT PRIMARY KEY,
+      productId TEXT NOT NULL UNIQUE,
+      category TEXT DEFAULT 'ESSENTIALS',
+      sortOrder INTEGER DEFAULT 0,
+      quickColor TEXT,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS KhataSettlementClaim (
+      id TEXT PRIMARY KEY,
+      customerId TEXT NOT NULL,
+      customerName TEXT,
+      amount REAL NOT NULL,
+      reference TEXT NOT NULL,
+      channel TEXT DEFAULT 'FAWRI_PLUS',
+      status TEXT DEFAULT 'PENDING',
+      notes TEXT,
+      tenantId TEXT DEFAULT 'tenant_1',
+      createdAt TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      reviewedAt TEXT,
+      reviewedBy TEXT
+    )`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS StoreSetting (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS StoreInventory (
+      id TEXT PRIMARY KEY,
+      tenantId TEXT NOT NULL,
+      storeId TEXT NOT NULL,
+      productId TEXT NOT NULL,
+      stockQuantity REAL DEFAULT 0,
+      sellingPrice REAL,
+      unitCost REAL,
+      minThreshold REAL DEFAULT 5,
+      maxThreshold REAL DEFAULT 50,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(storeId, productId)
+    )`);
+    const empCountRes = await client.execute('SELECT COUNT(*) AS cnt FROM Employee');
+    if (Number(empCountRes.rows?.[0]?.cnt || 0) === 0) {
+      const defTenant = (process.env.TENANT_ID || 'tenant_1').trim();
+      const defStore = (process.env.STORE_ID || 'store_1').trim();
+      await client.execute({
+        sql: `INSERT OR IGNORE INTO Employee (id, tenantId, name, pin_code, role, is_active)
+              VALUES (?, ?, 'Store Owner', '0000', 'ADMIN', 1)`,
+        args: [`emp_admin_${defStore}`, defTenant]
+      });
+    }
     // High-speed search performance indexes
     await client.execute("CREATE INDEX IF NOT EXISTS idx_product_barcode ON Product(barcode);");
     await client.execute("CREATE INDEX IF NOT EXISTS idx_product_name ON Product(name);");
@@ -540,6 +768,44 @@ export async function initDatabase() {
       await client.execute("ALTER TABLE Customer ADD COLUMN cash_advance_balance REAL DEFAULT 0.000");
       console.log('✅ [Migration] Added cash_advance_balance to Customer');
     }
+    if (!custCols.has('is_frozen')) {
+      await client.execute("ALTER TABLE Customer ADD COLUMN is_frozen INTEGER NOT NULL DEFAULT 0");
+      console.log('✅ [Migration] Added is_frozen to Customer');
+    }
+    if (!custCols.has('freeze_reason')) {
+      await client.execute("ALTER TABLE Customer ADD COLUMN freeze_reason TEXT");
+    }
+    if (!custCols.has('frozen_at')) {
+      await client.execute("ALTER TABLE Customer ADD COLUMN frozen_at TEXT");
+    }
+    if (!custCols.has('freeze_updated_ms')) {
+      await client.execute("ALTER TABLE Customer ADD COLUMN freeze_updated_ms INTEGER NOT NULL DEFAULT 0");
+    }
+
+    await client.execute(`CREATE TABLE IF NOT EXISTS CounterBeaconQueue (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL DEFAULT 'tenant_askar_01',
+      store_id TEXT NOT NULL DEFAULT 'store_askar_01',
+      customer_id TEXT NOT NULL,
+      terminal_id TEXT NOT NULL DEFAULT 'T1',
+      customer_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      created_at_ms INTEGER NOT NULL,
+      expires_at_ms INTEGER NOT NULL,
+      acked_by TEXT,
+      acked_at_ms INTEGER NOT NULL DEFAULT 0
+    )`);
+    await client.execute(`CREATE INDEX IF NOT EXISTS idx_counter_beacon_queue_status_exp ON CounterBeaconQueue(status, expires_at_ms DESC, created_at_ms DESC)`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS CustomerSecurityAuditLog (
+      id TEXT PRIMARY KEY,
+      customer_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      reason TEXT,
+      metadata_json TEXT,
+      created_at TEXT NOT NULL
+    )`);
 
     // Ensure DeletedProduct tombstone table exists
     await client.execute(`CREATE TABLE IF NOT EXISTS DeletedProduct (
@@ -674,9 +940,209 @@ export async function initDatabase() {
     await client.execute(`CREATE INDEX IF NOT EXISTS idx_wa_log_customer ON WhatsAppMessageLog(customerId);`);
     await client.execute(`CREATE INDEX IF NOT EXISTS idx_wa_log_status ON WhatsAppMessageLog(status);`);
     await client.execute(`CREATE INDEX IF NOT EXISTS idx_wa_log_created ON WhatsAppMessageLog(createdAt DESC);`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS DisbandedMessGroup (
+      id TEXT PRIMARY KEY,
+      group_name TEXT,
+      tenantId TEXT NOT NULL DEFAULT 'tenant_askar_01',
+      disbandedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS OutboxEvent (
+      id TEXT PRIMARY KEY,
+      topic TEXT NOT NULL,
+      entityId TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      attempts INTEGER DEFAULT 0,
+      lastError TEXT,
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      processedAt DATETIME
+    )`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS StockMovement (
+      id TEXT NOT NULL PRIMARY KEY,
+      tenantId TEXT NOT NULL DEFAULT 'tenant_1',
+      storeId TEXT,
+      productId TEXT NOT NULL,
+      deltaQty REAL NOT NULL,
+      balanceBefore REAL NOT NULL DEFAULT 0.0,
+      balanceAfter REAL NOT NULL DEFAULT 0.0,
+      reasonCode TEXT NOT NULL CHECK (reasonCode IN ('SALE', 'REFUND', 'RECEIVE', 'WASTAGE', 'ADJUSTMENT', 'RTV_CREDIT', 'TRANSFER_IN', 'TRANSFER_OUT')),
+      refType TEXT,
+      refId TEXT,
+      actorId TEXT,
+      terminalId TEXT DEFAULT 'R01',
+      createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )`);
+    await client.execute(`CREATE INDEX IF NOT EXISTS idx_stock_movement_product ON StockMovement(productId, createdAt DESC)`);
+    await client.execute(`CREATE INDEX IF NOT EXISTS idx_stock_movement_ref ON StockMovement(refType, refId)`);
+    await client.execute(`CREATE TABLE IF NOT EXISTS ImportJob (
+      id TEXT NOT NULL PRIMARY KEY,
+      tenantId TEXT NOT NULL DEFAULT 'tenant_1',
+      storeId TEXT,
+      filename TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      totalRows INTEGER NOT NULL DEFAULT 0,
+      insertedRows INTEGER NOT NULL DEFAULT 0,
+      updatedRows INTEGER NOT NULL DEFAULT 0,
+      errorRows INTEGER NOT NULL DEFAULT 0,
+      errorCsv TEXT,
+      errorsJson TEXT,
+      createdBy TEXT,
+      createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      completedAt TEXT
+    )`);
+    await client.execute(`CREATE INDEX IF NOT EXISTS idx_import_job_store_time ON ImportJob(storeId, createdAt DESC)`);
+
+    // Phase 4 idempotent column migrations for Expense & PurchaseOrder (van bill photo + blind receiving)
+    try {
+      const expCols = new Set(((await client.execute('PRAGMA table_info(Expense)')).rows || []).map(r => r.name));
+      if (!expCols.has('vatPaid')) await client.execute('ALTER TABLE Expense ADD COLUMN vatPaid REAL NOT NULL DEFAULT 0.0');
+      if (!expCols.has('receiptPhotoUrl')) await client.execute('ALTER TABLE Expense ADD COLUMN receiptPhotoUrl TEXT');
+      if (!expCols.has('billImageRef')) await client.execute('ALTER TABLE Expense ADD COLUMN billImageRef TEXT');
+      if (!expCols.has('supplierName')) await client.execute('ALTER TABLE Expense ADD COLUMN supplierName TEXT');
+      if (!expCols.has('poId')) await client.execute('ALTER TABLE Expense ADD COLUMN poId TEXT');
+      if (!expCols.has('shiftId')) await client.execute('ALTER TABLE Expense ADD COLUMN shiftId TEXT');
+
+      const poCols = new Set(((await client.execute('PRAGMA table_info(PurchaseOrder)')).rows || []).map(r => r.name));
+      if (!poCols.has('vatPaid')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN vatPaid REAL NOT NULL DEFAULT 0.0');
+      if (!poCols.has('receivedAt')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN receivedAt TEXT');
+      if (!poCols.has('blindReceiving')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN blindReceiving INTEGER NOT NULL DEFAULT 0');
+      if (!poCols.has('varianceJson')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN varianceJson TEXT');
+      if (!poCols.has('hasShortDelivery')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN hasShortDelivery INTEGER NOT NULL DEFAULT 0');
+      if (!poCols.has('receiptPhotoUrl')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN receiptPhotoUrl TEXT');
+      if (!poCols.has('billImageRef')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN billImageRef TEXT');
+    } catch (p4MigErr) {
+      console.warn('⚠️ [Migration] Phase 4 Expense/PurchaseOrder column check notice:', p4MigErr.message);
+    }
+
+    try {
+      const smCols = new Set(((await client.execute('PRAGMA table_info(StockMovement)')).rows || []).map(r => r.name));
+      if (!smCols.has('storeId')) await client.execute('ALTER TABLE StockMovement ADD COLUMN storeId TEXT');
+      if (!smCols.has('deltaQty')) await client.execute('ALTER TABLE StockMovement ADD COLUMN deltaQty REAL NOT NULL DEFAULT 0');
+      if (!smCols.has('balanceBefore')) await client.execute('ALTER TABLE StockMovement ADD COLUMN balanceBefore REAL NOT NULL DEFAULT 0.0');
+      if (!smCols.has('balanceAfter')) await client.execute('ALTER TABLE StockMovement ADD COLUMN balanceAfter REAL NOT NULL DEFAULT 0.0');
+      if (!smCols.has('reasonCode')) await client.execute("ALTER TABLE StockMovement ADD COLUMN reasonCode TEXT NOT NULL DEFAULT 'ADJUSTMENT'");
+      if (!smCols.has('refType')) await client.execute('ALTER TABLE StockMovement ADD COLUMN refType TEXT');
+      if (!smCols.has('refId')) await client.execute('ALTER TABLE StockMovement ADD COLUMN refId TEXT');
+      if (!smCols.has('actorId')) await client.execute('ALTER TABLE StockMovement ADD COLUMN actorId TEXT');
+      if (!smCols.has('terminalId')) await client.execute("ALTER TABLE StockMovement ADD COLUMN terminalId TEXT DEFAULT 'R01'");
+    } catch (smMigErr) {
+      console.warn('⚠️ [Migration] StockMovement column check notice:', smMigErr.message);
+    }
+
+    try {
+      const mgCols = new Set(((await client.execute('PRAGMA table_info(MessGroup)')).rows || []).map(r => r.name));
+      if (!mgCols.has('roster_updated_ms')) {
+        await client.execute('ALTER TABLE MessGroup ADD COLUMN roster_updated_ms INTEGER DEFAULT 0');
+      }
+      const mmCols = new Set(((await client.execute('PRAGMA table_info(MessMember)')).rows || []).map(r => r.name));
+      if (!mmCols.has('updated_at_ms')) {
+        await client.execute('ALTER TABLE MessMember ADD COLUMN updated_at_ms INTEGER DEFAULT 0');
+      }
+    } catch (messMigErr) {
+      console.warn('⚠️ [Migration] Mess LWW column check notice:', messMigErr.message);
+    }
     console.log('✅ [LibSQL] WhatsAppMessageLog table and indexes verified.');
   } catch (migErr) {
     console.warn('⚠️ [Migration] Column check notice:', migErr.message);
+  }
+}
+
+const VALID_STOCK_REASONS = new Set([
+  'SALE',
+  'REFUND',
+  'RECEIVE',
+  'WASTAGE',
+  'ADJUSTMENT',
+  'RTV_CREDIT',
+  'TRANSFER_IN',
+  'TRANSFER_OUT'
+]);
+
+/**
+ * Records an immutable StockMovement row inside the active DB/transaction.
+ * Ensures balanceBefore + deltaQty === balanceAfter invariant and never crashes
+ * legacy test DBs missing the StockMovement table.
+ */
+export async function recordStockMovement(executor, {
+  id = null,
+  tenantId = null,
+  storeId = null,
+  productId,
+  deltaQty,
+  balanceBefore,
+  balanceAfter,
+  reasonCode = 'ADJUSTMENT',
+  refType = null,
+  refId = null,
+  actorId = 'system',
+  terminalId = null,
+  createdAt = null
+}) {
+  if (!executor || !productId) return null;
+
+  const normalizedReason = VALID_STOCK_REASONS.has(String(reasonCode || '').toUpperCase())
+    ? String(reasonCode).toUpperCase()
+    : 'ADJUSTMENT';
+  const before = Number(balanceBefore ?? 0);
+  const hasAfter = balanceAfter !== undefined && balanceAfter !== null && !Number.isNaN(Number(balanceAfter));
+  const rawDelta = Number(deltaQty ?? (hasAfter ? Number(balanceAfter) - before : 0));
+  const after = hasAfter ? Number(balanceAfter) : Number((before + rawDelta).toFixed(3));
+  const delta = Number((after - before).toFixed(3));
+
+  const resolvedTenant = tenantId || (process.env.TENANT_ID || 'tenant_askar_01').trim();
+  const resolvedStore = storeId || (process.env.STORE_ID || 'store_askar_01').trim();
+  const resolvedTerminal = terminalId || (process.env.TERMINAL_ID || 'R01').trim();
+  const rowId = id || `sm_${crypto.randomUUID()}`;
+  const ts = createdAt || new Date().toISOString();
+
+  const insertSql = `INSERT INTO StockMovement (
+    id, tenantId, storeId, productId, deltaQty, balanceBefore, balanceAfter,
+    reasonCode, refType, refId, actorId, terminalId, createdAt
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  const args = [
+    rowId,
+    resolvedTenant,
+    resolvedStore,
+    String(productId),
+    delta,
+    Number(before.toFixed(3)),
+    Number(after.toFixed(3)),
+    normalizedReason,
+    refType ? String(refType) : null,
+    refId ? String(refId) : null,
+    actorId ? String(actorId) : null,
+    resolvedTerminal,
+    ts
+  ];
+
+  try {
+    await executor.execute({ sql: insertSql, args });
+    return { id: rowId, productId: String(productId), deltaQty: delta, balanceBefore: before, balanceAfter: after, reasonCode: normalizedReason };
+  } catch (err) {
+    if (/no such table/i.test(String(err?.message || ''))) {
+      try {
+        await executor.execute(`CREATE TABLE IF NOT EXISTS StockMovement (
+          id TEXT NOT NULL PRIMARY KEY,
+          tenantId TEXT NOT NULL DEFAULT 'tenant_1',
+          storeId TEXT,
+          productId TEXT NOT NULL,
+          deltaQty REAL NOT NULL,
+          balanceBefore REAL NOT NULL DEFAULT 0.0,
+          balanceAfter REAL NOT NULL DEFAULT 0.0,
+          reasonCode TEXT NOT NULL CHECK (reasonCode IN ('SALE', 'REFUND', 'RECEIVE', 'WASTAGE', 'ADJUSTMENT', 'RTV_CREDIT', 'TRANSFER_IN', 'TRANSFER_OUT')),
+          refType TEXT,
+          refId TEXT,
+          actorId TEXT,
+          terminalId TEXT DEFAULT 'R01',
+          createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+        )`);
+        await executor.execute({ sql: insertSql, args });
+        return { id: rowId, productId: String(productId), deltaQty: delta, balanceBefore: before, balanceAfter: after, reasonCode: normalizedReason };
+      } catch {
+        return null;
+      }
+    }
+    throw err;
   }
 }
 

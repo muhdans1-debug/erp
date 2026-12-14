@@ -254,7 +254,7 @@ export const PrinterStyleConfigModal: React.FC<PrinterStyleConfigModalProps> = (
   }).replace(/<<\/?JUMBO_[A-Z]+>>/g, '');
 
   return (
-    <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 select-none">
+    <div className="fixed inset-0 bg-black/85 flex items-center justify-center z-50 p-2 sm:p-4 select-none">
       <div className="bg-[#0b090a] border border-[#2b272a] rounded-2xl w-full max-w-5xl h-[92vh] max-h-[820px] flex flex-col shadow-2xl overflow-hidden text-[#f8f9fa]">
 
         {/* HEADER BAR */}

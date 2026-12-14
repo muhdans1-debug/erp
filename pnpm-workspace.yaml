@@ -1,5 +1,6 @@
 packages:
   - 'apps/*'
+  - 'packages/*'
   - 'pos-mvp'
   - 'askar-admin-dashboard'
   - 'askar-khata-pwa'

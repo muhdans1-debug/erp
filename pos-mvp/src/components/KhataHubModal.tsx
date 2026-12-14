@@ -7,8 +7,8 @@ import { playThankYouVoice } from '../utils/sound';
 import { CustomerDisplay } from '../plugins/CustomerDisplay';
 import { db } from '../db';
 import { generateBenefitPayPayload, getStoredBenefitPayConfig } from '../utils/benefitPay';
-import { getManagerPin, verifyManagerPinAsync } from '../utils/authUtils';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, getResilientApiCandidates } from '../utils/apiConfig';
+import { getManagerPin, verifyManagerPinAsync, createManagerAuthHeaders } from '../utils/authUtils';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, getResilientApiCandidates, filterIsolatedApiCandidates } from '../utils/apiConfig';
 import { saveOfflineKhataSettlement } from '../utils/nativeDb';
 import { calculateProportionalMessAllocation } from '../utils/khataAllocation';
 import { triggerTestTransactionNotification } from '../utils/pushNotification';
@@ -163,7 +163,7 @@ export default function KhataHubModal({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-xs p-2 pt-2 md:pt-3 animate-in fade-in overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/85 p-2 pt-2 md:pt-3 overflow-hidden">
       <div className="bg-[#0b090a] text-[#f8f9fa] rounded-[22px] border border-[#2b272a] shadow-2xl w-full max-w-4xl max-h-[96vh] overflow-hidden flex flex-col">
         {/* Header & Tabs */}
         <div className="bg-[#161416] border-b border-[#2b272a] shrink-0">
@@ -507,8 +507,10 @@ function SettleBalanceView({
     const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
     if (pin) headers['x-manager-pin'] = pin;
 
-    const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    const candidates = filterIsolatedApiCandidates([DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()]);
     let sentOk = false;
+    let isSimulated = false;
+    let isSkipped = false;
     let errMsg = 'Failed to send onboarding message';
 
     for (const base of candidates) {
@@ -522,6 +524,8 @@ function SettleBalanceView({
         const data = await res.json().catch(() => ({}));
         if (res.ok && data?.success) {
           sentOk = true;
+          isSimulated = Boolean(data?.simulated);
+          isSkipped = Boolean(data?.skipped);
           break;
         }
         if (data?.error) errMsg = data.error;
@@ -531,7 +535,15 @@ function SettleBalanceView({
     }
 
     setSendingOnboardingId(null);
-    if (sentOk) {
+    if (sentOk && isSimulated) {
+      const simWarn = `⚠️ Test SIMULATION only: Logged for ${cust.name}, NOT sent to WhatsApp (enable WHATSAPP_TOKEN / ALLOW_LIVE_WHATSAPP).`;
+      if (showToast) showToast(simWarn, 'error');
+      else alert(simWarn);
+    } else if (sentOk && isSkipped) {
+      const skipNote = `ℹ️ ${cust.name} already has a recent onboarding message.`;
+      if (showToast) showToast(skipNote, 'success');
+      else alert(skipNote);
+    } else if (sentOk) {
       if (showToast) showToast(`📲 Onboarding WhatsApp sent to ${cust.name}!`, 'success');
       else alert(`📲 Onboarding WhatsApp sent to ${cust.name}!`);
     } else {
@@ -557,7 +569,7 @@ function SettleBalanceView({
       const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
       if (pin) headers['x-manager-pin'] = pin;
 
-      const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+      const candidates = filterIsolatedApiCandidates([DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()]);
 
       for (const base of candidates) {
         try {
@@ -595,7 +607,7 @@ function SettleBalanceView({
     const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
     if (pin) headers['x-manager-pin'] = pin;
 
-    const candidates = [DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    const candidates = filterIsolatedApiCandidates([DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()]);
     setCustomerPendingBinds((prev) => prev.filter((r) => r.id !== reqId));
 
     for (const base of candidates) {
@@ -620,8 +632,7 @@ function SettleBalanceView({
     const headers: Record<string, string> = { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' };
     if (pin) headers['x-manager-pin'] = pin;
 
-    const candidates = [apiBase, ...getResilientApiCandidates()].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
-    if (!candidates.includes(DEFAULT_EDGE_API_URL)) candidates.unshift(DEFAULT_EDGE_API_URL);
+    const candidates = filterIsolatedApiCandidates([DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()]);
 
     for (const base of candidates) {
       try {
@@ -1475,10 +1486,19 @@ function SettleBalanceView({
       const pin = getManagerPin();
       const res = await fetch(`${apiBase}/api/whatsapp/send-onboarding/${encodeURIComponent(targetCustomer.id)}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin }
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({ force: true })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success && data.simulated) {
+        const simWarn = `⚠️ Test SIMULATION only: Logged for ${targetCustomer.name}, NOT sent to WhatsApp.`;
+        if (showToast) showToast(simWarn, 'error');
+        else alert(simWarn);
+      } else if (res.ok && data.success && data.skipped) {
+        const skipMsg = `ℹ️ Digital card already sent earlier to ${targetCustomer.name}.`;
+        if (showToast) showToast(skipMsg, 'success');
+        else alert(skipMsg);
+      } else if (res.ok && data.success) {
         if (showToast) showToast(`✅ Digital card sent via WhatsApp to ${targetCustomer.name}!`, 'success');
         else alert(`Digital card sent via WhatsApp to ${targetCustomer.name}!`);
       } else {
@@ -1970,7 +1990,7 @@ function SettleBalanceView({
     }
 
     // 3. Professional retail voice announcement (instant)
-    playThankYouVoice('KHATA_PAYMENT');
+    playThankYouVoice('KHATA_PAYMENT', undefined, selectedCustomer);
 
     // 4. Broadcast confirmed settlement to customer-facing screen (instant)
     broadcastKhataPayment(updated, amountNum, true, method, tempReceiptNo);
@@ -4807,8 +4827,14 @@ function KhataEditModal({
   const [depositAmount, setDepositAmount] = useState<string>(() => String(customer.card_deposit_amount || customer.depositAmount || 3.0));
   const [depositStatus, setDepositStatus] = useState<string>(() => String(customer.card_deposit_status || 'NONE'));
   const [isProcessingDeposit, setIsProcessingDeposit] = useState(false);
+  const [showRemoveCreditDepConfirm, setShowRemoveCreditDepConfirm] = useState(false);
+  const [removeDepositPin, setRemoveDepositPin] = useState('');
+  const [removeDepositPinErr, setRemoveDepositPinErr] = useState('');
 
-  const handleChargeDepositAction = async (action: 'CHARGE_CREDIT' | 'COLLECT_CASH' | 'REFUND') => {
+  const handleChargeDepositAction = async (
+    action: 'CHARGE_CREDIT' | 'COLLECT_CASH' | 'REFUND' | 'REMOVE_CREDIT_DEPOSIT',
+    managerPinOverride?: string
+  ) => {
     const amt = parseFloat(depositAmount) || 3.0;
     if (action === 'REFUND') {
       const curBal = Number(customer.currentBalance ?? customer.balance ?? 0);
@@ -4821,6 +4847,18 @@ function KhataEditModal({
       if (!confirm(`💳 Charge BD ${amt.toFixed(3)} card deposit to ${customer.name}'s credit tab?\n\n• Added to their outstanding debt\n• Collected automatically when customer settles credit debt`)) return;
     } else if (action === 'COLLECT_CASH') {
       if (!confirm(`💵 Collect BD ${amt.toFixed(3)} card deposit in CASH at counter from ${customer.name}?`)) return;
+    } else if (action === 'REMOVE_CREDIT_DEPOSIT') {
+      const cleanPin = (managerPinOverride || removeDepositPin).trim();
+      if (!cleanPin) {
+        setRemoveDepositPinErr('Manager PIN is required');
+        return;
+      }
+      const auth = await verifyManagerPinAsync(cleanPin, apiBase);
+      if (!auth.authorized) {
+        setRemoveDepositPinErr(auth.error || 'Invalid Manager PIN');
+        return;
+      }
+      setRemoveDepositPinErr('');
     }
 
     setIsProcessingDeposit(true);
@@ -4828,6 +4866,9 @@ function KhataEditModal({
       const candidates = getResilientApiCandidates();
       let ok = false;
       let errStr = '';
+      const mgrHeaders = action === 'REMOVE_CREDIT_DEPOSIT'
+        ? await createManagerAuthHeaders((managerPinOverride || removeDepositPin).trim())
+        : {};
 
       for (const base of candidates) {
         try {
@@ -4835,11 +4876,13 @@ function KhataEditModal({
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'x-pos-client': 'store-pos'
+              'x-pos-client': 'store-pos',
+              ...mgrHeaders
             },
             body: JSON.stringify({
               depositAction: action,
-              depositAmount: amt
+              depositAmount: amt,
+              ...(action === 'REMOVE_CREDIT_DEPOSIT' ? { managerPin: (managerPinOverride || removeDepositPin).trim() } : {})
             }),
             signal: AbortSignal.timeout(4000)
           });
@@ -4848,10 +4891,17 @@ function KhataEditModal({
             ok = true;
             const updatedCust = data.customer || {
               ...customer,
-              card_deposit_amount: action === 'REFUND' ? 0 : amt,
-              card_deposit_status: action === 'CHARGE_CREDIT' ? 'IN_CREDIT' : (action === 'COLLECT_CASH' ? 'HELD' : 'REFUNDED')
+              card_deposit_amount: (action === 'REFUND' || action === 'REMOVE_CREDIT_DEPOSIT') ? 0 : amt,
+              card_deposit_status: action === 'CHARGE_CREDIT'
+                ? 'IN_CREDIT'
+                : (action === 'COLLECT_CASH' ? 'HELD' : (action === 'REMOVE_CREDIT_DEPOSIT' ? 'NONE' : 'REFUNDED'))
             };
             setDepositStatus(updatedCust.card_deposit_status);
+            if (action === 'REMOVE_CREDIT_DEPOSIT') {
+              setDepositAmount('0');
+              setShowRemoveCreditDepConfirm(false);
+              setRemoveDepositPin('');
+            }
             showToast ? showToast(`✅ Deposit updated: ${action}`, 'success') : alert(`✅ Deposit updated!`);
             onSaved(updatedCust);
             break;
@@ -4862,10 +4912,18 @@ function KhataEditModal({
       }
 
       if (!ok) {
-        alert(`Failed: ${errStr || 'Unable to update deposit'}`);
+        if (action === 'REMOVE_CREDIT_DEPOSIT') {
+          setRemoveDepositPinErr(errStr || 'Unable to remove credit deposit');
+        } else {
+          alert(`Failed: ${errStr || 'Unable to update deposit'}`);
+        }
       }
     } catch (e: any) {
-      alert(`Error updating deposit: ${e.message}`);
+      if (action === 'REMOVE_CREDIT_DEPOSIT') {
+        setRemoveDepositPinErr(e.message || 'Error removing credit deposit');
+      } else {
+        alert(`Error updating deposit: ${e.message}`);
+      }
     } finally {
       setIsProcessingDeposit(false);
     }
@@ -4887,12 +4945,12 @@ function KhataEditModal({
 
       const fetchMessGroups = async () => {
         const targetBase = (apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl();
-        const candidates = [
+        const candidates = filterIsolatedApiCandidates([
           targetBase,
-          'http://192.168.8.7:3000',
+          'http://192.168.8.45:3000',
           'http://localhost:3000',
           DEFAULT_EDGE_API_URL
-        ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
+        ]);
 
         for (const base of candidates) {
           try {
@@ -4945,19 +5003,17 @@ function KhataEditModal({
           sql: `UPDATE Customer SET name = ?, phone = ?, cpr = ?, batchNo = ?, credit_limit = ?, mess_id = ? WHERE id = ?`,
           args: [name.trim(), phone.trim() || null, cpr.trim() || null, batchNo.trim() || null, parseFloat(creditLimit) || 30.0, selectedMessGroupIds[0] || null, customer.id]
         });
-        if (selectedMessGroupIds.length > 0) {
+        await db.execute({
+          sql: `DELETE FROM MessMember WHERE customer_id = ?`,
+          args: [customer.id]
+        });
+        for (const mId of selectedMessGroupIds) {
           await db.execute({
-            sql: `DELETE FROM MessMember WHERE customer_id = ?`,
-            args: [customer.id]
+            sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active)
+                  VALUES (?, 'tenant_askar_01', ?, ?, 'MEMBER', 1)
+                  ON CONFLICT(mess_id, customer_id) DO UPDATE SET is_active = 1`,
+            args: [`mm_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`, mId, customer.id]
           });
-          for (const mId of selectedMessGroupIds) {
-            await db.execute({
-              sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active)
-                    VALUES (?, 'tenant_askar_01', ?, ?, 'MEMBER', 1)
-                    ON CONFLICT(mess_id, customer_id) DO UPDATE SET is_active = 1`,
-              args: [`mm_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`, mId, customer.id]
-            });
-          }
         }
       } catch (sqlErr) {
         console.warn('Local SQLite update non-blocking:', sqlErr);
@@ -5441,6 +5497,79 @@ function KhataEditModal({
                       <span className="text-[9px] text-[#adb5bd] font-normal">(Blocked: owes debt)</span>
                     )}
                   </button>
+                )}
+
+                {(depositStatus === 'IN_CREDIT' || depositStatus === 'DEFERRED_CREDIT' || depositStatus === 'DEFERRED_PAYDAY') && (
+                  <div className="pt-1 space-y-2">
+                    {!showRemoveCreditDepConfirm ? (
+                      <button
+                        type="button"
+                        disabled={isProcessingDeposit}
+                        onClick={() => {
+                          setRemoveDepositPin('');
+                          setRemoveDepositPinErr('');
+                          setShowRemoveCreditDepConfirm(true);
+                        }}
+                        className="w-full p-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer active:scale-95"
+                        title="Remove deferred credit deposit and reset customer to No Deposit (NONE)"
+                      >
+                        <span>↩ Remove Credit Deposit (Reset to No Deposit)</span>
+                      </button>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-[#0b090a] border border-amber-500/50 space-y-2">
+                        <div className="text-[11px] font-bold text-amber-300">
+                          Manager PIN required to waive BD {(parseFloat(depositAmount) || 3.0).toFixed(3)} credit deposit &amp; reset to NONE:
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            data-prevent-scanner="true"
+                            value={removeDepositPin}
+                            onChange={(e) => {
+                              setRemoveDepositPin(e.target.value);
+                              setRemoveDepositPinErr('');
+                            }}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleChargeDepositAction('REMOVE_CREDIT_DEPOSIT');
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setShowRemoveCreditDepConfirm(false);
+                              }
+                            }}
+                            placeholder="Manager PIN..."
+                            className="flex-1 px-3 py-1.5 bg-[#161416] text-[#f8f9fa] placeholder:text-[#6c757d] border border-[#383336] rounded-lg text-xs font-mono outline-none focus:border-amber-400"
+                          />
+                          <button
+                            type="button"
+                            disabled={isProcessingDeposit}
+                            onClick={() => handleChargeDepositAction('REMOVE_CREDIT_DEPOSIT')}
+                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-lg text-xs cursor-pointer transition disabled:opacity-50"
+                          >
+                            {isProcessingDeposit ? 'Saving...' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isProcessingDeposit}
+                            onClick={() => {
+                              setShowRemoveCreditDepConfirm(false);
+                              setRemoveDepositPin('');
+                              setRemoveDepositPinErr('');
+                            }}
+                            className="px-2.5 py-1.5 bg-[#221f21] hover:bg-[#2b272a] text-[#ced4da] font-bold rounded-lg text-xs cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        {removeDepositPinErr && (
+                          <div className="text-[11px] font-bold text-rose-400">❌ {removeDepositPinErr}</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

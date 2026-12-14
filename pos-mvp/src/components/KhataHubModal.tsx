@@ -1995,15 +1995,34 @@ function SettleBalanceView({
     // 4. Broadcast confirmed settlement to customer-facing screen (instant)
     broadcastKhataPayment(updated, amountNum, true, method, tempReceiptNo);
 
-    // 5. ⚡ NON-BLOCKING THERMAL RECEIPT PRINT (DO NOT AWAIT - eliminates 2s hardware freeze)
+    // 5. ⚡ NON-BLOCKING THERMAL RECEIPT PRINT (Elder-First 900-Black)
+    const otherWalletLabel =
+      paymentTarget === 'PERSONAL' && newMess > 0.001
+        ? `Other Mess Share (${activeMessName})`
+        : paymentTarget === 'MESS' && newPersonal > 0.001
+          ? 'Other Personal Tab'
+          : null;
+    const otherWalletBal =
+      paymentTarget === 'PERSONAL' && newMess > 0.001
+        ? newMess
+        : paymentTarget === 'MESS' && newPersonal > 0.001
+          ? newPersonal
+          : null;
+
     printKhataPaymentReceipt({
       customerId: selectedCustomer.id,
-      customerName: `${selectedCustomer.name} (${targetDesc})`,
+      customerName: selectedCustomer.name,
+      walletTarget: targetDesc,
       customerPhone: selectedCustomer.phone,
       customerCpr: selectedCustomer.cpr,
       previousBalance: oldTotal,
       amountPaid: amountNum,
-      newBalance: newTotal,
+      newBalance: paymentTarget === 'PERSONAL' ? newPersonal : (paymentTarget === 'MESS' ? newMess : newTotal),
+      personalBalance: newPersonal,
+      messBalance: newMess,
+      otherWalletLabel,
+      otherWalletBalance: otherWalletBal,
+      combinedBalance: newPersonal + newMess,
       paymentMethod: method,
       receiptNo: tempReceiptNo,
       cashierName: 'Cashier 01',
@@ -2077,16 +2096,18 @@ function SettleBalanceView({
     const paidAmount = Math.abs(entry.amount);
     const newBal = entry.runningBalance;
     const prevBal = newBal + paidAmount;
+    const originalMethod = String(entry.paymentMode || entry.paymentMethod || entry.mode || 'CASH').toUpperCase();
     await printKhataPaymentReceipt({
       customerId: selectedCustomer.id,
       customerName: selectedCustomer.name,
+      walletTarget: entry.walletName || 'Khata Settlement (Reprint)',
       customerPhone: selectedCustomer.phone,
       customerCpr: selectedCustomer.cpr,
       previousBalance: prevBal,
       amountPaid: paidAmount,
       newBalance: newBal,
-      paymentMethod: 'CASH',
-      receiptNo: `KH-REP-${entry.id ? entry.id.slice(0, 6) : Date.now().toString().slice(-6)}`,
+      paymentMethod: originalMethod.includes('BENEFIT') ? 'BENEFIT_PAY' : originalMethod,
+      receiptNo: entry.receiptNo || `KH-REP-${entry.id ? entry.id.slice(0, 6) : Date.now().toString().slice(-6)}`,
       cashierName: 'Cashier 01',
       timestamp: entry.rawTimestamp || `${entry.formattedDate} ${entry.formattedTime}`
     });

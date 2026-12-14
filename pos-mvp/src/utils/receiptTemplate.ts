@@ -61,6 +61,9 @@ export interface ReceiptTemplateProps {
   qrCodeDataUrl?: string;
   khataQrDataUrl?: string;
   isReprint?: boolean;
+  isVoided?: boolean;
+  origDateStr?: string;
+  reprintDateStr?: string;
   styleConfig?: Partial<SunmiPrinterStyleConfig>;
 }
 
@@ -80,20 +83,20 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
   const shopPhone = props.shopPhone || cfg.shopPhone;
   const staff = props.staffName || 'Register 01';
   const paymentMode = (props.paymentMode || 'CASH').toUpperCase();
-  const dateStr = props.dateStr || getRegionalReceiptDateTime();
+  const dateStr = props.origDateStr || props.dateStr || getRegionalReceiptDateTime();
+  const reprintAtStr = props.reprintDateStr || (props.isReprint ? getRegionalReceiptDateTime() : '');
 
   const is80mm = cfg.paperWidth === '80mm';
   const widthMm = is80mm ? '72mm' : '48mm';
   const pageSize = is80mm ? '80mm auto' : '58mm auto';
 
-  // Base font size scaling
-  let baseFontSize = '9px';
-  if (cfg.fontSize === 'compact') baseFontSize = is80mm ? '10px' : '8.5px';
-  else if (cfg.fontSize === 'large') baseFontSize = is80mm ? '12.5px' : '10.5px';
-  else baseFontSize = is80mm ? '11px' : '9px';
+  // Elder-First High-Legibility 900 Black font scaling
+  let baseFontSize = '11px';
+  if (cfg.fontSize === 'compact') baseFontSize = is80mm ? '11.5px' : '10.5px';
+  else if (cfg.fontSize === 'large' || cfg.seniorHighLegibility) baseFontSize = is80mm ? '13.5px' : '11.5px';
+  else baseFontSize = is80mm ? '12px' : '11px';
 
-  // Ink density weight
-  const inkWeight = cfg.printDensity === 'deep_burn' ? 700 : (cfg.printDensity === 'dark' ? 600 : 500);
+  const inkWeight = 900;
 
   // Compute item lines & VAT categorization
   let standardTaxableBase = 0;
@@ -141,125 +144,113 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
   const calculatedVat = Number(standardVatAmount.toFixed(3));
   const calculatedSubtotal = Number((total - calculatedVat).toFixed(3));
 
-  // Payment Breakdown
+  // Payment Breakdown & Oversized Customer / Mess Hero Blocks
+  let heroIdentityHtml = '';
   let paymentSectionHtml = '';
   if (paymentMode === 'CASH') {
     const tendered = props.cashTendered !== undefined ? Number(props.cashTendered) : total;
     const change = props.changeDue !== undefined ? Number(props.changeDue) : (tendered > total ? tendered - total : 0);
     paymentSectionHtml = `
-    <div class="row text-muted" style="margin-top: 2px;">
-      <span>Paid (CASH): BD ${tendered.toFixed(3)}</span>
-      <span>Change: <strong style="color:#000;">BD ${change.toFixed(3)}</strong></span>
+    <div class="row" style="margin-top: 3px; font-size: 11px; font-weight: 900;">
+      <span>PAID (CASH):</span>
+      <span>BD ${tendered.toFixed(3)}</span>
+    </div>
+    <div class="change-box">
+      <span>CHANGE BACK / الباقي:</span>
+      <span>BD ${change.toFixed(3)}</span>
     </div>`;
   } else if (paymentMode === 'BENEFIT_PAY') {
     const bCfg = getStoredBenefitPayConfig();
     const payeeIdent = bCfg.accountType === 'MOBILE_FAWRI' ? `Tel: ${bCfg.mobileNumber || ''}` : `MID: ${bCfg.merchantId || ''}`;
     paymentSectionHtml = `
-    <div class="row text-muted" style="margin-top: 2px;">
+    <div class="row" style="margin-top: 3px; font-size: 11px; font-weight: 900;">
       <span>BenefitPay Fawri+</span>
       <span>${props.transactionRef ? `Ref: ${props.transactionRef}` : payeeIdent}</span>
     </div>`;
   } else if (paymentMode === 'CARD') {
     paymentSectionHtml = `
-    <div class="row text-muted" style="margin-top: 2px;">
+    <div class="row" style="margin-top: 3px; font-size: 11px; font-weight: 900;">
       <span>Card Terminal</span>
       <span>POS EMV Contactless</span>
     </div>`;
   } else if (paymentMode === 'CREDIT' || paymentMode === 'KHATA' || paymentMode === 'CREDIT_PERSONAL') {
     const prevDebt = Number(props.previousBalance || 0);
-    const finalBalance = props.newBalance !== undefined 
-      ? Number(props.newBalance) 
+    const finalBalance = props.newBalance !== undefined
+      ? Number(props.newBalance)
       : (prevDebt + total);
 
     const hasDualBalance = props.personalBalance !== undefined && props.messBalance !== undefined && props.messBalance > 0.001;
     const isPersonalWallet = paymentMode === 'CREDIT_PERSONAL' || Boolean(props.hasMessGroup || (props.messBalance && Number(props.messBalance) > 0));
 
-    if (isCompact && !cfg.showCreditBalanceBox) {
-      paymentSectionHtml = `
-      <div class="khata-compact-box">
-        <div class="row">
-          <span>Customer: <strong>${escapeHtml(props.customerName || 'Customer')}</strong></span>
-          <span>${prevDebt <= 0.0001 ? 'Prev: BD 0.000 (PAID)' : `Prev: BD ${prevDebt.toFixed(3)}`}</span>
-        </div>
-        ${hasDualBalance ? `
-        <div class="row text-muted" style="font-size: 8px;">
-          <span>Personal: BD ${Number(props.personalBalance).toFixed(3)}</span>
-          <span>Mess: BD ${Number(props.messBalance).toFixed(3)}</span>
-        </div>` : ''}
-        <div class="row bold" style="font-size: 10px; margin-top: 1px;">
-          <span>${isPersonalWallet ? 'PERSONAL DUE / المستحق:' : 'BALANCE DUE / المستحق:'}</span>
-          <span>BD ${finalBalance.toFixed(3)}</span>
-        </div>
-      </div>`;
-    } else {
-      paymentSectionHtml = `
-      <div class="khata-balance-banner">
-        <div class="center bold khata-title">${isPersonalWallet ? '*** PERSONAL KHATA TAB / حساب الآجل الشخصي ***' : '*** KHATA CREDIT ACCOUNT / حساب الآجل ***'}</div>
-        ${props.customerName ? `
-        <div class="row" style="margin-top: 2px;">
-          <span>Customer:</span>
-          <span class="bold">${escapeHtml(props.customerName)}</span>
-        </div>` : ''}
-        ${props.previousBalance !== undefined ? `
-        <div class="row">
-          <span>${isPersonalWallet ? 'Personal Prev Debt:' : 'Previous Debt:'}</span>
-          <span>${prevDebt <= 0.0001 ? 'BD 0.000 (PAID / لا يوجد سابق)' : `BD ${prevDebt.toFixed(3)}`}</span>
-        </div>` : ''}
-        <div class="row">
-          <span>This Bill:</span>
-          <span>BD ${total.toFixed(3)}</span>
-        </div>
-        ${hasDualBalance ? `
-        <div class="divider" style="margin: 2px 0;"></div>
-        <div class="row text-muted" style="font-size: 8px;">
-          <span>Personal Tab / الشخصي:</span>
-          <span>BD ${Number(props.personalBalance).toFixed(3)}</span>
-        </div>
-        <div class="row text-muted" style="font-size: 8px;">
-          <span>Mess Share / السكن:</span>
-          <span>BD ${Number(props.messBalance).toFixed(3)}</span>
-        </div>
-        <div class="row text-muted" style="font-size: 8px;">
-          <span>Combined Total Owed:</span>
-          <span>BD ${(finalBalance + Number(props.messBalance)).toFixed(3)}</span>
-        </div>` : ''}
-        <div class="row bold" style="margin-top: 2px; font-size: 11px; border-top: 1px dashed #000; padding-top: 2px;">
-          <span>${isPersonalWallet ? 'PERSONAL BALANCE DUE / المستحق:' : 'TOTAL DUE / المستحق:'}</span>
-          <span>BD ${finalBalance.toFixed(3)}</span>
-        </div>
-      </div>`;
-    }
+    heroIdentityHtml = `
+    <div class="khata-hero-card">
+      <div class="khata-hero-pill">${isPersonalWallet ? 'PERSONAL KHATA CUSTOMER' : 'KHATA CREDIT CUSTOMER'}</div>
+      <div class="khata-hero-name">${escapeHtml((props.customerName || 'CUSTOMER').toUpperCase())}</div>
+    </div>`;
+
+    paymentSectionHtml = `
+    <div class="khata-balance-banner">
+      ${props.previousBalance !== undefined ? `
+      <div class="row">
+        <span>${isPersonalWallet ? 'Prev Personal Debt:' : 'Previous Debt:'}</span>
+        <span>${prevDebt <= 0.0001 ? 'BD 0.000 (PAID)' : `BD ${prevDebt.toFixed(3)}`}</span>
+      </div>` : ''}
+      <div class="row">
+        <span>(+) This Bill Amount:</span>
+        <span>+BD ${total.toFixed(3)}</span>
+      </div>
+      <div class="inverted-hero-box" style="margin-top: 4px;">
+        <div class="inverted-hero-label">${isPersonalWallet ? 'PERSONAL BALANCE DUE / المستحق' : 'TOTAL BALANCE DUE / المستحق'}</div>
+        <div class="inverted-hero-value">BD ${finalBalance.toFixed(3)}</div>
+      </div>
+      ${hasDualBalance ? `
+      <div class="row" style="font-size: 10px; margin-top: 3px;">
+        <span>Mess Share: BD ${Number(props.messBalance).toFixed(3)}</span>
+        <span>All: BD ${(finalBalance + Number(props.messBalance)).toFixed(3)}</span>
+      </div>` : ''}
+    </div>`;
   } else if (paymentMode === 'MESS_KHATA' || props.isMess) {
     const group = props.groupName || props.customerName || "Shared Mess";
     const prevDebt = Number(props.previousBalance || 0);
-    const finalBalance = props.newBalance !== undefined 
-      ? Number(props.newBalance) 
+    const finalBalance = props.newBalance !== undefined
+      ? Number(props.newBalance)
       : (prevDebt + total);
 
     const memCount = props.members?.length || 1;
     const splitPerHead = total / memCount;
 
+    heroIdentityHtml = `
+    <div class="khata-hero-card">
+      <div class="khata-hero-pill">ROOM MESS GROUP / حساب الميس</div>
+      <div class="khata-hero-name">${escapeHtml(String(group).toUpperCase())}</div>
+      ${props.shopperName ? `<div class="khata-hero-sub">SHOPPER: ${escapeHtml(String(props.shopperName).toUpperCase())} (${memCount} Workers)</div>` : `<div class="khata-hero-sub">ACTIVE MEMBERS: ${memCount} Workers</div>`}
+    </div>`;
+
     paymentSectionHtml = `
-    <div class="khata-compact-box">
+    <div class="khata-balance-banner">
+      ${prevDebt > 0 ? `
       <div class="row">
-        <span>Mess: <strong>${escapeHtml(group)}</strong></span>
-        <span>Workers: ${memCount}</span>
-      </div>
-      ${props.shopperName ? `
-      <div class="row text-muted" style="font-size: 8px;">
-        <span>Shopper: <strong>${escapeHtml(props.shopperName)}</strong></span>
-        <span>Split: BD ${splitPerHead.toFixed(3)}/ea</span>
+        <span>Previous Mess Balance:</span>
+        <span>BD ${prevDebt.toFixed(3)}</span>
       </div>` : ''}
-      <div class="row bold" style="font-size: 10px; margin-top: 1px;">
-        <span>MESS TOTAL DUE / المستحق:</span>
-        <span>BD ${finalBalance.toFixed(3)}</span>
+      <div class="row">
+        <span>(+) This Basket Bill:</span>
+        <span>+BD ${total.toFixed(3)}</span>
+      </div>
+      <div class="row">
+        <span>Split Each Worker (÷${memCount}):</span>
+        <span>BD ${splitPerHead.toFixed(3)}</span>
+      </div>
+      <div class="inverted-hero-box" style="margin-top: 4px;">
+        <div class="inverted-hero-label">MESS TOTAL DUE / رصيد الميس</div>
+        <div class="inverted-hero-value">BD ${finalBalance.toFixed(3)}</div>
       </div>
     </div>`;
   } else {
     paymentSectionHtml = `
-    <div class="row text-muted" style="margin-top: 2px;">
+    <div class="row" style="margin-top: 3px; font-weight: 900;">
       <span>Payment Mode:</span>
-      <span class="bold">${paymentMode}</span>
+      <span>${paymentMode}</span>
     </div>`;
   }
 
@@ -326,87 +317,120 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
     }
 
     .text-muted {
-      color: #222222;
-      font-size: 8px;
+      color: #000000;
+      font-size: 10px;
+      font-weight: 900;
     }
 
     .divider {
-      border-top: 1px dashed #000000;
-      margin: ${isCompact ? '2px 0' : '3px 0'};
+      border-top: 1.5px dashed #000000;
+      margin: ${isCompact ? '3px 0' : '4px 0'};
       width: 100%;
     }
     .divider-double {
-      border-top: 1.5px solid #000000;
-      margin: ${isCompact ? '2px 0' : '3.5px 0'};
+      border-top: 2px solid #000000;
+      margin: ${isCompact ? '3px 0' : '4px 0'};
       width: 100%;
     }
 
     /* Item Blocks */
     .item-block {
-      margin-bottom: ${isCompact ? '1.5px' : '3px'};
+      margin-bottom: ${isCompact ? '2.5px' : '4px'};
       padding-bottom: 0;
     }
     .item-name {
-      max-width: 72%;
+      max-width: 70%;
       word-break: break-word;
       font-size: ${baseFontSize};
-      font-weight: 700;
+      font-weight: 900;
     }
     .item-arabic {
-      font-size: 8px;
+      font-size: 10px;
+      font-weight: 900;
       direction: rtl;
       text-align: right;
-      color: #222222;
+      color: #000000;
     }
     .item-total {
-      font-weight: 800;
+      font-weight: 900;
       font-size: ${baseFontSize};
       white-space: nowrap;
     }
     .tax-badge {
-      font-size: 7.5px;
-      font-weight: 700;
+      font-size: 8.5px;
+      font-weight: 900;
     }
 
-    /* Compact Total Row */
-    .total-row {
+    /* Solid Black Inverted Hero Total / Status Box */
+    .inverted-hero-box {
+      background: #000000;
+      color: #ffffff;
+      padding: 5px 6px;
+      margin: 4px 0;
+      text-align: center;
+    }
+    .inverted-hero-label {
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 0.4px;
+    }
+    .inverted-hero-value {
+      font-size: ${is80mm ? '22px' : '19px'};
+      font-weight: 900;
+      letter-spacing: 0.5px;
+      line-height: 1.15;
+    }
+    .inverted-stamp {
+      background: #000000;
+      color: #ffffff;
+      padding: 4px;
+      margin: 4px 0;
+      text-align: center;
+      font-weight: 900;
+      font-size: 11.5px;
+    }
+
+    /* Oversized Customer / Mess Hero Card */
+    .khata-hero-card {
+      border: 2px solid #000000;
+      margin: 4px 0;
+      background: #ffffff;
+      text-align: center;
+    }
+    .khata-hero-pill {
+      background: #000000;
+      color: #ffffff;
+      font-size: 9.5px;
+      font-weight: 900;
+      padding: 2px 4px;
+      letter-spacing: 0.4px;
+    }
+    .khata-hero-name {
+      font-size: ${is80mm ? '18px' : '15.5px'};
+      font-weight: 900;
+      padding: 4px 4px 2px 4px;
+      line-height: 1.15;
+      word-break: break-word;
+    }
+    .khata-hero-sub {
+      font-size: 10.5px;
+      font-weight: 900;
+      padding: 0 4px 3px 4px;
+    }
+    .change-box {
+      border: 2px solid #000000;
+      padding: 3px 5px;
+      margin: 3px 0;
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
-      width: 100%;
-      padding: ${isCompact ? '2px 0' : '4px 0'};
-      border-top: 1.5px solid #000000;
-      border-bottom: 1.5px solid #000000;
-      margin: ${isCompact ? '2px 0' : '4px 0'};
-    }
-    .total-label {
-      font-size: 11px;
+      font-size: 12px;
       font-weight: 900;
-      letter-spacing: 0.3px;
-    }
-    .total-amount {
-      font-size: ${isCompact ? '14px' : '18px'};
-      font-weight: 950;
-      letter-spacing: 0.3px;
-    }
-
-    .khata-compact-box {
-      border: 1px solid #000000;
-      padding: 3px 4px;
-      margin-top: 3px;
-      background: #ffffff;
     }
     .khata-balance-banner {
       margin-top: 3px;
       padding: 4px;
       border: 1.5px solid #000000;
       background-color: #ffffff;
-    }
-    .khata-title {
-      font-size: 9px;
-      font-weight: 900;
-      margin-bottom: 2px;
-      text-transform: uppercase;
     }
 
     .qr-container {
@@ -430,26 +454,41 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
   ${!isCompact && shopAddress ? `<div class="center text-muted" style="font-size: 7.5px;">${escapeHtml(shopAddress)}</div>` : ''}
   <div class="center text-muted">Tel: ${escapeHtml(shopPhone)}</div>
 
+  ${props.isVoided ? `
+  <div class="inverted-stamp">
+    *** FULL BILL VOIDED / فاتورة ملغاة ***
+  </div>` : ''}
+
   ${props.isReprint ? `
-  <div style="border: 1px solid #000; padding: 1.5px; margin: 3px 0; text-align: center; font-weight: 800; font-size: 9.5px;">
-    *** DUPLICATE / REPRINT COPY ***
+  <div class="inverted-stamp">
+    *** DUPLICATE / REPRINT COPY ***<br />
+    <span style="font-size: 10px;">نسخة معاد طباعتها</span>
   </div>` : ''}
 
   <div class="divider-double"></div>
 
-  <!-- INVOICE METADATA (COMPACT 2-COLUMN) -->
+  <!-- INVOICE METADATA -->
   <div class="row">
     <span>INV: <strong>${escapeHtml(invoiceNo)}</strong></span>
-    <span>${escapeHtml(dateStr)}</span>
-  </div>
-  <div class="row text-muted">
-    <span>Mode: <strong>${escapeHtml(paymentMode)}</strong></span>
     <span>Staff: ${escapeHtml(staff)}</span>
   </div>
-  ${props.customerName ? `
-  <div class="row">
-    <span>Customer: <strong>${escapeHtml(props.customerName)}</strong></span>
+  <div class="row text-muted">
+    <span>${props.isReprint ? 'ORIG DATE:' : 'Date:'}</span>
+    <span>${escapeHtml(dateStr)}</span>
+  </div>
+  ${props.isReprint && reprintAtStr ? `
+  <div class="row text-muted">
+    <span>REPRINTED:</span>
+    <span>${escapeHtml(reprintAtStr)}</span>
   </div>` : ''}
+  <div class="row text-muted">
+    <span>Mode:</span>
+    <span>${escapeHtml(paymentMode)}</span>
+  </div>
+  ${heroIdentityHtml || (props.customerName ? `
+  <div class="khata-hero-card">
+    <div class="khata-hero-name">${escapeHtml(props.customerName.toUpperCase())}</div>
+  </div>` : '')}
 
   <div class="divider"></div>
 
@@ -484,10 +523,10 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
   </div>
   `}
 
-  <!-- GRAND TOTAL -->
-  <div class="total-row">
-    <span class="total-label">TOTAL / المجموع:</span>
-    <span class="total-amount">BD ${total.toFixed(3)}</span>
+  <!-- GRAND TOTAL (SOLID BLACK INVERTED HERO) -->
+  <div class="inverted-hero-box">
+    <div class="inverted-hero-label">TOTAL / المجموع الإجمالي</div>
+    <div class="inverted-hero-value">BD ${total.toFixed(3)}</div>
   </div>
 
   <!-- PAYMENT SECTION -->

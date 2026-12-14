@@ -403,7 +403,9 @@ export interface FullReceiptProps {
   cashTendered?: number;
   changeDue?: number;
   saleDate?: string | Date;
+  reprintDate?: string | Date;
   isReprint?: boolean;
+  isVoided?: boolean;
   styleConfig?: Partial<SunmiPrinterStyleConfig>;
   includeFooter?: boolean;
 }
@@ -442,6 +444,156 @@ export const ESC_POS = {
   LINE_FEED: '\x0A',
   CUT_FULL: '\x1D\x56\x00',
   CUT_PARTIAL: '\x1D\x56\x01',
+};
+
+/**
+ * Send raw ESC/POS darkness command WITHOUT resetting an already-open printer buffer.
+ */
+const applyEscPosDarknessInBuffer = async (density: SunmiPrinterStyleConfig['printDensity'] = 'deep_burn'): Promise<void> => {
+  try {
+    const seq = density === 'deep_burn'
+      ? '\x1B\x45\x01\x1B\x47\x01'
+      : density === 'dark'
+        ? '\x1B\x45\x01\x1B\x47\x00'
+        : '\x1B\x45\x00\x1B\x47\x00';
+    const base64Data = btoa(unescape(encodeURIComponent(seq)));
+    await Printer.sendRAWData({ base64Data });
+  } catch { }
+};
+
+const wrapCanvasLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] => {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines.slice(0, 3);
+};
+
+/**
+ * Renders a razor-sharp 203 DPI solid black inverted banner (Total Price, Balance Due, Status Stamp)
+ * onto the Sunmi 58mm (384px) or 80mm (576px) thermal bitmap buffer.
+ */
+export const printInvertedBoxBitmap = async (
+  title: string,
+  bigValue?: string,
+  paperWidth: '58mm' | '80mm' = '58mm'
+): Promise<boolean> => {
+  if (typeof document === 'undefined') return false;
+  try {
+    const W = paperWidth === '80mm' ? 576 : 384;
+    const hasValue = Boolean(bigValue && String(bigValue).trim());
+    const subLines = title.split('|').map((s) => s.trim()).filter(Boolean);
+    const H = hasValue ? 104 : (subLines.length > 1 ? 74 : 52);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (hasValue) {
+      ctx.font = '900 20px "Arial Black", "Roboto", sans-serif';
+      ctx.fillText(subLines[0] || '', W / 2, 24, W - 16);
+      ctx.font = '900 44px "Arial Black", "Roboto", sans-serif';
+      ctx.fillText(String(bigValue).trim(), W / 2, 70, W - 16);
+    } else if (subLines.length > 1) {
+      ctx.font = '900 22px "Arial Black", "Roboto", sans-serif';
+      ctx.fillText(subLines[0], W / 2, 24, W - 16);
+      ctx.font = '900 18px "Arial", sans-serif';
+      ctx.fillText(subLines[1], W / 2, 52, W - 16);
+    } else {
+      ctx.font = '900 23px "Arial Black", "Roboto", sans-serif';
+      ctx.fillText(subLines[0] || title, W / 2, H / 2, W - 16);
+    }
+
+    const base64Image = canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    await Printer.printBitmap({ base64Image });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Renders an unmistakable Elder-Friendly 900-Black Customer / Mess Group Name card via 203 DPI thermal bitmap.
+ */
+export const printHeroNameCardBitmap = async (
+  badge: string,
+  mainName: string,
+  subLine?: string,
+  paperWidth: '58mm' | '80mm' = '58mm'
+): Promise<boolean> => {
+  if (typeof document === 'undefined' || !mainName?.trim()) return false;
+  try {
+    const W = paperWidth === '80mm' ? 576 : 384;
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return false;
+    mCtx.font = '900 30px "Arial Black", "Roboto", sans-serif';
+    const nameLines = wrapCanvasLines(mCtx, mainName.toUpperCase(), W - 24);
+
+    const pillH = badge ? 32 : 0;
+    const subH = subLine ? 28 : 0;
+    const H = pillH + nameLines.length * 36 + 14 + subH;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, W - 4, H - 4);
+
+    if (badge) {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, W, pillH);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 18px "Arial Black", "Roboto", sans-serif';
+      ctx.fillText(badge.toUpperCase(), W / 2, pillH / 2 + 1, W - 12);
+    }
+
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 30px "Arial Black", "Roboto", sans-serif';
+    nameLines.forEach((line, idx) => {
+      const y = pillH + 22 + idx * 35;
+      ctx.fillText(line, W / 2, y, W - 20);
+    });
+
+    if (subLine) {
+      ctx.font = '900 19px "Arial", "Roboto", sans-serif';
+      ctx.fillText(subLine, W / 2, H - 15, W - 16);
+    }
+
+    const base64Image = canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    await Printer.printBitmap({ base64Image });
+    return true;
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -516,9 +668,9 @@ export const generateQrDataUrl = async (data: string, width = 140): Promise<stri
  */
 export const wrapMonospaceTextToHtml = (text: string, title = 'Thermal Print Slip', extraHtml = ''): string => {
   const is80mm = typeof window !== 'undefined' && localStorage.getItem('pos_receipt_format') === '80mm';
-  const widthMm = is80mm ? '70mm' : '48mm';
+  const widthMm = is80mm ? '72mm' : '48mm';
   const pageSize = is80mm ? '80mm auto' : '58mm auto';
-  const fontSize = is80mm ? '11px' : '9.5px';
+  const fontSize = is80mm ? '12.5px' : '11px';
 
   return `<!DOCTYPE html>
 <html>
@@ -542,7 +694,7 @@ export const wrapMonospaceTextToHtml = (text: string, title = 'Thermal Print Sli
     }
     body {
       font-family: 'Roboto Mono', Consolas, 'Courier New', monospace;
-      font-weight: 600;
+      font-weight: 900;
       color: #000000;
       width: ${widthMm};
       max-width: ${widthMm};
@@ -678,6 +830,7 @@ export const formatSaleReceiptText = (props: FullReceiptProps): string => {
     : (cleanInvoice.startsWith('#') ? cleanInvoice.slice(1) : cleanInvoice);
 
   const formattedDate = getRegionalReceiptDateTime(props.saleDate);
+  const reprintedAt = props.isReprint ? getRegionalReceiptDateTime(props.reprintDate || new Date()) : '';
   const cashierName = props.cashierName || "Register 01";
   const paymentMode = (props.paymentMode || "CASH").toUpperCase();
 
@@ -685,58 +838,63 @@ export const formatSaleReceiptText = (props: FullReceiptProps): string => {
 
   let out = "";
 
-  if (isCompact) {
-    // ⚡ COMPACT PROFESSIONAL HEADER (Saves 6-7 lines)
-    out += centerText(shopName, width);
-    if (cfg.showArabicHeader && shopNameAr) {
-      out += centerText(shopNameAr, width);
-    }
-    out += centerText(`CR:${crNumber} | VAT:${vatNumber}`, width);
-    out += centerText(`Tel: ${shopPhone}`, width);
-
-    if (props.isReprint) {
-      out += lineDash;
-      out += centerText("*** DUPLICATE / REPRINT ***", width);
-      out += lineDash;
-    } else {
-      out += lineDash;
-    }
-
-    out += formatTwoCols(`INV:${finalInvoiceDisplay}`, formattedDate, width);
-    out += formatTwoCols(`Mode:${paymentMode}`, `Staff:${cashierName}`, width);
-    if (props.customerName && !props.isMess) {
-      out += formatTwoCols("Customer:", props.customerName, width);
-    }
-    out += lineDash;
-  } else {
-    // 📋 CLASSIC FULL HEADER
-    out += centerText(shopName, width);
-    if (cfg.showArabicHeader && shopNameAr) {
-      out += centerText(shopNameAr, width);
-    }
+  // Header
+  out += centerText(shopName, width);
+  if (cfg.showArabicHeader && shopNameAr) {
+    out += centerText(shopNameAr, width);
+  }
+  if (!isCompact) {
     out += centerText("SIMPLIFIED TAX INVOICE", width);
     out += centerText("فاتورة ضريبية مبسطة", width);
-    out += centerText(`C.R. No: ${crNumber}`, width);
-    out += centerText(`VAT TRN: ${vatNumber}`, width);
+  }
+  out += centerText(`CR:${crNumber} | VAT:${vatNumber}`, width);
+  if (!isCompact && shopAddress) {
     out += centerText(shopAddress, width);
-    out += centerText(`Tel: ${shopPhone}`, width);
+  }
+  out += centerText(`Tel: ${shopPhone}`, width);
 
-    if (props.isReprint) {
-      out += lineEqual;
-      out += centerText("*** DUPLICATE / REPRINT COPY ***", width);
-      out += centerText("نسخة معاد طباعتها", width);
-      out += lineEqual;
-    } else {
-      out += lineEqual;
-    }
+  if (props.isVoided) {
+    out += "<<STAMP>>*** FULL BILL VOIDED ***|فاتورة ملغاة<</STAMP>>\n";
+  }
+  if (props.isReprint) {
+    out += "<<STAMP>>*** DUPLICATE / REPRINT COPY ***|نسخة معاد طباعتها<</STAMP>>\n";
+  } else {
+    out += lineEqual;
+  }
 
-    out += formatTwoCols("Invoice:", finalInvoiceDisplay, width);
-    out += formatTwoCols("Date:", formattedDate, width);
-    out += formatTwoCols(`Staff: ${cashierName}`, `Mode: ${paymentMode}`, width);
-    if (props.customerName && !props.isMess) {
-      out += formatTwoCols("Customer:", props.customerName, width);
-    }
-    out += lineDash;
+  out += formatTwoCols(`INV: ${finalInvoiceDisplay}`, `Staff: ${cashierName}`, width);
+  out += formatTwoCols(props.isReprint ? "ORIG DATE:" : "Date:", formattedDate, width);
+  if (props.isReprint && reprintedAt) {
+    out += formatTwoCols("REPRINTED:", reprintedAt, width);
+  }
+  out += formatTwoCols("Mode:", paymentMode, width);
+
+  // Prominent Elder-Friendly Customer / Mess Group Name Card
+  const isCreditSaleMode =
+    paymentMode === 'CREDIT' ||
+    paymentMode === 'KHATA' ||
+    paymentMode === 'CREDIT_PERSONAL' ||
+    paymentMode === 'MESS_KHATA' ||
+    Boolean(props.isMess);
+
+  if (paymentMode === 'MESS_KHATA' || props.isMess) {
+    const group = props.groupName || props.customerName || "Shared Mess";
+    const memCount = Number(props.members?.length || 1);
+    const sub = props.shopperName
+      ? `SHOPPER: ${props.shopperName.toUpperCase()} (${memCount} Workers)`
+      : `ROOMMATES: ${memCount} Workers`;
+    out += `<<HERO_NAME>>ROOM MESS GROUP / حساب الميس||${group}||${sub}<</HERO_NAME>>\n`;
+  } else if (isCreditSaleMode || props.customerName) {
+    const isPersonalWallet =
+      paymentMode === 'CREDIT_PERSONAL' || Boolean(props.hasMessGroup || (props.messBalance && Number(props.messBalance) > 0));
+    const badge = isCreditSaleMode
+      ? (isPersonalWallet ? 'PERSONAL KHATA CUSTOMER' : 'KHATA CREDIT CUSTOMER')
+      : 'CUSTOMER';
+    out += `<<HERO_NAME>>${badge}||${props.customerName || 'KHATA CUSTOMER'}||<</HERO_NAME>>\n`;
+  }
+
+  out += lineDash;
+  if (!isCompact) {
     out += formatTwoCols("Item / Description", "Qty/Amt(BD)", width);
     out += lineDash;
   }
@@ -810,26 +968,18 @@ export const formatSaleReceiptText = (props: FullReceiptProps): string => {
     out += formatTwoCols(`Subtotal: BD ${subtotalExcl.toFixed(3)}`, `VAT: BD ${calculatedVat.toFixed(3)}`, width);
   }
 
-  // Highlighted Grand Total
-  if (isCompact && cfg.totalBannerSize === 'standard') {
-    out += lineEqual;
-    out += formatTwoCols("TOTAL / المجموع:", `BD ${total.toFixed(3)}`, width);
-    out += lineEqual;
-  } else {
-    out += lineEqual;
-    out += "<<JUMBO_TOTAL>>\n";
-    out += centerText("TOTAL / المجموع الإجمالي", width);
-    out += centerText(`BD ${total.toFixed(3)}`, width);
-    out += "<</JUMBO_TOTAL>>\n";
-    out += centerText("(Inclusive of 10% VAT / شامل الضريبة)", width);
-    out += lineEqual;
-  }
+  // Highlighted Inverted Hero Total Box
+  out += lineEqual;
+  out += `<<JUMBO_TOTAL>>TOTAL / المجموع الإجمالي||BD ${total.toFixed(3)}<</JUMBO_TOTAL>>\n`;
+  out += centerText("(Incl. 10% VAT / شامل الضريبة)", width);
+  out += lineEqual;
 
   // Payments
   if (paymentMode === 'CASH') {
     const tendered = props.cashTendered !== undefined ? Number(props.cashTendered) : total;
     const change = props.changeDue !== undefined ? Number(props.changeDue) : (tendered > total ? tendered - total : 0);
-    out += formatTwoCols(`Paid (CASH): BD ${tendered.toFixed(3)}`, `Change: BD ${change.toFixed(3)}`, width);
+    out += formatTwoCols("PAID (CASH):", `BD ${tendered.toFixed(3)}`, width);
+    out += formatTwoCols("CHANGE BACK / الباقي:", `BD ${change.toFixed(3)}`, width);
     out += lineDash;
   } else if (paymentMode === 'BENEFIT_PAY') {
     out += formatTwoCols("Method: BenefitPay", props.transactionRef ? `Ref:${props.transactionRef}` : "Fawri+", width);
@@ -838,32 +988,19 @@ export const formatSaleReceiptText = (props: FullReceiptProps): string => {
     out += formatTwoCols("Paid: Card", "EMV Contactless", width);
     out += lineDash;
   } else if (paymentMode === 'MESS_KHATA' || props.isMess) {
-    const group = props.groupName || props.customerName || "Shared Mess";
     const prevDebt = Number(props.previousBalance || 0);
     const finalBalance = props.newBalance !== undefined
       ? Number(props.newBalance)
       : (prevDebt + total);
-
-    out += centerText("*** ROOM MESS KHATA / حساب ميس العمال ***", width);
-    out += formatTwoCols(`Mess Group: ${group}`, `Room #${group.slice(0, 10)}`, width);
-    if (props.shopperName) {
-      out += formatTwoCols("Shopper:", props.shopperName, width);
-    }
     const memCount = Number(props.members?.length || 1);
-    out += formatTwoCols("Active Roommates:", `${memCount} workers`, width);
-    out += lineDash;
-    if (prevDebt > 0) {
-      out += formatTwoCols("Mess Prev Balance:", `BD ${prevDebt.toFixed(3)}`, width);
-    }
-    out += formatTwoCols("Total Basket Bill:", `+BD ${total.toFixed(3)}`, width);
-    out += lineEqual;
-    out += "<<JUMBO_DEBT>>\n";
-    out += centerText(">>> MESS TOTAL DUE / رصيد الميس <<<", width);
-    out += centerText(`BD ${finalBalance.toFixed(3)}`, width);
-    out += "<</JUMBO_DEBT>>\n";
-    out += lineDash;
     const splitPerWorker = (total / memCount).toFixed(3);
-    out += formatTwoCols("Each Member Split Share:", `BD ${splitPerWorker}`, width);
+
+    if (prevDebt > 0) {
+      out += formatTwoCols("Prev Mess Balance:", `BD ${prevDebt.toFixed(3)}`, width);
+    }
+    out += formatTwoCols("(+) This Basket Bill:", `+BD ${total.toFixed(3)}`, width);
+    out += formatTwoCols(`Split Per Worker (÷${memCount}):`, `BD ${splitPerWorker}`, width);
+    out += `<<JUMBO_DEBT>>MESS TOTAL DUE / رصيد الميس||BD ${finalBalance.toFixed(3)}<</JUMBO_DEBT>>\n`;
     out += lineEqual;
   } else if (paymentMode === 'CREDIT' || paymentMode === 'KHATA' || paymentMode === 'CREDIT_PERSONAL') {
     const prevDebt = Number(props.previousBalance || 0);
@@ -873,35 +1010,22 @@ export const formatSaleReceiptText = (props: FullReceiptProps): string => {
 
     const isPersonalWallet = paymentMode === 'CREDIT_PERSONAL' || Boolean(props.hasMessGroup || (props.messBalance && Number(props.messBalance) > 0));
 
-    if (isCompact && !cfg.showCreditBalanceBox) {
-      out += formatTwoCols(`Customer: ${props.customerName || 'Khata'}`, prevDebt <= 0.0001 ? "Prev: BD 0.000 (PAID)" : `Prev: BD ${prevDebt.toFixed(3)}`, width);
-      out += formatTwoCols(isPersonalWallet ? "PERSONAL DUE / المستحق:" : "BALANCE DUE / المستحق:", `BD ${finalBalance.toFixed(3)}`, width);
-      out += lineEqual;
-    } else {
-      out += centerText(isPersonalWallet ? "*** PERSONAL KHATA TAB / حساب الآجل الشخصي ***" : "*** KHATA CREDIT TAB / حساب الآجل ***", width);
-      if (props.customerName) out += formatTwoCols("Customer:", props.customerName, width);
-      if (props.previousBalance !== undefined) {
-        if (prevDebt <= 0.0001) {
-          out += formatTwoCols(isPersonalWallet ? "Personal Prev Debt:" : "Previous Debt:", "BD 0.000 (PAID)", width);
-        } else {
-          out += formatTwoCols(isPersonalWallet ? "Personal Prev Debt:" : "Previous Debt:", `BD ${prevDebt.toFixed(3)}`, width);
-        }
-      }
-      out += formatTwoCols("Added:", `+BD ${total.toFixed(3)}`, width);
-      out += lineEqual;
-      out += "<<JUMBO_DEBT>>\n";
-      out += centerText(isPersonalWallet ? ">>> PERSONAL BALANCE DUE <<<" : ">>> TOTAL BALANCE DUE <<<", width);
-      out += centerText(`BD ${finalBalance.toFixed(3)}`, width);
-      out += "<</JUMBO_DEBT>>\n";
-
-      // If customer has a communal mess group, clarify their mess share without confusing their personal tab
-      if (isPersonalWallet && props.messBalance && Number(props.messBalance) > 0) {
-        out += lineDash;
-        out += formatTwoCols("Room Mess Share:", `BD ${Number(props.messBalance).toFixed(3)}`, width);
-        out += formatTwoCols("Combined Total Owed:", `BD ${(finalBalance + Number(props.messBalance)).toFixed(3)}`, width);
-      }
-      out += lineEqual;
+    if (props.previousBalance !== undefined) {
+      out += formatTwoCols(
+        isPersonalWallet ? "Prev Personal Debt:" : "Previous Debt:",
+        prevDebt <= 0.0001 ? "BD 0.000 (PAID)" : `BD ${prevDebt.toFixed(3)}`,
+        width
+      );
     }
+    out += formatTwoCols("(+) This Bill Amount:", `+BD ${total.toFixed(3)}`, width);
+    out += `<<JUMBO_DEBT>>${isPersonalWallet ? 'PERSONAL BALANCE DUE / المستحق' : 'TOTAL BALANCE DUE / المستحق'}||BD ${finalBalance.toFixed(3)}<</JUMBO_DEBT>>\n`;
+
+    // Clarify dual-wallet Mess Share + Combined Balance without cluttering
+    if (isPersonalWallet && props.messBalance && Number(props.messBalance) > 0) {
+      out += formatTwoCols("Other Mess Share:", `BD ${Number(props.messBalance).toFixed(3)}`, width);
+      out += formatTwoCols("Combined Total Owed:", `BD ${(finalBalance + Number(props.messBalance)).toFixed(3)}`, width);
+    }
+    out += lineEqual;
   }
 
   // Footer (Only included if includeFooter !== false)
@@ -1040,6 +1164,9 @@ export const generateFullReceiptHtml = async (props: FullReceiptProps): Promise<
     barcodeDataUrl: barcodeDataUrl,
     khataQrDataUrl: khataQrDataUrl,
     isReprint: props.isReprint,
+    isVoided: props.isVoided,
+    origDateStr: getRegionalReceiptDateTime(props.saleDate),
+    reprintDateStr: props.isReprint ? getRegionalReceiptDateTime(props.reprintDate || new Date()) : undefined,
     styleConfig: cfg,
   });
 };
@@ -1082,21 +1209,12 @@ export const printNativeSunmiReceipt = async (props: FullReceiptProps) => {
       } catch { }
     }
 
-    // Hardware burst-buffer mode: Spools text into continuous high-speed thermal pass (0.6s print)
+    // Hardware burst-buffer mode + fixed in-buffer ESC/POS Emphasized Bold + Double-Strike
     try {
       await Printer.enterPrinterBuffer({ clean: true });
     } catch { }
 
-    // Hardware density / darkness command based on config
-    try {
-      if (cfg.printDensity === 'deep_burn') {
-        await printRawEscPos('\x1B\x45\x01\x1B\x47\x01'); // Emphasized bold + double-strike deep burn
-      } else if (cfg.printDensity === 'dark') {
-        await printRawEscPos('\x1B\x45\x01\x1B\x47\x00'); // Emphasized bold
-      } else {
-        await printRawEscPos('\x1B\x45\x00\x1B\x47\x00'); // Normal ESC/POS
-      }
-    } catch { }
+    await applyEscPosDarknessInBuffer(cfg.printDensity);
 
     const receiptText = formatSaleReceiptText({
       ...props,
@@ -1116,26 +1234,60 @@ export const printNativeSunmiReceipt = async (props: FullReceiptProps) => {
       ? cleanInvoice
       : (cleanInvoice.startsWith('#') ? cleanInvoice.slice(1) : cleanInvoice);
 
-    // 1. Dispatch authentic Sunmi receipt text with dynamic font scaling for laborers
-    const fontPt = cfg.fontSize === 'compact' ? 18 : (cfg.fontSize === 'large' ? 24 : 20);
-    const jumboPt = cfg.totalBannerSize === 'jumbo' ? 36 : (cfg.totalBannerSize === 'extra_bold' ? 30 : 26);
-    const debtPt = cfg.seniorHighLegibility ? 34 : 26;
+    // 1. Dispatch Elder-Friendly 900-Black receipt text & 203 DPI hero bitmaps
+    const fontPt = cfg.fontSize === 'compact' ? 21 : (cfg.fontSize === 'large' || cfg.seniorHighLegibility ? 24 : 22);
+    const jumboPt = cfg.totalBannerSize === 'jumbo' ? 38 : (cfg.totalBannerSize === 'extra_bold' ? 32 : 28);
+    const debtPt = cfg.seniorHighLegibility ? 36 : 28;
+    const pWidth = cfg.paperWidth || '58mm';
 
-    const segments = receiptText.split(/(<<JUMBO_[A-Z]+>>[\s\S]*?<<\/JUMBO_[A-Z]+>>)/g);
-    for (const seg of segments) {
-      if (!seg) continue;
+    const segments = receiptText.split(/(<<(JUMBO_TOTAL|JUMBO_DEBT|HERO_NAME|STAMP)>>[\s\S]*?<<\/\2>>)/g);
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg || seg === 'JUMBO_TOTAL' || seg === 'JUMBO_DEBT' || seg === 'HERO_NAME' || seg === 'STAMP') continue;
+
       if (seg.startsWith('<<JUMBO_TOTAL>>')) {
-        const cleanContent = seg.replace(/<<\/?JUMBO_TOTAL>>/g, '').trim() + '\n';
-        await Printer.setPrinterAlignment({ alignment: 'center' });
-        await Printer.setFontSize({ fontSize: jumboPt });
-        await Printer.printText({ textToPrint: cleanContent });
-        await Printer.setFontSize({ fontSize: fontPt });
+        const inner = seg.replace(/<<\/?JUMBO_TOTAL>>/g, '').trim();
+        const [label, amt] = inner.includes('||') ? inner.split('||') : ['TOTAL / المجموع', inner];
+        const ok = await printInvertedBoxBitmap(label, amt, pWidth);
+        if (!ok) {
+          await Printer.setPrinterAlignment({ alignment: 'center' });
+          await Printer.setFontSize({ fontSize: jumboPt });
+          await Printer.printText({ textToPrint: `${label}\n${amt}\n` });
+          await Printer.setFontSize({ fontSize: fontPt });
+        }
       } else if (seg.startsWith('<<JUMBO_DEBT>>')) {
-        const cleanContent = seg.replace(/<<\/?JUMBO_DEBT>>/g, '').trim() + '\n';
-        await Printer.setPrinterAlignment({ alignment: 'center' });
-        await Printer.setFontSize({ fontSize: debtPt });
-        await Printer.printText({ textToPrint: cleanContent });
-        await Printer.setFontSize({ fontSize: fontPt });
+        const inner = seg.replace(/<<\/?JUMBO_DEBT>>/g, '').trim();
+        const [label, amt] = inner.includes('||') ? inner.split('||') : ['BALANCE DUE', inner];
+        const ok = await printInvertedBoxBitmap(label, amt, pWidth);
+        if (!ok) {
+          await Printer.setPrinterAlignment({ alignment: 'center' });
+          await Printer.setFontSize({ fontSize: debtPt });
+          await Printer.printText({ textToPrint: `${label}\n${amt}\n` });
+          await Printer.setFontSize({ fontSize: fontPt });
+        }
+      } else if (seg.startsWith('<<HERO_NAME>>')) {
+        const inner = seg.replace(/<<\/?HERO_NAME>>/g, '').trim();
+        const [badge, name, sub] = inner.split('||');
+        const ok = await printHeroNameCardBitmap(badge || '', name || '', sub || undefined, pWidth);
+        if (!ok) {
+          await Printer.setPrinterAlignment({ alignment: 'center' });
+          await Printer.setFontSize({ fontSize: 30 });
+          await Printer.printText({ textToPrint: `${(name || '').toUpperCase()}\n` });
+          if (sub) {
+            await Printer.setFontSize({ fontSize: 22 });
+            await Printer.printText({ textToPrint: `${sub}\n` });
+          }
+          await Printer.setFontSize({ fontSize: fontPt });
+        }
+      } else if (seg.startsWith('<<STAMP>>')) {
+        const inner = seg.replace(/<<\/?STAMP>>/g, '').trim();
+        const ok = await printInvertedBoxBitmap(inner, undefined, pWidth);
+        if (!ok) {
+          await Printer.setPrinterAlignment({ alignment: 'center' });
+          await Printer.setFontSize({ fontSize: 26 });
+          await Printer.printText({ textToPrint: `${inner.replace('|', '\n')}\n` });
+          await Printer.setFontSize({ fontSize: fontPt });
+        }
       } else {
         await Printer.setPrinterAlignment({ alignment: 'left' });
         await Printer.setFontSize({ fontSize: fontPt });
@@ -1488,12 +1640,18 @@ export const printRefundReceipt = async (
   const vatAmount = Number(refundData.vatAmount || refundData.vat || (totalAmount - (totalAmount / 1.10)));
 
   return await printCreditNote({
+    slipType: refundData.slipType || 'REFUND',
     invoiceNo: cleanInvoice,
     creditNoteNo: refundData.creditNoteNo || `CN-${cleanInvoice.replace(/^INV-?/i, '')}`,
     totalAmount,
     vatAmount: Number(vatAmount.toFixed(3)),
-    date: new Date().toISOString(),
+    date: refundData.date || new Date().toISOString(),
     cashierName: refundData.cashierName || 'POS Register',
+    customerName: refundData.customerName || null,
+    reason: refundData.reason || null,
+    refundDestination: refundData.refundDestination || refundData.destination || null,
+    originalPaymentMode: refundData.originalPaymentMode || null,
+    items: Array.isArray(refundData.items) ? refundData.items : [],
   });
 };
 
@@ -1722,8 +1880,11 @@ export const printKhataStatement = async ({
 
 export interface KhataPaymentReceiptProps {
   shopName?: string;
+  shopNameAr?: string;
   shopAddress?: string;
   shopPhone?: string;
+  crNumber?: string;
+  vatNumber?: string;
   receiptNo?: string;
   receiptNumber?: string;
   transactionRef?: string;
@@ -1732,168 +1893,199 @@ export interface KhataPaymentReceiptProps {
   customerName: string;
   customerPhone?: string | null;
   customerCpr?: string | null;
+  walletTarget?: string | null;
   previousBalance: number;
   amountPaid: number;
   newBalance: number;
   personalBalance?: number;
   messBalance?: number;
+  otherWalletLabel?: string | null;
+  otherWalletBalance?: number | null;
+  combinedBalance?: number | null;
   paymentMethod?: string;
   cashierName?: string;
   timestamp?: string | Date;
 }
 
 /**
- * 58mm Monospaced Receipt Formatter for Khata Debt Settlement.
- * Generates exact 32-character wide lines for Sunmi 58mm thermal rolls.
+ * 58mm / 80mm Elder-Friendly 900-Black Monospaced Receipt Formatter for Khata Debt Settlement.
  */
-export const formatKhataReceipt = ({
-  shopName = "LAYALI SUPERMARKET",
-  shopAddress = "Askar, Kingdom of Bahrain",
-  shopPhone = "Tel: +973 1700 0000",
-  receiptNo,
-  customerName,
-  customerPhone,
-  customerCpr,
-  previousBalance,
-  amountPaid,
-  newBalance,
-  paymentMethod = 'CASH',
-  cashierName = "Cashier 01",
-  timestamp = new Date()
-}: KhataPaymentReceiptProps): string => {
-  const dateObj = typeof timestamp === 'string' ? new Date(timestamp) : timestamp;
-  const dateStr = `${dateObj.toLocaleDateString()} ${dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  const refNo = receiptNo || `KH-${Date.now().toString().slice(-6)}`;
-  const modeStr = paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay' : (paymentMethod || 'Cash');
+export const formatKhataReceipt = (props: KhataPaymentReceiptProps): string => {
+  const cfg = getPrinterStyleConfig();
+  const is80mm = cfg.paperWidth === '80mm';
+  const width = is80mm ? 48 : 32;
+  const shopName = props.shopName || cfg.shopNameEn;
+  const shopNameAr = props.shopNameAr || cfg.shopNameAr;
+  const shopPhone = props.shopPhone || cfg.shopPhone;
+  const dateObj = typeof props.timestamp === 'string' ? new Date(props.timestamp) : (props.timestamp || new Date());
+  const dateStr = isNaN(dateObj.getTime())
+    ? String(props.timestamp || '')
+    : `${dateObj.toLocaleDateString('en-GB')} ${dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const refNo = props.receiptNo || props.receiptNumber || `KH-${Date.now().toString().slice(-6)}`;
+  const modeStr = props.paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay' : (props.paymentMethod || 'CASH').toUpperCase();
 
-  const oldBalStr = `BD ${Number(previousBalance || 0).toFixed(3)}`;
-  const paidStr = `BD ${Number(amountPaid || 0).toFixed(3)}`;
-  const newBalStr = `BD ${Number(newBalance || 0).toFixed(3)}`;
+  const oldBalStr = `BD ${Number(props.previousBalance || 0).toFixed(3)}`;
+  const paidStr = `-BD ${Number(props.amountPaid || 0).toFixed(3)}`;
+  const newBalStr = `BD ${Number(props.newBalance || 0).toFixed(3)}`;
 
+  const lineEq = "=".repeat(width);
+  const lineDash = "-".repeat(width);
   const lines: string[] = [
-    "=".repeat(32),
-    "       " + shopName + "        ",
-    "          أسواق ليالي          ",
-    "   " + shopAddress + "   ",
-    "       " + shopPhone + "        ",
-    "--------------------------------",
-    "     KHATA PAYMENT RECEIPT      ",
-    "        إيصال سداد ذمة         ",
-    "--------------------------------",
-    formatTwoCols("Receipt:", `#${refNo}`),
-    formatTwoCols("Date:", dateStr),
-    formatTwoCols("Customer:", customerName),
+    lineEq,
+    centerText(shopName, width).trimEnd(),
+    ...(cfg.showArabicHeader && shopNameAr ? [centerText(shopNameAr, width).trimEnd()] : []),
+    centerText(`Tel: ${shopPhone}`, width).trimEnd(),
+    lineDash,
+    centerText("KHATA PAYMENT RECEIPT", width).trimEnd(),
+    centerText("إيصال سداد ذمة", width).trimEnd(),
+    lineEq,
+    formatTwoCols(`Receipt: #${refNo}`, dateStr, width).trimEnd(),
+    formatTwoCols(`Staff: ${props.cashierName || 'Cashier 01'}`, `Mode: ${modeStr}`, width).trimEnd(),
+    lineDash,
+    `CUSTOMER: ${String(props.customerName || '').toUpperCase()}`,
   ];
 
-  if (customerPhone) {
-    lines.push(formatTwoCols("Phone:", customerPhone));
-  }
-  if (customerCpr) {
-    lines.push(formatTwoCols("CPR:", customerCpr));
-  }
-  lines.push(formatTwoCols("Staff:", cashierName));
-  lines.push(formatTwoCols("Mode:", modeStr));
-  lines.push("--------------------------------");
-  lines.push(formatTwoCols("Old Balance:", oldBalStr));
-  lines.push(formatTwoCols("Amount Paid:", paidStr));
-  lines.push("================================");
-  lines.push(formatTwoCols("NEW BALANCE:", newBalStr));
-  lines.push("================================");
+  if (props.walletTarget) lines.push(formatTwoCols("Wallet:", props.walletTarget, width).trimEnd());
+  if (props.customerPhone) lines.push(formatTwoCols("Phone:", props.customerPhone, width).trimEnd());
+  if (props.customerCpr) lines.push(formatTwoCols("CPR:", props.customerCpr, width).trimEnd());
 
-  if (Number(newBalance || 0) <= 0.001) {
-    lines.push("  *** ACCOUNT FULLY CLEARED *** ");
-    lines.push("     تم سداد الحساب بالكامل     ");
-    lines.push("--------------------------------");
+  lines.push(lineDash);
+  lines.push(formatTwoCols("Old Balance:", oldBalStr, width).trimEnd());
+  lines.push(formatTwoCols("Amount Paid:", paidStr, width).trimEnd());
+  lines.push(lineEq);
+  lines.push(formatTwoCols("NEW BALANCE DUE:", newBalStr, width).trimEnd());
+  lines.push(lineEq);
+
+  if (props.otherWalletLabel && props.otherWalletBalance !== undefined && props.otherWalletBalance !== null && Number(props.otherWalletBalance) > 0.001) {
+    lines.push(formatTwoCols(`${props.otherWalletLabel}:`, `BD ${Number(props.otherWalletBalance).toFixed(3)}`, width).trimEnd());
+  }
+  if (props.combinedBalance !== undefined && props.combinedBalance !== null && Number(props.combinedBalance) > Number(props.newBalance || 0) + 0.001) {
+    lines.push(formatTwoCols("Combined Total Owed:", `BD ${Number(props.combinedBalance).toFixed(3)}`, width).trimEnd());
   }
 
-  lines.push("    Thank you for your payment! ");
-  lines.push("       شكراً لكم على السداد     ");
-  lines.push("  Please retain for your record ");
-  lines.push("=".repeat(32) + "\n");
+  if (Number(props.newBalance || 0) <= 0.001) {
+    lines.push(centerText("*** ACCOUNT FULLY CLEARED ***", width).trimEnd());
+    lines.push(centerText("تم سداد الحساب بالكامل", width).trimEnd());
+    lines.push(lineDash);
+  }
 
-  const rawText = lines.join("\n");
-  console.log("58mm Khata Receipt Preview:\n" + rawText);
-  return rawText;
+  lines.push(centerText("Thank you for your payment!", width).trimEnd());
+  lines.push(centerText("شكراً لكم على السداد", width).trimEnd());
+  lines.push(lineEq + "\n");
+
+  return lines.join("\n");
 };
 
 /**
- * Direct Sunmi D2 Mini 58mm Thermal Printer Hardware Dispatch.
- * Communicates with the built-in printer via capacitor-sunmi-printer.
+ * Direct Sunmi 58mm / 80mm Elder-First 900-Black Khata Payment Settlement Print.
  */
 export const printKhataPaymentReceipt = async (props: KhataPaymentReceiptProps) => {
+  const cfg = getPrinterStyleConfig();
+  const pWidth = cfg.paperWidth || '58mm';
+  const width = pWidth === '80mm' ? 48 : 32;
+  const lineEq = "=".repeat(width) + "\n";
+  const lineDash = "-".repeat(width) + "\n";
+  const shopName = props.shopName || cfg.shopNameEn;
+  const shopNameAr = props.shopNameAr || cfg.shopNameAr;
+  const shopPhone = props.shopPhone || cfg.shopPhone;
+
   try {
-    const formattedText = formatKhataReceipt(props);
-    console.log("Sunmi Hardware Printing Payload:", formattedText);
     await Printer.initPrinter();
     try {
       await Printer.enterPrinterBuffer({ clean: true });
     } catch { }
 
-    // 1. Header (Centered)
+    await applyEscPosDarknessInBuffer(cfg.printDensity);
+
+    // 1. Header
     await Printer.setPrinterAlignment({ alignment: 'center' });
     await Printer.setFontSize({ fontSize: 26 });
-    await Printer.printText({ textToPrint: `${props.shopName || "LAYALI SUPERMARKET"}\n` });
+    await Printer.printText({ textToPrint: `${shopName}\n` });
+    if (cfg.showArabicHeader && shopNameAr) {
+      await Printer.setFontSize({ fontSize: 22 });
+      await Printer.printText({ textToPrint: `${shopNameAr}\n` });
+    }
     await Printer.setFontSize({ fontSize: 20 });
-    await Printer.printText({ textToPrint: "KHATA PAYMENT RECEIPT\n" });
-    await Printer.setFontSize({ fontSize: 18 });
-    await Printer.printText({ textToPrint: "إيصال سداد ذمة\n" });
-    await Printer.printText({ textToPrint: "================================\n" });
+    await Printer.printText({ textToPrint: `Tel: ${shopPhone}\n` });
 
-    // 2. Transaction Metadata (Left-aligned)
+    const stamped = await printInvertedBoxBitmap('KHATA PAYMENT|إيصال سداد ذمة', undefined, pWidth);
+    if (!stamped) {
+      await Printer.setFontSize({ fontSize: 24 });
+      await Printer.printText({ textToPrint: "KHATA PAYMENT RECEIPT\nإيصال سداد ذمة\n" });
+      await Printer.printText({ textToPrint: lineEq });
+    }
+
+    // 2. Metadata (22pt bold body)
     await Printer.setPrinterAlignment({ alignment: 'left' });
-    await Printer.setFontSize({ fontSize: 18 });
+    await Printer.setFontSize({ fontSize: 22 });
 
     const dateObj = typeof props.timestamp === 'string' ? new Date(props.timestamp) : (props.timestamp || new Date());
-    const dateStr = `${dateObj.toLocaleDateString()} ${dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    const refNo = props.receiptNo || `KH-${Date.now().toString().slice(-6)}`;
-    const modeStr = props.paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay' : (props.paymentMethod || 'Cash');
+    const dateStr = isNaN(dateObj.getTime())
+      ? String(props.timestamp || '')
+      : `${dateObj.toLocaleDateString('en-GB')} ${dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    const refNo = props.receiptNo || props.receiptNumber || `KH-${Date.now().toString().slice(-6)}`;
+    const modeStr = props.paymentMethod === 'BENEFIT_PAY' ? 'BenefitPay' : (props.paymentMethod || 'CASH').toUpperCase();
 
-    await Printer.printText({ textToPrint: formatTwoCols(`Receipt: #${refNo}`, dateStr) });
-    await Printer.printText({ textToPrint: formatTwoCols("Customer:", props.customerName) });
-    if (props.customerPhone) {
-      await Printer.printText({ textToPrint: formatTwoCols("Phone:", props.customerPhone) });
+    await Printer.printText({ textToPrint: formatTwoCols(`Receipt: #${refNo}`, dateStr, width) });
+    await Printer.printText({ textToPrint: formatTwoCols(`Staff: ${props.cashierName || 'Cashier 01'}`, `Mode: ${modeStr}`, width) });
+
+    // 3. Oversized 900-Black Customer Hero Card
+    const subParts = [props.walletTarget || '', props.customerPhone || ''].filter(Boolean).join(' • ');
+    const heroOk = await printHeroNameCardBitmap('PAID BY CUSTOMER', props.customerName, subParts || undefined, pWidth);
+    if (!heroOk) {
+      await Printer.setPrinterAlignment({ alignment: 'center' });
+      await Printer.setFontSize({ fontSize: 28 });
+      await Printer.printText({ textToPrint: `${String(props.customerName || '').toUpperCase()}\n` });
+      if (subParts) {
+        await Printer.setFontSize({ fontSize: 20 });
+        await Printer.printText({ textToPrint: `${subParts}\n` });
+      }
+      await Printer.setPrinterAlignment({ alignment: 'left' });
     }
-    if (props.customerCpr) {
-      await Printer.printText({ textToPrint: formatTwoCols("CPR:", props.customerCpr) });
-    }
-    await Printer.printText({ textToPrint: formatTwoCols(`Staff: ${props.cashierName || 'Cashier 01'}`, `Mode: ${modeStr}`) });
-    await Printer.printText({ textToPrint: "--------------------------------\n" });
 
-    // 3. Balance Figures (Right-aligned 32-col layout)
-    await Printer.printText({
-      textToPrint: formatTwoCols("Old Balance:", `BD ${Number(props.previousBalance || 0).toFixed(3)}`)
-    });
-    await Printer.printText({
-      textToPrint: formatTwoCols("Amount Paid:", `BD ${Number(props.amountPaid || 0).toFixed(3)}`)
-    });
-    await Printer.printText({ textToPrint: "================================\n" });
-
-    // 4. Highlighted New Balance
+    // 4. Math + Inverted Black New Balance Hero
+    await Printer.setPrinterAlignment({ alignment: 'left' });
     await Printer.setFontSize({ fontSize: 22 });
     await Printer.printText({
-      textToPrint: formatTwoCols("NEW BALANCE:", `BD ${Number(props.newBalance || 0).toFixed(3)}`)
+      textToPrint: formatTwoCols("Old Balance:", `BD ${Number(props.previousBalance || 0).toFixed(3)}`, width)
     });
-    await Printer.setFontSize({ fontSize: 18 });
-    await Printer.printText({ textToPrint: "================================\n" });
+    await Printer.printText({
+      textToPrint: formatTwoCols("Amount Paid:", `-BD ${Number(props.amountPaid || 0).toFixed(3)}`, width)
+    });
 
-    // 5. Cleared Notice & Footer
-    if (Number(props.newBalance || 0) <= 0.001) {
-      await Printer.setPrinterAlignment({ alignment: 'center' });
+    const newBalText = `BD ${Number(props.newBalance || 0).toFixed(3)}`;
+    const balBoxOk = await printInvertedBoxBitmap('NEW BALANCE DUE / المتبقي', newBalText, pWidth);
+    if (!balBoxOk) {
+      await Printer.setFontSize({ fontSize: 28 });
+      await Printer.printText({ textToPrint: lineEq + formatTwoCols("NEW BALANCE:", newBalText, width) + lineEq });
+    }
+
+    if (props.otherWalletLabel && props.otherWalletBalance !== undefined && props.otherWalletBalance !== null && Number(props.otherWalletBalance) > 0.001) {
       await Printer.setFontSize({ fontSize: 20 });
-      await Printer.printText({ textToPrint: "*** ACCOUNT FULLY CLEARED ***\n" });
-      await Printer.printText({ textToPrint: "تم سداد الحساب بالكامل\n" });
-      await Printer.printText({ textToPrint: "--------------------------------\n" });
+      await Printer.printText({
+        textToPrint: formatTwoCols(`${props.otherWalletLabel}:`, `BD ${Number(props.otherWalletBalance).toFixed(3)}`, width)
+      });
+    }
+    if (props.combinedBalance !== undefined && props.combinedBalance !== null && Number(props.combinedBalance) > Number(props.newBalance || 0) + 0.001) {
+      await Printer.setFontSize({ fontSize: 22 });
+      await Printer.printText({
+        textToPrint: formatTwoCols("Combined Total Owed:", `BD ${Number(props.combinedBalance).toFixed(3)}`, width)
+      });
+    }
+
+    if (Number(props.newBalance || 0) <= 0.001) {
+      const clearedOk = await printInvertedBoxBitmap('*** ACCOUNT FULLY CLEARED ***|تم سداد الحساب بالكامل', undefined, pWidth);
+      if (!clearedOk) {
+        await Printer.setPrinterAlignment({ alignment: 'center' });
+        await Printer.setFontSize({ fontSize: 24 });
+        await Printer.printText({ textToPrint: "*** ACCOUNT FULLY CLEARED ***\nتم سداد الحساب بالكامل\n" });
+      }
     }
 
     await Printer.setPrinterAlignment({ alignment: 'center' });
-    await Printer.setFontSize({ fontSize: 18 });
-    await Printer.printText({ textToPrint: "Thank you for your payment!\n" });
-    await Printer.printText({ textToPrint: "شكراً لكم على السداد\n" });
-    await Printer.setFontSize({ fontSize: 16 });
-    await Printer.printText({ textToPrint: "Please retain receipt for balance proof.\n" });
-    await Printer.printText({ textToPrint: "================================\n" });
+    await Printer.setFontSize({ fontSize: 20 });
+    await Printer.printText({ textToPrint: lineDash + "Thank you! شكراً لكم على السداد\n" + "Please retain receipt as proof.\n" + lineEq });
 
-    // Khata PWA QR Code Dispatch for mobile phone binding
     const targetCustId = props.customerId || props.customerUuid;
     if (targetCustId) {
       try {
@@ -1914,22 +2106,22 @@ export const printKhataPaymentReceipt = async (props: KhataPaymentReceiptProps) 
         const pwaUrl = `${portalDomain}/tab/${targetCustId}?${params.toString()}`;
 
         await Printer.setPrinterAlignment({ alignment: 'center' });
-        await Printer.setFontSize({ fontSize: 16 });
+        await Printer.setFontSize({ fontSize: 18 });
         await Printer.printText({ textToPrint: "SCAN TO VIEW LIVE STATEMENT:\n" });
-        await printQRCode(pwaUrl, 180);
-        await Printer.printText({ textToPrint: "--------------------------------\n" });
+        await printQRCode(pwaUrl, 170);
+        await Printer.printText({ textToPrint: lineDash });
       } catch (qrErr) {
         console.warn("Khata QR print notice:", qrErr);
       }
     }
 
-    // Feed and cut paper
-    await Printer.lineWrap({ lines: 3 });
-    await Printer.cutPaper();
+    await Printer.lineWrap({ lines: Math.max(4, Number(cfg.feedLines) || 4) });
+    if (cfg.autoCut) {
+      await Printer.cutPaper().catch(() => {});
+    }
     try {
       await Printer.exitPrinterBuffer({ commit: true });
     } catch { }
-    console.log("Khata payment receipt printed successfully on Sunmi 58mm printer!");
     return true;
   } catch (error) {
     console.warn("Sunmi thermal printer dispatch notice (falling back to iframe print):", error);
@@ -1963,8 +2155,8 @@ export const printKhataPaymentReceipt = async (props: KhataPaymentReceiptProps) 
           const qrDataUrl = await generateQrDataUrl(pwaUrl, 120);
           if (qrDataUrl) {
             extraHtml = `\n<div style="text-align: center; margin-top: 10px; margin-bottom: 5px;">
-  <div style="font-size: 8px; font-weight: 700; margin-bottom: 3px;">SCAN TO VIEW LIVE STATEMENT:</div>
-  <img src="${qrDataUrl}" style="width: 80px; height: 80px; display: block; margin: 0 auto;" />
+  <div style="font-size: 10px; font-weight: 900; margin-bottom: 3px;">SCAN TO VIEW LIVE STATEMENT:</div>
+  <img src="${qrDataUrl}" style="width: 84px; height: 84px; display: block; margin: 0 auto;" />
 </div>`;
           }
         } catch { }
@@ -1978,125 +2170,209 @@ export const printKhataPaymentReceipt = async (props: KhataPaymentReceiptProps) 
 };
 
 export interface CreditNoteProps {
+  slipType?: 'REFUND' | 'VOID';
   creditNoteNo?: string;
   invoiceNo: string;
   totalAmount: number;
   vatAmount: number;
-  reason?: string;
+  reason?: string | null;
+  refundDestination?: string | null;
+  originalPaymentMode?: string | null;
+  ledgerAction?: string | null;
+  customerName?: string | null;
   date?: string;
   cashierName?: string;
-  items?: Array<{ name?: string; productName?: string; quantity: number; priceAtSale?: number; unitPrice?: number; totalAmount?: number }>;
+  items?: Array<{ name?: string; productName?: string; quantity: number; priceAtSale?: number; unitPrice?: number; price?: number; sellingPrice?: number; totalAmount?: number }>;
 }
 
 export const formatCreditNote = (props: CreditNoteProps): string => {
-  return `
-    LAYALI SUPERMARKET
-    -----------------------
-    CREDIT NOTE / REFUND
-    -----------------------
-    Ref Invoice: ${props.invoiceNo}
-    Credit Note: ${props.creditNoteNo || 'CN-' + props.invoiceNo}
-    Date: ${props.date || new Date().toLocaleString()}
-    
-    Total Refunded: BHD ${Number(props.totalAmount || 0).toFixed(3)}
-    VAT Reversed:   BHD ${Number(props.vatAmount || 0).toFixed(3)}
-    -----------------------
-    STATUS: VOIDED
-    -----------------------
-  `;
+  const cfg = getPrinterStyleConfig();
+  const is80mm = cfg.paperWidth === '80mm';
+  const width = is80mm ? 48 : 32;
+  const lineEq = "=".repeat(width);
+  const lineDash = "-".repeat(width);
+  const isVoid = props.slipType === 'VOID';
+  const titleEn = isVoid ? "*** FULL BILL VOIDED ***" : "*** PARTIAL REFUND / CREDIT NOTE ***";
+  const titleAr = isVoid ? "فاتورة ملغاة بالكامل" : "إشعار دائن / استرجاع ضريبي";
+  const dateObj = props.date ? new Date(props.date) : new Date();
+  const dateStr = `${dateObj.toLocaleDateString('en-GB')} ${dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const subtotal = Math.max(0, Number(props.totalAmount || 0) - Number(props.vatAmount || 0));
+
+  const lines: string[] = [
+    centerText(cfg.shopNameEn, width).trimEnd(),
+    ...(cfg.showArabicHeader && cfg.shopNameAr ? [centerText(cfg.shopNameAr, width).trimEnd()] : []),
+    centerText(`CR:${cfg.crNumber} | VAT:${cfg.vatNumber}`, width).trimEnd(),
+    lineEq,
+    centerText(titleEn, width).trimEnd(),
+    centerText(titleAr, width).trimEnd(),
+    lineEq,
+    formatTwoCols(isVoid ? "Voided Inv:" : "Ref Invoice:", props.invoiceNo, width).trimEnd(),
+    formatTwoCols("Credit Note:", props.creditNoteNo || `CN-${props.invoiceNo}`, width).trimEnd(),
+    formatTwoCols(isVoid ? "Voided At:" : "Date:", dateStr, width).trimEnd(),
+    formatTwoCols("Staff:", props.cashierName || "Store Staff", width).trimEnd(),
+  ];
+
+  if (props.customerName) lines.push(formatTwoCols("Customer:", props.customerName.toUpperCase(), width).trimEnd());
+  if (props.reason) lines.push(formatTwoCols("Reason:", props.reason, width).trimEnd());
+  if (props.refundDestination) {
+    lines.push(formatTwoCols("Refund Via:", props.refundDestination === 'KHATA_CREDIT' ? 'CREDITED TO KHATA' : props.refundDestination, width).trimEnd());
+  }
+  if (props.originalPaymentMode) {
+    lines.push(formatTwoCols("Orig Mode:", props.originalPaymentMode, width).trimEnd());
+  }
+
+  if (props.items && props.items.length > 0) {
+    lines.push(lineDash);
+    lines.push(formatTwoCols(isVoid ? "ITEMS CANCELLED:" : "RETURNED ITEMS:", "Qty / Amt(BD)", width).trimEnd());
+    for (const item of props.items) {
+      const name = item.productName || item.name || "Item";
+      const qty = Number(item.quantity || 1);
+      const price = Number(item.priceAtSale ?? item.unitPrice ?? item.price ?? item.sellingPrice ?? 0);
+      const lineTotal = Number(item.totalAmount ?? (qty * price));
+      lines.push(`- ${name}`);
+      lines.push(formatTwoCols(`  ${qty} x ${price.toFixed(3)}`, `BD ${lineTotal.toFixed(3)}`, width).trimEnd());
+    }
+  }
+
+  lines.push(lineDash);
+  lines.push(formatTwoCols(isVoid ? "Subtotal Cancelled:" : "Subtotal Reversed:", `BD ${subtotal.toFixed(3)}`, width).trimEnd());
+  lines.push(formatTwoCols(isVoid ? "VAT Cancelled (10%):" : "VAT Reversed (10%):", `BD ${Number(props.vatAmount || 0).toFixed(3)}`, width).trimEnd());
+  lines.push(lineEq);
+  lines.push(formatTwoCols(isVoid ? "AMOUNT CANCELLED:" : "TOTAL REFUNDED:", `BD ${Number(props.totalAmount || 0).toFixed(3)}`, width).trimEnd());
+  lines.push(lineEq);
+  lines.push(props.ledgerAction || (isVoid ? "Status: VOIDED • Stock returned" : "Status: REFUND ISSUED • Audited"));
+  lines.push(lineEq);
+  return lines.join("\n");
 };
 
 export const printCreditNote = async (props: CreditNoteProps): Promise<boolean> => {
+  const cfg = getPrinterStyleConfig();
+  const pWidth = cfg.paperWidth || '58mm';
+  const width = pWidth === '80mm' ? 48 : 32;
+  const lineEq = "=".repeat(width) + "\n";
+  const lineDash = "-".repeat(width) + "\n";
+  const isVoid = props.slipType === 'VOID';
+
   try {
     await Printer.initPrinter();
     try {
       await Printer.enterPrinterBuffer({ clean: true });
     } catch { }
 
-    // 1. Header (Centered)
+    await applyEscPosDarknessInBuffer(cfg.printDensity);
+
+    // 1. Live Store Header
     await Printer.setPrinterAlignment({ alignment: 'center' });
     await Printer.setFontSize({ fontSize: 26 });
-    await Printer.printText({ textToPrint: "LAYALI SUPERMARKET\n" });
-    await Printer.setFontSize({ fontSize: 16 });
-    await Printer.printText({ textToPrint: "Askar, Kingdom of Bahrain\n" });
-    await Printer.printText({ textToPrint: "VAT ID: 200012345678901\n" });
-    await Printer.printText({ textToPrint: "================================\n" });
-
-    // 2. Title: Credit Note / Refund
-    await Printer.setFontSize({ fontSize: 22 });
-    await Printer.printText({ textToPrint: "CREDIT NOTE / REFUND\n" });
-    await Printer.printText({ textToPrint: "إشعار دائن / استرجاع ضريبي\n" });
-    await Printer.setFontSize({ fontSize: 16 });
-    await Printer.printText({ textToPrint: "================================\n" });
-
-    // 3. Metadata
-    await Printer.setPrinterAlignment({ alignment: 'left' });
-    await Printer.setFontSize({ fontSize: 18 });
-    await Printer.printText({ textToPrint: formatTwoCols("Ref Invoice:", props.invoiceNo) });
-    if (props.creditNoteNo) {
-      await Printer.printText({ textToPrint: formatTwoCols("Credit Note:", props.creditNoteNo) });
+    await Printer.printText({ textToPrint: `${cfg.shopNameEn}\n` });
+    if (cfg.showArabicHeader && cfg.shopNameAr) {
+      await Printer.setFontSize({ fontSize: 22 });
+      await Printer.printText({ textToPrint: `${cfg.shopNameAr}\n` });
     }
-    await Printer.printText({
-      textToPrint: formatTwoCols("Date:", new Date(props.date || Date.now()).toLocaleDateString())
-    });
-    await Printer.printText({
-      textToPrint: formatTwoCols("Time:", new Date(props.date || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
-    });
-    await Printer.printText({ textToPrint: formatTwoCols("Staff:", props.cashierName || "Store Staff") });
-    await Printer.printText({ textToPrint: "--------------------------------\n" });
+    await Printer.setFontSize({ fontSize: 18 });
+    await Printer.printText({ textToPrint: `CR:${cfg.crNumber} | VAT:${cfg.vatNumber}\n` });
 
-    // 4. Line Items if present
+    // 2. Inverted Black Banner Distinguishing Void vs Partial Refund
+    const bannerTitle = isVoid
+      ? '*** FULL BILL VOIDED ***|فاتورة ملغاة بالكامل'
+      : 'PARTIAL REFUND SLIP|إشعار استرجاع ضريبي';
+    const bannerOk = await printInvertedBoxBitmap(bannerTitle, undefined, pWidth);
+    if (!bannerOk) {
+      await Printer.setFontSize({ fontSize: 24 });
+      await Printer.printText({ textToPrint: `${bannerTitle.replace('|', '\n')}\n` + lineEq });
+    }
+
+    // 3. Metadata (22pt Heavy Bold)
+    await Printer.setPrinterAlignment({ alignment: 'left' });
+    await Printer.setFontSize({ fontSize: 22 });
+    const dObj = new Date(props.date || Date.now());
+    const dStr = `${dObj.toLocaleDateString('en-GB')} ${dObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    await Printer.printText({ textToPrint: formatTwoCols(isVoid ? "Voided Inv:" : "Ref Invoice:", props.invoiceNo, width) });
+    if (props.creditNoteNo) {
+      await Printer.printText({ textToPrint: formatTwoCols("Credit Note:", props.creditNoteNo, width) });
+    }
+    await Printer.printText({ textToPrint: formatTwoCols(isVoid ? "Voided At:" : "Date:", dStr, width) });
+    await Printer.printText({ textToPrint: formatTwoCols("Staff:", props.cashierName || "Store Staff", width) });
+    if (props.reason) {
+      await Printer.printText({ textToPrint: formatTwoCols("Reason:", props.reason, width) });
+    }
+    if (props.refundDestination) {
+      const destLabel = props.refundDestination === 'KHATA_CREDIT' ? 'CREDITED TO KHATA' : 'CASH DRAWER PAYOUT';
+      await Printer.printText({ textToPrint: formatTwoCols("Refund Via:", destLabel, width) });
+    }
+    if (props.originalPaymentMode) {
+      await Printer.printText({ textToPrint: formatTwoCols("Orig Mode:", props.originalPaymentMode, width) });
+    }
+
+    if (props.customerName) {
+      const custOk = await printHeroNameCardBitmap(
+        isVoid ? 'CUSTOMER ACCOUNT' : 'REFUND TO CUSTOMER',
+        props.customerName,
+        undefined,
+        pWidth
+      );
+      if (!custOk) {
+        await Printer.setPrinterAlignment({ alignment: 'center' });
+        await Printer.setFontSize({ fontSize: 28 });
+        await Printer.printText({ textToPrint: `${props.customerName.toUpperCase()}\n` });
+        await Printer.setPrinterAlignment({ alignment: 'left' });
+      }
+      await Printer.setFontSize({ fontSize: 22 });
+    }
+
+    // 4. Returned / Cancelled Items
     if (props.items && props.items.length > 0) {
-      await Printer.printText({ textToPrint: formatTwoCols("Item Reversal", "Qty x Price") });
+      await Printer.printText({ textToPrint: lineDash + formatTwoCols(isVoid ? "ITEMS CANCELLED" : "RETURNED ITEMS", "Qty / Amt(BD)", width) });
       for (const item of props.items) {
         const name = item.productName || item.name || "Item";
-        const qty = item.quantity || 1;
-        const price = Number((item as any).priceAtSale || (item as any).unitPrice || (item as any).price || (item as any).sellingPrice || 0);
-        await Printer.printText({
-          textToPrint: formatTwoCols(`- ${name}`, `${qty} x ${price.toFixed(3)}`)
-        });
+        const qty = Number(item.quantity || 1);
+        const price = Number(item.priceAtSale ?? item.unitPrice ?? item.price ?? item.sellingPrice ?? 0);
+        const amt = Number(item.totalAmount ?? (qty * price));
+        await Printer.printText({ textToPrint: `- ${name}\n` + formatTwoCols(`  ${qty} x ${price.toFixed(3)}`, `BD ${amt.toFixed(3)}`, width) });
       }
-      await Printer.printText({ textToPrint: "--------------------------------\n" });
     }
 
-    // 5. Financial Summary
+    // 5. Financial Reversal + Inverted Total Box
     const subtotal = Math.max(0, (props.totalAmount || 0) - (props.vatAmount || 0));
     await Printer.printText({
-      textToPrint: formatTwoCols("Subtotal Reversed:", `BD ${subtotal.toFixed(3)}`)
+      textToPrint: lineDash +
+        formatTwoCols(isVoid ? "Subtotal Cancelled:" : "Subtotal Reversed:", `BD ${subtotal.toFixed(3)}`, width) +
+        formatTwoCols(isVoid ? "VAT Cancelled (10%):" : "VAT Reversed (10%):", `BD ${Number(props.vatAmount || 0).toFixed(3)}`, width)
     });
-    await Printer.printText({
-      textToPrint: formatTwoCols("VAT Reversed (10%):", `BD ${Number(props.vatAmount || 0).toFixed(3)}`)
-    });
-    await Printer.printText({ textToPrint: "================================\n" });
 
-    // 6. Highlighted Total Refunded & VOIDED Status
-    await Printer.setFontSize({ fontSize: 22 });
-    await Printer.printText({
-      textToPrint: formatTwoCols("TOTAL REFUNDED:", `BD ${Number(props.totalAmount || 0).toFixed(3)}`)
-    });
-    await Printer.printText({ textToPrint: "================================\n" });
+    const totalAmtStr = `BD ${Number(props.totalAmount || 0).toFixed(3)}`;
+    const totalBoxOk = await printInvertedBoxBitmap(
+      isVoid ? 'AMOUNT CANCELLED / المبلغ الملغى' : 'TOTAL REFUNDED / إجمالي المرتجع',
+      totalAmtStr,
+      pWidth
+    );
+    if (!totalBoxOk) {
+      await Printer.setFontSize({ fontSize: 26 });
+      await Printer.printText({ textToPrint: lineEq + formatTwoCols(isVoid ? "CANCELLED:" : "REFUNDED:", totalAmtStr, width) + lineEq });
+    }
 
     await Printer.setPrinterAlignment({ alignment: 'center' });
-    await Printer.setFontSize({ fontSize: 24 });
-    await Printer.printText({ textToPrint: "*** STATUS: VOIDED ***\n" });
-    await Printer.setFontSize({ fontSize: 16 });
-    await Printer.printText({ textToPrint: "Stock has been returned to inventory\n" });
-    await Printer.printText({ textToPrint: "Staple to original receipt for drawer audit.\n" });
-    await Printer.printText({ textToPrint: "================================\n" });
+    await Printer.setFontSize({ fontSize: 20 });
+    await Printer.printText({
+      textToPrint:
+        (props.ledgerAction ? `${props.ledgerAction}\n` : '') +
+        (isVoid ? "Stock returned to inventory.\n" : "Staple to original receipt for audit.\n") +
+        lineEq
+    });
 
-    // Feed and cut paper
-    await Printer.lineWrap({ lines: 3 });
-    await Printer.cutPaper();
+    await Printer.lineWrap({ lines: Math.max(4, Number(cfg.feedLines) || 4) });
+    if (cfg.autoCut) {
+      await Printer.cutPaper().catch(() => {});
+    }
     try {
       await Printer.exitPrinterBuffer({ commit: true });
     } catch { }
-    console.log("Credit Note printed successfully on Sunmi 58mm printer!");
     return true;
   } catch (err) {
     console.warn("Credit Note hardware dispatch notice (falling back to iframe print):", err);
     try {
       const formattedText = formatCreditNote(props);
-      const html = wrapMonospaceTextToHtml(formattedText, "Credit Note");
+      const html = wrapMonospaceTextToHtml(formattedText, isVoid ? "Voided Receipt" : "Refund Credit Note");
       return await printThermalSlipViaIframe(html);
     } catch {
       return false;
@@ -2349,7 +2625,9 @@ export const printZReport = async (props: ZReportPrintProps): Promise<boolean> =
 
 export interface ShiftCloseoutPrintProps {
   shopName?: string;
+  shopNameAr?: string;
   shopAddress?: string;
+  shopPhone?: string;
   vatNumber?: string;
   shiftId: string;
   cashierName: string;
@@ -2357,6 +2635,12 @@ export interface ShiftCloseoutPrintProps {
   closedAt?: string;
   startingFloat: number;
   cashSales: number;
+  benefitSales?: number;
+  cardSales?: number;
+  creditSales?: number;
+  khataCollected?: number;
+  netSales?: number;
+  orderCount?: number;
   refunds?: number;
   supplierPayouts?: number;
   expectedCash: number;
@@ -2368,48 +2652,86 @@ export interface ShiftCloseoutPrintProps {
 }
 
 export const formatShiftCloseout = (props: ShiftCloseoutPrintProps): string => {
-  const line = "================================\n";
-  const dash = "--------------------------------\n";
+  const cfg = getPrinterStyleConfig();
+  const is80mm = cfg.paperWidth === '80mm';
+  const width = is80mm ? 48 : 32;
+  const line = "=".repeat(width) + "\n";
+  const dash = "-".repeat(width) + "\n";
+  const shopName = props.shopName || cfg.shopNameEn;
+  const shopNameAr = props.shopNameAr || cfg.shopNameAr;
+  const shopPhone = props.shopPhone || cfg.shopPhone;
+  const vatNumber = props.vatNumber || cfg.vatNumber;
+
   let out = "";
-  out += "       LAYALI SUPERMARKET       \n";
-  out += "          أسواق ليالي          \n";
-  out += "   Askar, Kingdom of Bahrain    \n";
-  out += `  VAT ID: ${props.vatNumber || "200012345678901"}  \n`;
+  out += centerText(shopName, width);
+  if (cfg.showArabicHeader && shopNameAr) {
+    out += centerText(shopNameAr, width);
+  }
+  out += centerText(`Tel: ${shopPhone} | VAT:${vatNumber}`, width);
   out += line;
-  out += "     *** SHIFT CLOSEOUT ***     \n";
-  out += "    BLIND RECONCILIATION SLIP   \n";
-  out += "       تقرير إغلاق الوردية       \n";
+  out += centerText("*** SHIFT CLOSEOUT ***", width);
+  out += centerText("تقرير إغلاق الوردية", width);
   out += line;
-  out += formatTwoCols("Shift ID:", props.shiftId ? `#${props.shiftId.slice(0, 14)}` : "CURRENT");
-  out += formatTwoCols("Cashier:", props.cashierName || "Cashier 1");
-  const now = new Date();
-  out += formatTwoCols("Closed At:", `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  out += formatTwoCols("Register:", "POS 01 (Sunmi D2)");
+  out += formatTwoCols("Shift ID:", props.shiftId ? `#${props.shiftId.slice(0, 14)}` : "CURRENT", width);
+  out += formatTwoCols("Cashier:", props.cashierName || "Cashier 1", width);
+  const now = props.closedAt ? new Date(props.closedAt) : new Date();
+  out += formatTwoCols("Closed At:", `${now.toLocaleDateString('en-GB')} ${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, width);
   out += dash;
+
+  const hasChannelTotals =
+    props.benefitSales !== undefined ||
+    props.cardSales !== undefined ||
+    props.creditSales !== undefined ||
+    props.orderCount !== undefined;
+  if (hasChannelTotals) {
+    out += `SALES SUMMARY${props.orderCount !== undefined ? ` (${props.orderCount} Orders)` : ''}:\n`;
+    out += formatTwoCols("- Cash Sales:", `BD ${Number(props.cashSales || 0).toFixed(3)}`, width);
+    if (props.benefitSales !== undefined) {
+      out += formatTwoCols("- BenefitPay (QR):", `BD ${Number(props.benefitSales || 0).toFixed(3)}`, width);
+    }
+    if (props.cardSales !== undefined) {
+      out += formatTwoCols("- Card (POS):", `BD ${Number(props.cardSales || 0).toFixed(3)}`, width);
+    }
+    if (props.creditSales !== undefined) {
+      out += formatTwoCols("- Khata Credit Given:", `BD ${Number(props.creditSales || 0).toFixed(3)}`, width);
+    }
+    if (Number(props.refunds || 0) > 0) {
+      out += formatTwoCols("- Refunds Reversed:", `BD -${Number(props.refunds || 0).toFixed(3)}`, width);
+    }
+    if (props.netSales !== undefined) {
+      out += dash;
+      out += formatTwoCols("NET SHIFT SALES:", `BD ${Number(props.netSales || 0).toFixed(3)}`, width);
+    }
+    out += dash;
+  }
+
   out += "DRAWER CASH RECONCILIATION:\n";
-  out += formatTwoCols("Opening Float:", `BD ${Number(props.startingFloat || 0).toFixed(3)}`);
-  out += formatTwoCols("(+) Cash Sales:", `BD ${Number(props.cashSales || 0).toFixed(3)}`);
+  out += formatTwoCols("Opening Float:", `BD ${Number(props.startingFloat || 0).toFixed(3)}`, width);
+  out += formatTwoCols("(+) Cash Sales:", `BD ${Number(props.cashSales || 0).toFixed(3)}`, width);
+  if (Number(props.khataCollected || 0) > 0) {
+    out += formatTwoCols("(+) Khata Cash In:", `BD ${Number(props.khataCollected).toFixed(3)}`, width);
+  }
   if (Number(props.refunds || 0) > 0) {
-    out += formatTwoCols("(-) Cash Refunds:", `BD -${Number(props.refunds).toFixed(3)}`);
+    out += formatTwoCols("(-) Cash Refunds:", `BD -${Number(props.refunds).toFixed(3)}`, width);
   }
   if (Number(props.supplierPayouts || 0) > 0) {
-    out += formatTwoCols("(-) Cash Payouts:", `BD -${Number(props.supplierPayouts).toFixed(3)}`);
+    out += formatTwoCols("(-) Cash Payouts:", `BD -${Number(props.supplierPayouts).toFixed(3)}`, width);
   }
   out += dash;
-  out += formatTwoCols("EXPECTED IN TILL:", `BD ${Number(props.expectedCash || 0).toFixed(3)}`);
-  out += formatTwoCols("ACTUAL COUNTED:", `BD ${Number(props.actualCash || 0).toFixed(3)}`);
+  out += formatTwoCols("EXPECTED IN DRAWER:", `BD ${Number(props.expectedCash || 0).toFixed(3)}`, width);
+  out += formatTwoCols("ACTUAL COUNTED CASH:", `BD ${Number(props.actualCash || 0).toFixed(3)}`, width);
   out += line;
 
   const v = Number(props.variance || 0);
   if (Math.abs(v) < 0.005) {
-    out += "      *** PERFECT BALANCE ***   \n";
-    out += "        VARIANCE: BD 0.000      \n";
+    out += centerText("*** PERFECT BALANCE ***", width);
+    out += centerText("VARIANCE: BD 0.000", width);
   } else if (v < 0) {
-    out += "     ⚠️ SHORTAGE DETECTED ⚠️     \n";
-    out += formatTwoCols("DRAWER SHORT BY:", `BD ${Math.abs(v).toFixed(3)}`);
+    out += centerText("*** SHORTAGE DETECTED ***", width);
+    out += formatTwoCols("DRAWER SHORT BY:", `BD ${Math.abs(v).toFixed(3)}`, width);
   } else {
-    out += "      📈 OVERAGE DETECTED 📈     \n";
-    out += formatTwoCols("DRAWER OVER BY:", `BD ${v.toFixed(3)}`);
+    out += centerText("*** OVERAGE DETECTED ***", width);
+    out += formatTwoCols("DRAWER OVER BY:", `BD ${v.toFixed(3)}`, width);
   }
   out += line;
 
@@ -2420,7 +2742,7 @@ export const formatShiftCloseout = (props: ShiftCloseoutPrintProps): string => {
       activeDenoms.forEach(([denom, count]) => {
         const val = (parseFloat(denom) * count).toFixed(3);
         const label = parseFloat(denom) >= 1 ? `${denom} BD` : `${parseInt(String(parseFloat(denom) * 1000))} Fils`;
-        out += formatTwoCols(`${label} x ${count}:`, `BD ${val}`);
+        out += formatTwoCols(`${label} x ${count}:`, `BD ${val}`, width);
       });
       out += dash;
     }
@@ -2435,15 +2757,16 @@ export const formatShiftCloseout = (props: ShiftCloseoutPrintProps): string => {
   out += "Cashier: _______________________\n\n";
   out += "Manager: _______________________\n";
   out += line;
-  out += "   Official Cashier Shift Slip  \n";
-  out += "  Staple to Daily Cash Envelope \n";
+  out += centerText("Official Cashier Shift Slip", width);
+  out += centerText("Staple to Daily Cash Envelope", width);
   out += line;
   return out;
 };
 
 export const printShiftCloseout = async (props: ShiftCloseoutPrintProps): Promise<boolean> => {
+  const cfg = getPrinterStyleConfig();
+  const pWidth = cfg.paperWidth || '58mm';
   const formattedText = formatShiftCloseout(props);
-  console.log("Sunmi Hardware Printing Shift Closeout Slip:\n" + formattedText);
 
   try {
     if (typeof Printer !== 'undefined' && typeof Printer.initPrinter === 'function') {
@@ -2452,26 +2775,39 @@ export const printShiftCloseout = async (props: ShiftCloseoutPrintProps): Promis
         await Printer.enterPrinterBuffer({ clean: true });
       } catch { }
 
-      await Printer.setFontSize({ fontSize: 18 });
-      // Execute a single IPC bridge call with full concatenated slip
-      await Printer.printText({ textToPrint: formattedText + "\n\n\n" });
+      await applyEscPosDarknessInBuffer(cfg.printDensity);
 
-      // Cut Paper
-      await Printer.lineWrap({ lines: 3 });
-      await Printer.cutPaper();
+      await printInvertedBoxBitmap('SHIFT CLOSEOUT|تقرير إغلاق الوردية', undefined, pWidth);
+
+      await Printer.setPrinterAlignment({ alignment: 'left' });
+      await Printer.setFontSize({ fontSize: 22 });
+      await Printer.printText({ textToPrint: formattedText + "\n" });
+
+      const v = Number(props.variance || 0);
+      const varLabel =
+        Math.abs(v) < 0.005
+          ? 'PERFECT BALANCE (VARIANCE)'
+          : v < 0
+            ? 'CASH SHORTAGE VARIANCE'
+            : 'CASH OVERAGE VARIANCE';
+      const varAmt = Math.abs(v) < 0.005 ? 'BD 0.000' : `${v < 0 ? '-' : '+'}BD ${Math.abs(v).toFixed(3)}`;
+      await printInvertedBoxBitmap(varLabel, varAmt, pWidth);
+
+      await Printer.lineWrap({ lines: Math.max(4, Number(cfg.feedLines) || 4) });
+      if (cfg.autoCut) {
+        await Printer.cutPaper().catch(() => {});
+      }
 
       try {
         await Printer.exitPrinterBuffer({ commit: true });
       } catch { }
 
-      console.log("Shift closeout slip printed successfully on Sunmi 58mm printer!");
       return true;
     }
   } catch (err) {
     console.warn("Sunmi printer error during shift closeout print:", err);
   }
 
-  // Desktop / Web browser fallback: if running in web browser without Sunmi hardware
   if (typeof window !== 'undefined') {
     const isCap = (window as any).Capacitor?.isNativePlatform?.();
     if (!isCap) {

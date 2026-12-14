@@ -530,6 +530,13 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         customerCardUid: (saleToPrint as any).customerCardUid || (saleToPrint as any).cardUid,
         previousBalance: (saleToPrint as any).previousBalance,
         newBalance: (saleToPrint as any).newBalance,
+        personalBalance: (saleToPrint as any).personalBalance,
+        messBalance: (saleToPrint as any).messBalance,
+        isMess: (saleToPrint as any).isMess,
+        groupName: (saleToPrint as any).groupName,
+        shopperName: (saleToPrint as any).shopperName,
+        saleDate: (saleToPrint as any).timestamp || (saleToPrint as any).date || undefined,
+        reprintDate: new Date(),
         cashierName: saleToPrint.cashierName || 'Register 01',
         isReprint: true // 🏷️ NBR Duplicate Watermark
       });

@@ -287,7 +287,7 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
         setCompletedRefund({
           refund: data.refund,
           creditNoteNo: data.creditNoteNo,
-          items: data.items,
+          items: Array.isArray(data.items) && data.items.length > 0 ? data.items : refundItemsPayload,
           sale,
         });
         if (onSuccess) onSuccess(data);
@@ -301,16 +301,22 @@ export default function RefundModal({ onClose, apiBase: propApiBase, onSuccess }
     }
   };
 
-  // Print function using isolated thermal slip engine
+  // Print function using isolated thermal slip engine (Elder-First 900-Black)
   const handlePrintCreditNote = async () => {
     try {
       if (completedRefund) {
         const invNo = completedRefund.sale?.invoiceNo || completedRefund.refund?.invoiceNo || 'INV-000000';
         const refundAmt = Number(completedRefund.refund?.amount ?? completedRefund.refund?.totalAmount ?? 0);
         await printRefundReceipt(invNo, {
+          slipType: 'REFUND',
           totalAmount: refundAmt,
           creditNoteNo: completedRefund.creditNoteNo,
-          cashierName: 'POS Register'
+          cashierName: cashierName || 'POS Register',
+          customerName: completedRefund.sale?.customer?.name || null,
+          reason: globalReason,
+          refundDestination: destination,
+          originalPaymentMode: completedRefund.sale?.paymentType || null,
+          items: completedRefund.items || []
         });
       }
     } catch (e) {

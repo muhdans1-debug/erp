@@ -39,6 +39,7 @@ export interface SaleRecord {
   vatTotal?: number;
   subtotal?: number;
   paymentType: string;
+  customerName?: string | null;
   status: 'COMPLETED' | 'VOIDED' | string;
   createdAt: string;
   items?: SaleItem[];
@@ -216,14 +217,21 @@ export default function OrderHistoryDrawer({
           type: 'success'
         });
 
-        // Trigger thermal print of Bahrain NBR-compliant Credit Note
+        // Trigger thermal print of Bahrain NBR-compliant Void Credit Note (Elder-First 900-Black)
+        const isCreditOrder = /CREDIT|KHATA|MESS/i.test(String(sale.paymentType || ''));
         printCreditNote({
+          slipType: 'VOID',
           invoiceNo: sale.invoiceNo,
-          creditNoteNo: data.creditNote?.creditNoteNo,
+          creditNoteNo: data.creditNote?.creditNoteNo || `CN-${sale.invoiceNo}-V`,
           totalAmount: Number(sale.totalAmount || sale.total || 0),
           vatAmount: Number(sale.totalVat || sale.vatTotal || 0),
           date: new Date().toISOString(),
-          cashierName: 'Manager (Void & Re-ring)',
+          cashierName: 'Manager (PIN Verified)',
+          customerName: sale.customerName || null,
+          originalPaymentMode: sale.paymentType || 'CASH',
+          ledgerAction: isCreditOrder
+            ? `Khata Debt Reduced: -BD ${Number(sale.totalAmount || sale.total || 0).toFixed(3)}`
+            : 'Drawer Cash / Payment Reversed • Stock Returned',
           items: sale.items || []
         }).catch((err) => console.warn('Credit note print error:', err));
 

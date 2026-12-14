@@ -388,7 +388,13 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
         customerId: sale.customerId,
         cashierName: sale.cashierName || 'Register 01',
         transactionRef: sale.transactionRef,
+        saleDate: sale.timestamp || undefined,
+        reprintDate: new Date(),
         isReprint: true, // 🏷️ Tag as duplicate reprint
+        isVoided: (sale as any).status === 'VOIDED',
+        isMess: (sale as any).isMess,
+        groupName: (sale as any).groupName,
+        shopperName: (sale as any).shopperName,
         previousBalance: sale.previousBalance,
         newBalance: sale.newBalance
       });
@@ -851,41 +857,51 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                 </button>
               </div>
 
-              {/* Scrollable Receipt Preview Paper (Shrunk Compact Professional) */}
+              {/* Scrollable Receipt Preview Paper (Elder-First 900-Black) */}
               <div className="flex-1 overflow-y-auto p-3 bg-[#161416] flex justify-center">
-                <div className="w-full max-w-[320px] bg-white text-black p-3 rounded shadow-2xl font-mono text-xs select-text">
+                <div className="w-full max-w-[320px] bg-white text-black p-3 rounded shadow-2xl font-mono font-black text-xs select-text">
                   
                   {/* Shop Compact Header */}
-                  <div className="text-center font-bold text-xs">LAYALI SUPERMARKET أسواق ليالي</div>
-                  <div className="text-center text-[10px] text-gray-700">CR: 790614189 | VAT: 200012345678901</div>
-                  <div className="text-center text-[10px] text-gray-700">Tel: +973 33843855</div>
+                  <div className="text-center font-black text-sm">LAYALI SUPERMARKET أسواق ليالي</div>
+                  <div className="text-center text-[10px] font-black text-black">CR: 790614189 | VAT: 200012345678901</div>
+                  <div className="text-center text-[10px] font-black text-black">Tel: +973 33843855</div>
                   
-                  {/* Duplicate Notice */}
-                  <div className="my-1 border-t border-b border-black py-0.5 text-center font-bold text-[10px]">
+                  {/* Solid Black Duplicate Notice */}
+                  <div className="my-1.5 bg-black text-white py-1 px-2 text-center font-black text-[11px]">
                     *** DUPLICATE / REPRINT COPY ***
                   </div>
 
                   {/* Meta */}
-                  <div className="flex justify-between text-[10px] mt-1">
-                    <span>INV: <strong>#{previewSale.invoiceNo}</strong></span>
+                  <div className="flex justify-between text-[11px] font-black mt-1">
+                    <span>INV: #{previewSale.invoiceNo}</span>
+                    <span>{previewSale.paymentMode}</span>
+                  </div>
+                  <div className="flex justify-between text-[10px] font-black text-black">
+                    <span>ORIG DATE:</span>
                     <span>{formatBillDate(previewSale.timestamp)} {formatBillTime(previewSale.timestamp)}</span>
                   </div>
-                  <div className="flex justify-between text-[10px] text-gray-700">
-                    <span>Mode: <strong>{previewSale.paymentMode}</strong></span>
-                    {previewSale.customerName && <span>Cust: <strong>{previewSale.customerName}</strong></span>}
+                  <div className="flex justify-between text-[10px] font-black text-black">
+                    <span>REPRINTED:</span>
+                    <span>{formatBillDate(new Date().toISOString())} {formatBillTime(new Date().toISOString())}</span>
                   </div>
+                  {previewSale.customerName && (
+                    <div className="my-1.5 border-2 border-black text-center">
+                      <div className="bg-black text-white text-[9px] font-black py-0.5">KHATA CUSTOMER</div>
+                      <div className="text-sm font-black py-1 uppercase break-words px-1">{previewSale.customerName}</div>
+                    </div>
+                  )}
 
                   <div className="border-t border-dashed border-black my-1.5" />
 
                   {/* Items */}
                   {(previewSale.items || []).map((it, idx) => (
                     <div key={idx} className="my-0.5">
-                      <div className="flex justify-between text-[10px]">
+                      <div className="flex justify-between text-[11px] font-black">
                         <span className="truncate pr-1">{idx + 1}. {it.name}</span>
-                        <span className="font-bold whitespace-nowrap">BD {(it.price * it.qty).toFixed(3)}*</span>
+                        <span className="whitespace-nowrap">BD {(it.price * it.qty).toFixed(3)}*</span>
                       </div>
                       {(it.is_weighed_item || it.qty > 1) && (
-                        <div className="text-[9px] text-gray-600 pl-3">
+                        <div className="text-[10px] font-black text-black pl-3">
                           {it.qty}{it.is_weighed_item ? 'kg' : 'x'} @ BD {it.price.toFixed(3)}
                         </div>
                       )}
@@ -895,37 +911,37 @@ export const PreviousBillsModal: React.FC<PreviousBillsModalProps> = ({ isOpen, 
                   <div className="border-t border-dashed border-black my-1.5" />
 
                   {/* Consolidated Subtotal & VAT */}
-                  <div className="flex justify-between text-[10px] text-gray-700">
+                  <div className="flex justify-between text-[10px] font-black text-black">
                     <span>Subtotal: BD {previewSale.subtotal.toFixed(3)}</span>
                     <span>VAT: BD {previewSale.vat.toFixed(3)}</span>
                   </div>
                   
-                  {/* Clean Total */}
-                  <div className="my-1 border-t-2 border-b-2 border-black py-1 flex justify-between items-baseline font-black">
-                    <span className="text-xs">TOTAL / المجموع:</span>
-                    <span className="text-sm">BD {previewSale.total.toFixed(3)}</span>
+                  {/* Solid Black Inverted Total */}
+                  <div className="my-1.5 bg-black text-white py-1.5 px-2 text-center font-black">
+                    <div className="text-[10px]">TOTAL / المجموع</div>
+                    <div className="text-lg leading-tight">BD {previewSale.total.toFixed(3)}</div>
                   </div>
 
                   {previewSale.cashTendered !== undefined && (
-                    <div className="flex justify-between text-[10px] text-gray-700 mt-0.5">
+                    <div className="flex justify-between text-[11px] font-black text-black mt-0.5">
                       <span>Paid: BD {previewSale.cashTendered.toFixed(3)}</span>
-                      <span>Change: <strong>BD {(previewSale.changeDue || 0).toFixed(3)}</strong></span>
+                      <span>Change: BD {(previewSale.changeDue || 0).toFixed(3)}</span>
                     </div>
                   )}
 
                   {/* Khata Balance */}
                   {previewSale.newBalance !== undefined && (
-                    <div className="flex justify-between text-[10px] font-bold mt-1 p-1 bg-gray-100 rounded">
-                      <span>BALANCE DUE:</span>
-                      <span>BD {Number(previewSale.newBalance).toFixed(3)}</span>
+                    <div className="my-1 bg-black text-white py-1 px-2 text-center font-black">
+                      <div className="text-[9px]">BALANCE DUE / المستحق</div>
+                      <div className="text-base leading-tight">BD {Number(previewSale.newBalance).toFixed(3)}</div>
                     </div>
                   )}
 
-                  <div className="text-center text-[9px] mt-2 font-bold text-gray-800">
+                  <div className="text-center text-[10px] mt-2 font-black text-black">
                     Thank You! شكراً لزيارتكم
                   </div>
-                  <div className="text-center text-[8px] text-gray-600">
-                    Return within 3 days with bill
+                  <div className="text-center text-[9px] font-black text-black">
+                    Return/exchange within 3 days with bill
                   </div>
                 </div>
               </div>

@@ -66,10 +66,10 @@ export const COMPACT_PROFESSIONAL_CONFIG: SunmiPrinterStyleConfig = {
   showVatBreakdown: false,      // Consolidated 1-line subtotal + VAT summary
   showNbrQr: true,              // Required by Bahrain NBR law (sharp, compact)
   showReturnBarcode: false,     // Disabled to save 3-4 cm of paper
-  showKhataQr: false,           // Disabled to prevent double QR code clutter
-  seniorHighLegibility: false,  // Compact tight margins & fonts
-  totalBannerSize: 'standard',  // Clean single-line bold total
-  showCreditBalanceBox: false,  // Concise 2-line Khata balance
+  showKhataQr: true,            // Enabled so Credit/Khata elders/workers can tap & inspect their live balance
+  seniorHighLegibility: true,   // True 900 Black Heavy legibility for elder workers
+  totalBannerSize: 'jumbo',     // High-contrast oversized inverted total banner
+  showCreditBalanceBox: true,   // Prominent framed box for Customer/Mess name + balance due
 
   footerPolicyEn: 'Return/exchange within 3 days with bill',
   footerPolicyAr: 'الاستبدال والاسترجاع خلال ٣ أيام مع الفاتورة',
@@ -112,12 +112,13 @@ export const CLASSIC_FULL_CONFIG: SunmiPrinterStyleConfig = {
 // Default active preset is Compact Professional
 export const DEFAULT_PRINTER_STYLE_CONFIG: SunmiPrinterStyleConfig = COMPACT_PROFESSIONAL_CONFIG;
 
-const STORAGE_KEY = 'pos_sunmi_printer_style_config_v2';
+const STORAGE_KEY = 'pos_sunmi_printer_style_config_v3';
+const V2_STORAGE_KEY = 'pos_sunmi_printer_style_config_v2';
 const LEGACY_STORAGE_KEY = 'pos_sunmi_printer_style_config';
 
 /**
  * Retrieve active printer style config from localStorage with defaults fallback.
- * Automatically migrates older verbose configs to compact paper-saving format.
+ * Automatically migrates older configs to Elder-First 900-Black defaults while preserving shop brand & hardware prefs.
  */
 export const getPrinterStyleConfig = (): SunmiPrinterStyleConfig => {
   if (typeof window === 'undefined') {
@@ -125,11 +126,9 @@ export const getPrinterStyleConfig = (): SunmiPrinterStyleConfig => {
   }
 
   try {
-    const rawV2 = localStorage.getItem(STORAGE_KEY);
-    if (rawV2) {
-      const parsed = JSON.parse(rawV2);
-      // Auto-heal feedLines: Sunmi cutter is physically 18-20mm (4 lines) behind printhead.
-      // If feedLines was previously set to < 4, clamp to 4 to prevent footer clipping into next print.
+    const rawV3 = localStorage.getItem(STORAGE_KEY);
+    if (rawV3) {
+      const parsed = JSON.parse(rawV3);
       const healedFeedLines = (!parsed.feedLines || Number(parsed.feedLines) < 4) ? 4 : Number(parsed.feedLines);
       return {
         ...DEFAULT_PRINTER_STYLE_CONFIG,
@@ -138,19 +137,29 @@ export const getPrinterStyleConfig = (): SunmiPrinterStyleConfig => {
       };
     }
 
-    // Check if legacy config exists and migrate to compact
-    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (legacyRaw) {
-      const parsedLegacy = JSON.parse(legacyRaw);
-      // Preserve custom shop name / phone / CR if user entered custom values, but enforce compact mode
+    const prevRaw = localStorage.getItem(V2_STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (prevRaw) {
+      const parsedPrev = JSON.parse(prevRaw);
+      const healedFeedLines = (!parsedPrev.feedLines || Number(parsedPrev.feedLines) < 4) ? 4 : Number(parsedPrev.feedLines);
       const migrated: SunmiPrinterStyleConfig = {
         ...DEFAULT_PRINTER_STYLE_CONFIG,
-        shopNameEn: parsedLegacy.shopNameEn || DEFAULT_PRINTER_STYLE_CONFIG.shopNameEn,
-        shopNameAr: parsedLegacy.shopNameAr || DEFAULT_PRINTER_STYLE_CONFIG.shopNameAr,
-        crNumber: parsedLegacy.crNumber || DEFAULT_PRINTER_STYLE_CONFIG.crNumber,
-        vatNumber: parsedLegacy.vatNumber || DEFAULT_PRINTER_STYLE_CONFIG.vatNumber,
-        shopPhone: parsedLegacy.shopPhone || DEFAULT_PRINTER_STYLE_CONFIG.shopPhone,
-        paperWidth: parsedLegacy.paperWidth || DEFAULT_PRINTER_STYLE_CONFIG.paperWidth,
+        shopNameEn: parsedPrev.shopNameEn || DEFAULT_PRINTER_STYLE_CONFIG.shopNameEn,
+        shopNameAr: parsedPrev.shopNameAr || DEFAULT_PRINTER_STYLE_CONFIG.shopNameAr,
+        crNumber: parsedPrev.crNumber || DEFAULT_PRINTER_STYLE_CONFIG.crNumber,
+        vatNumber: parsedPrev.vatNumber || DEFAULT_PRINTER_STYLE_CONFIG.vatNumber,
+        shopAddressEn: parsedPrev.shopAddressEn || DEFAULT_PRINTER_STYLE_CONFIG.shopAddressEn,
+        shopAddressAr: parsedPrev.shopAddressAr || DEFAULT_PRINTER_STYLE_CONFIG.shopAddressAr,
+        shopPhone: parsedPrev.shopPhone || DEFAULT_PRINTER_STYLE_CONFIG.shopPhone,
+        paperWidth: parsedPrev.paperWidth || DEFAULT_PRINTER_STYLE_CONFIG.paperWidth,
+        showArabicItems: Boolean(parsedPrev.showArabicItems),
+        showVatBreakdown: Boolean(parsedPrev.showVatBreakdown),
+        showNbrQr: parsedPrev.showNbrQr !== undefined ? Boolean(parsedPrev.showNbrQr) : DEFAULT_PRINTER_STYLE_CONFIG.showNbrQr,
+        showReturnBarcode: Boolean(parsedPrev.showReturnBarcode),
+        feedLines: healedFeedLines,
+        printDensity: 'deep_burn',
+        seniorHighLegibility: true,
+        totalBannerSize: 'jumbo',
+        showCreditBalanceBox: true,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
       return migrated;

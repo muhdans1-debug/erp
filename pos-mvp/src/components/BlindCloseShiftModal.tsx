@@ -228,19 +228,34 @@ export default function BlindCloseShiftModal({
 
         console.log("Shift closed and synced successfully.");
 
-        // Physical 58mm thermal receipt print on Sunmi terminal
+        // Physical 58mm thermal receipt print on Sunmi terminal (with channel breakdown if available)
         try {
           const recon = data.reconciliation || {};
+          let channelStats: any = null;
+          try {
+            const repRes = await fetch(`${usedBase}/api/reports/unified?range=TODAY`, {
+              signal: AbortSignal.timeout(1000)
+            });
+            if (repRes.ok) channelStats = await repRes.json();
+          } catch { }
+          const kpis = channelStats?.kpis || channelStats || {};
           await printShiftCloseout({
             shiftId: data.shiftId || resolvedShiftId || shiftId || 'SHIFT-CLOSE',
             cashierName: cashierName || 'Cashier 1',
-            startingFloat: Number(recon.startingFloat || 0),
-            cashSales: Number(recon.cashSales || 0),
-            supplierPayouts: Number(recon.paidOuts || 0),
-            expectedCash: Number(recon.expectedCash ?? actualCashTotal),
+            startingFloat: Number(recon.openingFloat ?? recon.startingFloat ?? 0),
+            cashSales: Number(recon.cashSales ?? 0),
+            benefitSales: kpis.benefitSales !== undefined ? Number(kpis.benefitSales) : undefined,
+            cardSales: kpis.cardSales !== undefined ? Number(kpis.cardSales) : undefined,
+            creditSales: kpis.creditSales !== undefined ? Number(kpis.creditSales) : undefined,
+            khataCollected: Number(recon.khataCashIn ?? kpis.khataCollectedCash ?? 0),
+            orderCount: kpis.orderCount !== undefined ? Number(kpis.orderCount) : undefined,
+            netSales: kpis.totalSales !== undefined ? Number(kpis.totalSales) : undefined,
+            refunds: Number(recon.cashRefunds ?? recon.refunds ?? 0),
+            supplierPayouts: Number(recon.cashPayouts ?? recon.paidOuts ?? 0),
+            expectedCash: Number(recon.expectedDrawer ?? recon.expectedCash ?? actualCashTotal),
             actualCash: Number(recon.actualCash ?? actualCashTotal),
-            variance: Number(recon.variance || 0),
-            verdict: recon.verdict || (Number(recon.variance || 0) === 0 ? 'PERFECT' : (Number(recon.variance || 0) < 0 ? 'SHORT' : 'OVER')),
+            variance: Number(recon.variance ?? 0),
+            verdict: recon.verdict || recon.status || (Number(recon.variance || 0) === 0 ? 'PERFECT' : (Number(recon.variance || 0) < 0 ? 'SHORT' : 'OVER')),
             denominations: useDenominationPad ? denominations : null,
             notes: notes ? notes.trim() : null
           });

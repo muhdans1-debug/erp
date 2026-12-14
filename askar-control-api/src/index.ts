@@ -71,6 +71,7 @@ export interface Env {
   CONTROL_FOUNDER_PASS_HASH: string;
   CONTROL_STREAM_HUB?: DurableObjectNamespace;
   CONTROL_ED25519_PRIVATE_KEY_JWK?: string;
+  CONTROL_ED25519_KEY_ID?: string;
   TURSO_PLATFORM_API_TOKEN?: string;
   TURSO_ORG_NAME?: string;
   WHATSAPP_TOKEN?: string;
@@ -407,8 +408,10 @@ async function dispatchSignedStoreCommand(
     'write'
   );
 
+  const kid = (env.CONTROL_ED25519_KEY_ID || 'k1').trim();
   const pushedCount = await pushCommandToHub(env, storeId, {
     id,
+    kid,
     storeId,
     commandType,
     payloadJson,
@@ -418,7 +421,7 @@ async function dispatchSignedStoreCommand(
     signatureB64
   });
 
-  return { id, signatureB64, pushedViaWs: pushedCount > 0 };
+  return { id, kid, signatureB64, pushedViaWs: pushedCount > 0 };
 }
 
 function getClientIp(c: any): string {
@@ -513,7 +516,58 @@ app.get('/health', async (c) => {
 // ====================================================================
 // 1. FOUNDER AUTHENTICATION (Passphrase + TOTP + WebAuthn Passkey + 15m JWT)
 // ====================================================================
-const loginFailMap = new Map<string, { count: number; lockedUntil: number }>();
+// Global PoP-independent brute-force lockout backed by CONTROL_TURSO
+let authAttemptTableEnsured = false;
+
+async function ensureAuthAttemptTable(db: Client) {
+  if (authAttemptTableEnsured) return;
+  await db.execute(`
+    CREATE TABLE IF NOT EXISTS ControlAuthAttempt (
+      ip TEXT PRIMARY KEY,
+      count INTEGER NOT NULL DEFAULT 0,
+      lockedUntil INTEGER NOT NULL DEFAULT 0,
+      updatedAt INTEGER NOT NULL DEFAULT 0
+    )
+  `).catch(() => {});
+  authAttemptTableEnsured = true;
+}
+
+async function getGlobalLoginLockout(db: Client, ip: string, now: number): Promise<{ count: number; lockedUntil: number }> {
+  if (!ip || ip === 'unknown') return { count: 0, lockedUntil: 0 };
+  await ensureAuthAttemptTable(db);
+  const res = await db.execute({
+    sql: `SELECT count, lockedUntil, updatedAt FROM ControlAuthAttempt WHERE ip = ? LIMIT 1`,
+    args: [ip]
+  }).catch(() => ({ rows: [] }));
+  const row: any = res.rows?.[0];
+  if (!row) return { count: 0, lockedUntil: 0 };
+  const updatedAt = Number(row.updatedAt || 0);
+  const lockedUntil = Number(row.lockedUntil || 0);
+  // Reset stale counters after 30 minutes of quiet when not actively locked
+  if (lockedUntil <= now && updatedAt > 0 && now - updatedAt > 30 * 60 * 1000) {
+    return { count: 0, lockedUntil: 0 };
+  }
+  return { count: Number(row.count || 0), lockedUntil };
+}
+
+async function recordGlobalLoginFailure(db: Client, ip: string, nextCount: number, lockedUntil: number, now: number) {
+  if (!ip || ip === 'unknown') return;
+  await ensureAuthAttemptTable(db);
+  await db.execute({
+    sql: `INSERT INTO ControlAuthAttempt (ip, count, lockedUntil, updatedAt)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(ip) DO UPDATE SET
+            count = excluded.count,
+            lockedUntil = excluded.lockedUntil,
+            updatedAt = excluded.updatedAt`,
+    args: [ip, nextCount, lockedUntil, now]
+  }).catch(() => {});
+}
+
+async function clearGlobalLoginFailure(db: Client, ip: string) {
+  if (!ip || ip === 'unknown') return;
+  await db.execute({ sql: `DELETE FROM ControlAuthAttempt WHERE ip = ?`, args: [ip] }).catch(() => {});
+}
 
 async function issueFounderSession(
   db: Client,
@@ -564,9 +618,10 @@ app.post('/auth/login', async (c) => {
   const ip = getClientIp(c);
   const ua = c.req.header('user-agent') || 'unknown';
   const now = Date.now();
-  const limitRec = loginFailMap.get(ip);
+  const db = getDb(c.env);
+  const limitRec = await getGlobalLoginLockout(db, ip, now);
 
-  if (limitRec && limitRec.lockedUntil > now) {
+  if (limitRec.lockedUntil > now) {
     const mins = Math.ceil((limitRec.lockedUntil - now) / 60000);
     return c.json({ success: false, error: `Locked for ${mins}m after repeated failures.` }, 429);
   }
@@ -582,14 +637,10 @@ app.post('/auth/login', async (c) => {
     email === expectedEmail &&
     (await verifyPbkdf2Password(passphrase, c.env.CONTROL_FOUNDER_PASS_HASH || ''));
 
-  const db = getDb(c.env);
-
   if (!passOk) {
-    const nextCount = (limitRec?.count || 0) + 1;
-    loginFailMap.set(ip, {
-      count: nextCount,
-      lockedUntil: nextCount >= 5 ? now + 15 * 60 * 1000 : 0
-    });
+    const nextCount = limitRec.count + 1;
+    const lockedUntil = nextCount >= 5 ? now + 15 * 60 * 1000 : 0;
+    await recordGlobalLoginFailure(db, ip, nextCount, lockedUntil, now);
 
     await db.execute({
       sql: `INSERT INTO SecuritySiemEvent (id, storeId, actor, eventType, severity, sourceIp, userAgent, summary)
@@ -637,7 +688,7 @@ app.post('/auth/login', async (c) => {
     }
   }
 
-  loginFailMap.delete(ip);
+  await clearGlobalLoginFailure(db, ip);
   const session = await issueFounderSession(
     db,
     c.env,

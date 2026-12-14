@@ -3298,6 +3298,10 @@ const handleCustomerRealtimeStream = async (c: any) => {
   );
 };
 
+// Store Counter Push Stream must be registered BEFORE wildcard /:id/stream routes
+khataRouter.get('/counter-queue/stream', requirePosOrManagerAuth, (c) => handleStoreCounterStreamEdge(c));
+khataRouter.get('/khata/counter-queue/stream', requirePosOrManagerAuth, (c) => handleStoreCounterStreamEdge(c));
+
 khataRouter.get('/:id/stream', handleCustomerRealtimeStream);
 khataRouter.get('/customers/:id/stream', handleCustomerRealtimeStream);
 khataRouter.get('/khata/:id/stream', handleCustomerRealtimeStream);
@@ -6479,8 +6483,6 @@ khataRouter.get('/khata/present-at-counter/status/:id', handleGetCounterBeaconSt
 
 khataRouter.get('/counter-queue/pending', requirePosOrManagerAuth, handleListCounterQueueEdge);
 khataRouter.get('/khata/counter-queue/pending', requirePosOrManagerAuth, handleListCounterQueueEdge);
-khataRouter.get('/counter-queue/stream', requirePosOrManagerAuth, handleStoreCounterStreamEdge);
-khataRouter.get('/khata/counter-queue/stream', requirePosOrManagerAuth, handleStoreCounterStreamEdge);
 
 khataRouter.post('/counter-queue/:id/state', requirePosOrManagerAuth, handleUpdateCounterQueueStateEdge);
 khataRouter.post('/khata/counter-queue/:id/state', requirePosOrManagerAuth, handleUpdateCounterQueueStateEdge);

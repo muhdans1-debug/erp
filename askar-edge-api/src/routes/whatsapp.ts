@@ -1,9 +1,17 @@
 import { Hono } from 'hono';
-import { getDb, type Env, type DbClient } from '../db.ts';
+import {
+  getRequestDb,
+  getStoreBrand,
+  DEFAULT_FLAGSHIP_BRAND,
+  type Env,
+  type DbClient,
+  type StoreBrandProfile
+} from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
 import { requireManagerAuth, requirePosOrManagerAuth, generateKhataDeviceTokenEdge, generateKhataPairTokenEdge } from '../middleware/auth.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
-import { ensurePairingTablesEdge, registerCustomerDeviceEdge } from '../services/devicePairing.ts';
+import { ensurePairingTablesEdge, registerCustomerDeviceEdge, revokeCustomerSessionsEdge } from '../services/devicePairing.ts';
+import { setCustomerFreezeStateEdge } from '../services/counterAndFreeze.ts';
 
 export const whatsappRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -44,6 +52,9 @@ export function getWhatsAppConfig(env: Env) {
   const token = (env.WHATSAPP_TOKEN || '').trim();
   const phoneNumberId = (env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   const wabaId = (env.WHATSAPP_WABA_ID || '').trim();
+  const senderDigits = normalizeBahrainPhone((env as any).WHATSAPP_SENDER_PHONE || '+97333419252') || '97333419252';
+  const senderPhone = `+${senderDigits}`;
+  const whatsappUrl = `https://wa.me/${senderDigits}`;
   const pwaBaseUrl = (env.WHATSAPP_PWA_BASE_URL || DEFAULT_PWA_URL).trim().replace(/\/+$/, '');
   const verifyToken = (env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || DEFAULT_WEBHOOK_VERIFY_TOKEN).trim();
 
@@ -52,6 +63,9 @@ export function getWhatsAppConfig(env: Env) {
     token,
     phoneNumberId,
     wabaId,
+    senderPhone,
+    senderDigits,
+    whatsappUrl,
     pwaBaseUrl,
     verifyToken,
     isConfigured
@@ -310,18 +324,63 @@ export async function updateWhatsAppMessageStatus(db: DbClient, {
   }
 }
 
+function resolveEdgeStoreBranding(
+  options: { storeId?: string; tenantId?: string; brand?: StoreBrandProfile } = {}
+) {
+  const storeId = String(options.storeId || 'store_askar_01').trim() || 'store_askar_01';
+  const tenantId = String(options.tenantId || (storeId === 'store_askar_01' ? 'tenant_askar_01' : `tenant_${storeId.replace(/^store_/, '')}`)).trim();
+  const brand = options.brand || DEFAULT_FLAGSHIP_BRAND;
+  const isFlagship = storeId === 'store_askar_01';
+  const displayName = isFlagship ? 'Layali Askar Supermarket' : (brand.displayName || storeId);
+  const storeTitleHeader = isFlagship ? 'Layali Askar Supermarket | أسواق ليالي عسكر' : displayName;
+  const storeColdstoreHeader = isFlagship ? 'Layali Askar Coldstore' : displayName;
+  const storeFooterEn = isFlagship ? 'Layali Askar Supermarket, Bahrain' : `${displayName}, Bahrain`;
+  const storeColdstoreFooter = isFlagship ? 'Layali Askar Coldstore, Bahrain' : `${displayName}, Bahrain`;
+  const appendStoreQuery = (rawUrl: string) => {
+    if (!rawUrl || isFlagship) return rawUrl;
+    const sep = rawUrl.includes('?') ? '&' : '?';
+    return `${rawUrl}${sep}store=${encodeURIComponent(storeId)}`;
+  };
+  return {
+    storeId,
+    tenantId,
+    brand,
+    isFlagship,
+    displayName,
+    storeTitleHeader,
+    storeColdstoreHeader,
+    storeFooterEn,
+    storeColdstoreFooter,
+    appendStoreQuery
+  };
+}
+
+function getEdgeStoreOptions(c: any) {
+  return {
+    storeId: (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01',
+    tenantId: (c.get('tenantId') as string) || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01',
+    brand: getStoreBrand(c)
+  };
+}
+
 /**
  * 1. ONBOARDING MESSAGE (Message 1)
  */
-export async function sendOnboardingMessage(env: Env, db: DbClient, customer: any, options: { force?: boolean } = {}) {
+export async function sendOnboardingMessage(
+  env: Env,
+  db: DbClient,
+  customer: any,
+  options: { force?: boolean; tenantId?: string; storeId?: string; brand?: StoreBrandProfile } = {}
+) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
   const phone = customer.phone || customer.mobile;
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig(env);
+  const storeCtx = resolveEdgeStoreBranding(options);
   const pairToken = await generateKhataPairTokenEdge(customerId, env.DEVICE_TOKEN_SECRET, 7 * 24 * 60 * 60 * 1000);
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`;
+  const pwaTabLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`);
   const apkDownloadLink = `${config.pwaBaseUrl}/layali-khata.apk`;
   const balance = Number(customer.balance || 0);
   const force = Boolean(options?.force);
@@ -349,6 +408,7 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
     await logWhatsAppMessage(db, {
       id: failId,
+      tenantId: storeCtx.tenantId,
       customerId,
       customerName: custName,
       phone: '',
@@ -366,15 +426,15 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
   const tabWithAppLink = `${pwaTabLink}${formattedBal} | App: ${apkDownloadLink}`;
 
   const messageText =
-    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+    `🛒 *${storeCtx.storeTitleHeader}*\n\n` +
     `Hello *${custName}*,\n` +
     `Your Khata grocery ledger is ready!\n\n` +
     (balance > 0 ? `💰 *Current Balance:* *BD ${balance.toFixed(3)}*\n\n` : '') +
     `📱 *Open Digital Khata Tab:*\n${pwaTabLink}\n\n` +
-    `📲 *Download Layali Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
+    `📲 *Download ${storeCtx.isFlagship ? 'Layali' : storeCtx.displayName} Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
     `✨ *No passwords or PINs required — 1 tap access.*\n\n` +
     `Thank you for shopping with us!\n` +
-    `*Layali Askar Supermarket, Bahrain*`;
+    `*${storeCtx.storeFooterEn}*`;
 
   // 1. Send official Meta-approved Utility template "layali_onboarding" (guaranteed delivery outside 24h window)
   let sendRes = await sendWhatsAppTemplateMessage(env, phone, 'layali_onboarding', [custName, tabWithAppLink], 'en');
@@ -394,6 +454,7 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
 
   await logWhatsAppMessage(db, {
     id: logId,
+    tenantId: storeCtx.tenantId,
     customerId,
     customerName: custName,
     phone: sendRes.to || normalizeBahrainPhone(phone),
@@ -415,16 +476,23 @@ export async function sendOnboardingMessage(env: Env, db: DbClient, customer: an
 /**
  * 2. PRE-PAYROLL / PRE-PAYDAY STATEMENT MESSAGE (Message 2)
  */
-export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, customer: any, balanceAmount?: number) {
+export async function sendPrePaydayStatementMessage(
+  env: Env,
+  db: DbClient,
+  customer: any,
+  balanceAmount?: number,
+  options: { tenantId?: string; storeId?: string; brand?: StoreBrandProfile } = {}
+) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
   const phone = customer.phone || customer.mobile;
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig(env);
+  const storeCtx = resolveEdgeStoreBranding(options);
   const pairToken = await generateKhataPairTokenEdge(customerId, env.DEVICE_TOKEN_SECRET, 7 * 24 * 60 * 60 * 1000);
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`;
-  const pwaStatementLink = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+  const pwaTabLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`);
+  const pwaStatementLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`);
   const balNum = Number(balanceAmount !== undefined ? balanceAmount : (customer.balance || 0));
   const formattedBal = balNum.toFixed(3);
 
@@ -432,6 +500,7 @@ export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, cust
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
     await logWhatsAppMessage(db, {
       id: failId,
+      tenantId: storeCtx.tenantId,
       customerId,
       customerName: custName,
       phone: '',
@@ -445,7 +514,7 @@ export async function sendPrePaydayStatementMessage(env: Env, db: DbClient, cust
   }
 
   const messageText =
-    `📋 *Layali Askar Coldstore*
+    `📋 *${storeCtx.storeColdstoreHeader}*
 
 Hello *${custName}*,
 Reminder: Tomorrow is salary / payday.
@@ -458,12 +527,12 @@ ${pwaStatementLink}
 📱 *Open Digital Card:*
 ${pwaTabLink}
 
-📲 *Download Layali Android App:*
+📲 *Download ${storeCtx.isFlagship ? 'Layali' : storeCtx.displayName} Android App:*
 ${config.pwaBaseUrl}/layali-khata.apk
 
 You can pay at the counter or via BenefitPay.
 Thank you!
-*Layali Askar Coldstore, Bahrain*`;
+*${storeCtx.storeColdstoreFooter}*`;
 
   let sendRes = await sendWhatsAppTemplateMessage(
     env,
@@ -485,6 +554,7 @@ Thank you!
 
   await logWhatsAppMessage(db, {
     id: logId,
+    tenantId: storeCtx.tenantId,
     customerId,
     customerName: custName,
     phone: sendRes.to || normalizeBahrainPhone(phone),
@@ -506,7 +576,11 @@ Thank you!
 /**
  * Pre-Payday Batch Runner
  */
-export async function runPrePaydayBatch(env: Env, db: DbClient) {
+export async function runPrePaydayBatch(
+  env: Env,
+  db: DbClient,
+  options: { storeId?: string; tenantId?: string; brand?: StoreBrandProfile } = {}
+) {
   const now = new Date();
   const bahrainOffsetMs = 3 * 60 * 60 * 1000;
   const bahrainNow = new Date(now.getTime() + bahrainOffsetMs);
@@ -532,7 +606,7 @@ export async function runPrePaydayBatch(env: Env, db: DbClient) {
     const candidates = res.rows || [];
     const results: any[] = [];
     for (const customer of candidates) {
-      const sendRes = await sendPrePaydayStatementMessage(env, db, customer, Number(customer.balance || 0));
+      const sendRes = await sendPrePaydayStatementMessage(env, db, customer, Number(customer.balance || 0), options);
       if (sendRes.success) {
         await db.execute({
           sql: `UPDATE Customer SET last_pre_payday_whatsapp_date = ? WHERE id = ?`,
@@ -572,13 +646,19 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
   limit = 200,
   offset = 0,
   delayMs = 200,
-  force = false
+  force = false,
+  storeId,
+  tenantId,
+  brand
 }: {
   dryRun?: boolean;
   limit?: number;
   offset?: number;
   delayMs?: number;
   force?: boolean;
+  storeId?: string;
+  tenantId?: string;
+  brand?: StoreBrandProfile;
 } = {}) {
   try {
     const query = `
@@ -630,7 +710,7 @@ export async function batchOnboardExistingCustomers(env: Env, db: DbClient, {
     let failCount = 0;
 
     for (const customer of targetBatch) {
-      const sendRes = await sendOnboardingMessage(env, db, customer);
+      const sendRes = await sendOnboardingMessage(env, db, customer, { storeId, tenantId, brand });
       if (sendRes.success) {
         sentCount++;
       } else {
@@ -759,7 +839,12 @@ export async function getWhatsAppAnalytics(db: DbClient) {
 /**
  * Retries a previously failed message
  */
-export async function retryFailedMessage(env: Env, db: DbClient, logId: string) {
+export async function retryFailedMessage(
+  env: Env,
+  db: DbClient,
+  logId: string,
+  options: { storeId?: string; tenantId?: string; brand?: StoreBrandProfile } = {}
+) {
   try {
     const res = await db.execute({
       sql: `SELECT * FROM WhatsAppMessageLog WHERE id = ? LIMIT 1`,
@@ -781,9 +866,9 @@ export async function retryFailedMessage(env: Env, db: DbClient, logId: string) 
 
     let retryRes: any;
     if (logEntry.messageType === 'ONBOARDING') {
-      retryRes = await sendOnboardingMessage(env, db, customer);
+      retryRes = await sendOnboardingMessage(env, db, customer, options);
     } else {
-      retryRes = await sendPrePaydayStatementMessage(env, db, customer, logEntry.balanceSnapshot || customer.balance);
+      retryRes = await sendPrePaydayStatementMessage(env, db, customer, logEntry.balanceSnapshot || customer.balance, options);
     }
 
     return {
@@ -809,6 +894,9 @@ whatsappRouter.get('/status', async (c) => {
     isConfigured: config.isConfigured,
     phoneNumberId: config.phoneNumberId ? `...${config.phoneNumberId.slice(-4)}` : null,
     wabaId: config.wabaId ? `...${config.wabaId.slice(-4)}` : null,
+    senderPhone: config.senderPhone,
+    senderDigits: config.senderDigits,
+    whatsappUrl: config.whatsappUrl,
     pwaBaseUrl: config.pwaBaseUrl,
     mode: config.isConfigured ? 'LIVE_META' : 'SIMULATION'
   });
@@ -833,7 +921,7 @@ whatsappRouter.get('/webhook', async (c) => {
 // 3. Meta Webhook Event Notification Endpoint (POST)
 whatsappRouter.post('/webhook', async (c) => {
   try {
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     const body: any = await c.req.json().catch(() => ({}));
     const entries = body.entry || [];
     let processedCount = 0;
@@ -933,24 +1021,12 @@ whatsappRouter.post('/webhook', async (c) => {
                       const reqCustId = String(bindReq.customerId);
                       if (isApprove) {
                         const approvedVia = isButtonApprove ? 'WA_BUTTON' : 'WA_TEXT';
-                        const devCheck = await registerCustomerDeviceEdge(db, {
+                        await registerCustomerDeviceEdge(db, {
                           customerId: reqCustId,
                           deviceId: bindReq.deviceId || undefined,
                           deviceLabel: bindReq.deviceLabel || 'Layali Khata Phone',
                           boundVia: approvedVia
                         });
-                        if (!devCheck.allowed) {
-                          await db.execute({
-                            sql: `UPDATE KhataDeviceBindRequest SET status = 'DEVICE_LIMIT_REACHED', approvedBy = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
-                            args: [approvedVia, bindReq.id]
-                          });
-                          await sendWhatsAppMessage(
-                            c.env,
-                            fromPhone,
-                            `⚠️ *Device Limit Reached*\n\n${devCheck.error || 'This Khata card is already connected to 2 phones. Please ask the Layali cashier to reset old phones.'}`
-                          );
-                          continue;
-                        }
                         const pinCode = String(cust?.pinCode || '1234').trim();
                         const deviceToken = await generateKhataDeviceTokenEdge(reqCustId, pinCode, c.env.DEVICE_TOKEN_SECRET);
                         await db.execute({
@@ -963,7 +1039,7 @@ whatsappRouter.post('/webhook', async (c) => {
                         await sendWhatsAppMessage(
                           c.env,
                           fromPhone,
-                          `✅ *Verified! / تم التحقق بنجاح*\n\nHello *${bindReq.customerName || customerName}*,\nYour Layali Khata app is now connected to this phone.\n\nReturn to the **Layali** app, or tap below to open your card:\n${pairUrl}`
+                          `✅ *Verified! / تم التحقق بنجاح*\n\nHello *${bindReq.customerName || customerName}*,\nYour Layali Khata app is now connected to *${bindReq.deviceLabel || 'this phone'}*.\n\nReturn to the **Layali** app, or tap below to open your card:\n${pairUrl}\n\n_Not you? Reply FREEZE anytime to sign out all phones._`
                         );
                       } else {
                         await db.execute({
@@ -981,6 +1057,63 @@ whatsappRouter.post('/webhook', async (c) => {
                   }
                 } catch (bindErr: any) {
                   console.warn('⚠️ [WhatsApp Bind Webhook Error]:', bindErr?.message);
+                }
+              }
+
+              // Self-Service Panic Kill ("FREEZE" / "LOCK" / "LOGOUT ALL"): revokes phone sessions AND locks physical NFC card
+              const freezeMatch = String(msg.text?.body || '').trim().match(/^(FREEZE|LOCK|LOGOUT ALL)$/i);
+              if (freezeMatch && cust?.id) {
+                try {
+                  await revokeCustomerSessionsEdge(db, { customerId: String(cust.id) });
+                  await setCustomerFreezeStateEdge(db, {
+                    customerId: String(cust.id),
+                    freeze: true,
+                    reason: 'WHATSAPP_PANIC',
+                    actor: fromPhone,
+                    channel: 'WHATSAPP'
+                  });
+                  await sendWhatsAppMessage(
+                    c.env,
+                    fromPhone,
+                    `🛡️ *Full Panic Lock Activated*\n\nHello *${customerName}*,\n1. All signed-in phones & browsers have been signed out.\n2. Your Khata & NFC card are now *FROZEN* against in-store purchases.\n\nVisit the cashier or open your verified Khata app with your PIN whenever you want to unlock.`
+                  );
+                  continue;
+                } catch {}
+              }
+
+              // Self-Serve Merchant Onboarding 1-Tap Verification ("ONBOARD <CODE>")
+              const onboardMatch = String(msg.text?.body || '').trim().match(/^ONBOARD[\s:-]+([A-Z0-9]{6,10})$/i);
+              if (onboardMatch && c.env.CONTROL_API) {
+                try {
+                  const challengeCode = onboardMatch[1].toUpperCase();
+                  const ctrlRes = await c.env.CONTROL_API.fetch('https://control-internal/internal/onboarding/wa-verified', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code: challengeCode, fromPhone })
+                  });
+                  const ctrlData = (await ctrlRes.json().catch(() => ({}))) as any;
+                  if (ctrlRes.ok && ctrlData?.ok) {
+                    await sendWhatsAppMessage(
+                      c.env,
+                      fromPhone,
+                      `✅ *Store Owner Verified!*\n\nYour store *${ctrlData.storeName || 'Askar Store'}* is authorized.\nReturn to *Askar POS* to select your plan and launch your 14-day trial immediately.`
+                    );
+                  } else if (ctrlData?.reason === 'PHONE_MISMATCH') {
+                    await sendWhatsAppMessage(
+                      c.env,
+                      fromPhone,
+                      `⚠️ *WhatsApp Number Mismatch*\nPlease send this verification from your registered owner phone ending in *${ctrlData.expectedSuffix || '****'}*.`
+                    );
+                  } else {
+                    await sendWhatsAppMessage(
+                      c.env,
+                      fromPhone,
+                      `⚠️ Verification code *${challengeCode}* expired or was not found. Request a fresh verification link on the Askar POS setup screen.`
+                    );
+                  }
+                  continue;
+                } catch (onboardErr: any) {
+                  console.warn('⚠️ [WhatsApp Onboard Webhook Error]:', onboardErr?.message);
                 }
               }
 
@@ -1052,14 +1185,14 @@ whatsappRouter.post('/webhook', async (c) => {
 
 // 4. WhatsApp Delivery Analytics & KPI Telemetry
 whatsappRouter.get('/analytics', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const analytics = await getWhatsAppAnalytics(db);
   return c.json(analytics);
 });
 
 // 5. Batch Onboarding for Existing Customers (Preview & Run)
 whatsappRouter.post('/batch-onboard-existing', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const body: any = await c.req.json().catch(() => ({}));
   const { dryRun = false, limit = 200, offset = 0, delayMs = 200, force = false } = body;
 
@@ -1068,7 +1201,8 @@ whatsappRouter.post('/batch-onboard-existing', requireManagerAuth, async (c) => 
     limit: Number(limit) || 200,
     offset: Number(offset) || 0,
     delayMs: Number(delayMs) || 200,
-    force: Boolean(force)
+    force: Boolean(force),
+    ...getEdgeStoreOptions(c)
   });
 
   return c.json(result);
@@ -1076,15 +1210,15 @@ whatsappRouter.post('/batch-onboard-existing', requireManagerAuth, async (c) => 
 
 // 6. Retry / Resend a Message
 whatsappRouter.post('/retry/:logId', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const logId = c.req.param('logId') || '';
-  const result = await retryFailedMessage(c.env, db, logId);
+  const result = await retryFailedMessage(c.env, db, logId, getEdgeStoreOptions(c));
   return c.json(result);
 });
 
 // 7. Manual Trigger: Send Onboarding Message (Message 1)
 whatsappRouter.post('/send-onboarding/:customerId', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const customerId = c.req.param('customerId') || '';
   const body: any = await c.req.json().catch(() => ({}));
   const force = body?.force !== false;
@@ -1098,13 +1232,13 @@ whatsappRouter.post('/send-onboarding/:customerId', requirePosOrManagerAuth, asy
     return c.json({ success: false, error: 'Customer not found' }, 404);
   }
 
-  const res = await sendOnboardingMessage(c.env, db, customer, { force });
+  const res = await sendOnboardingMessage(c.env, db, customer, { force, ...getEdgeStoreOptions(c) });
   return c.json(res);
 });
 
 // 8. Manual Trigger: Send Pre-Payday Statement Message (Message 2)
 whatsappRouter.post('/send-pre-payday/:customerId', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const customerId = c.req.param('customerId') || '';
 
   const custRes = await db.execute({
@@ -1116,21 +1250,53 @@ whatsappRouter.post('/send-pre-payday/:customerId', requireManagerAuth, async (c
     return c.json({ success: false, error: 'Customer not found' }, 404);
   }
 
-  const res = await sendPrePaydayStatementMessage(c.env, db, customer, Number(customer.balance || 0));
+  const res = await sendPrePaydayStatementMessage(c.env, db, customer, Number(customer.balance || 0), getEdgeStoreOptions(c));
   return c.json(res);
 });
 
 // 9. Batch Trigger: Run Pre-Payday Check
 whatsappRouter.post('/send-pre-payday-reminders', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
-  const result = await runPrePaydayBatch(c.env, db);
+  const db = getRequestDb(c);
+  const result = await runPrePaydayBatch(c.env, db, getEdgeStoreOptions(c));
   return c.json(result);
 });
 
+let whatsappSchemaEnsured = false;
+async function ensureWhatsAppChatColumns(db: DbClient) {
+  if (whatsappSchemaEnsured) return;
+  await db.execute({
+    sql: `CREATE TABLE IF NOT EXISTS WhatsAppMessageLog (
+      id TEXT PRIMARY KEY,
+      tenantId TEXT,
+      customerId TEXT,
+      customerName TEXT,
+      phone TEXT,
+      messageType TEXT,
+      status TEXT,
+      sentAt DATETIME,
+      deliveredAt DATETIME,
+      readAt DATETIME,
+      failedAt DATETIME,
+      errorMessage TEXT,
+      pwaLink TEXT,
+      balanceSnapshot REAL,
+      body TEXT,
+      direction TEXT DEFAULT 'OUTBOUND',
+      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    args: []
+  }).catch(() => {});
+  await db.execute({ sql: `ALTER TABLE WhatsAppMessageLog ADD COLUMN body TEXT`, args: [] }).catch(() => {});
+  await db.execute({ sql: `ALTER TABLE WhatsAppMessageLog ADD COLUMN direction TEXT DEFAULT 'OUTBOUND'`, args: [] }).catch(() => {});
+  whatsappSchemaEnsured = true;
+}
+
 // 10. WhatsApp Web Messenger API: Get All Customer Chat Threads
 whatsappRouter.get('/chats', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
+    await ensureWhatsAppChatColumns(db);
     const res = await db.execute(`
       SELECT 
         COALESCE(c.id, l.customerId) as customerId,
@@ -1157,9 +1323,10 @@ whatsappRouter.get('/chats', requireManagerAuth, async (c) => {
 
 // 11. WhatsApp Web Messenger API: Get Full Message Thread for Customer
 whatsappRouter.get('/chat/:customerId', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const customerId = c.req.param('customerId') || '';
   try {
+    await ensureWhatsAppChatColumns(db);
     const custRes = await db.execute({
       sql: `SELECT id, name, phone, COALESCE(balance, 0.0) as balance FROM Customer WHERE id = ? LIMIT 1`,
       args: [customerId]
@@ -1179,17 +1346,21 @@ whatsappRouter.get('/chat/:customerId', requireManagerAuth, async (c) => {
     });
 
     const config = getWhatsAppConfig(c.env);
+    const storeId = (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01';
+    const brand = getStoreBrand(c);
+    const storeDisplay = storeId === 'store_askar_01' ? 'Layali Askar Coldstore' : brand.displayName;
+    const storeParam = storeId && storeId !== 'store_askar_01' ? `?store=${encodeURIComponent(storeId)}` : '';
     // Format fallback body for older records where body was null
     const messages = (res.rows || []).map((m: any) => {
       let bodyText = m.body;
       if (!bodyText) {
-        const pwaTabLink = m.pwaLink || `${config.pwaBaseUrl}/tab/${encodeURIComponent(m.customerId)}`;
+        const pwaTabLink = m.pwaLink || `${config.pwaBaseUrl}/tab/${encodeURIComponent(m.customerId)}${storeParam}`;
         if (m.messageType === 'ONBOARDING') {
-          bodyText = `🛒 *Layali Askar Coldstore*\n\nHello *${m.customerName}*,\nYour Khata grocery account is now ready!\n\n📱 *Open your digital card here:*\n${pwaTabLink}\n\n• Check your daily purchases\n• Check your balance anytime\n• Pay easily with BenefitPay\n\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+          bodyText = `🛒 *${storeDisplay}*\n\nHello *${m.customerName}*,\nYour Khata grocery account is now ready!\n\n📱 *Open your digital card here:*\n${pwaTabLink}\n\n• Check your daily purchases\n• Check your balance anytime\n• Pay easily with BenefitPay\n\nThank you!\n*${storeDisplay}, Bahrain*`;
         } else if (m.messageType === 'PRE_PAYDAY_STATEMENT') {
-          bodyText = `📋 *Layali Askar Coldstore*\n\nHello *${m.customerName}*,\nReminder: Tomorrow is salary / payday.\n\n💰 *Total Bill Due:* *BD ${Number(m.balanceSnapshot || 0).toFixed(3)}*\n\n📱 *Open Digital Card:*\n${pwaTabLink}\n\nYou can pay at the counter or via BenefitPay.\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
+          bodyText = `📋 *${storeDisplay}*\n\nHello *${m.customerName}*,\nReminder: Tomorrow is salary / payday.\n\n💰 *Total Bill Due:* *BD ${Number(m.balanceSnapshot || 0).toFixed(3)}*\n\n📱 *Open Digital Card:*\n${pwaTabLink}\n\nYou can pay at the counter or via BenefitPay.\nThank you!\n*${storeDisplay}, Bahrain*`;
         } else {
-          bodyText = `Layali Cold Store notification sent to ${m.customerName}.`;
+          bodyText = `${storeDisplay} notification sent to ${m.customerName}.`;
         }
       }
       return {
@@ -1210,7 +1381,7 @@ whatsappRouter.get('/chat/:customerId', requireManagerAuth, async (c) => {
 
 // 12. WhatsApp Web Messenger API: Send Custom Chat Message
 whatsappRouter.post('/send-chat', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const body: any = await c.req.json().catch(() => ({}));
   const { customerId, phone, message } = body;
 
@@ -1236,6 +1407,7 @@ whatsappRouter.post('/send-chat', requireManagerAuth, async (c) => {
 
   await logWhatsAppMessage(db, {
     id: logId,
+    tenantId: (c.get('tenantId') as string) || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01',
     customerId: customerId || 'custom',
     customerName: custName,
     phone: sendRes.to || normalizeBahrainPhone(phone),
@@ -1268,9 +1440,23 @@ export const BENEFIT_PAY_INFO = {
 export function buildTieredAgingReminderMessage(
   customer: any,
   fifoAging: any,
-  options: { pwaBaseUrl?: string } = {}
+  options: { pwaBaseUrl?: string; brand?: StoreBrandProfile; storeId?: string } = {}
 ) {
   const pwaBaseUrl = (options.pwaBaseUrl || DEFAULT_PWA_URL).replace(/\/+$/, '');
+  const storeId = options.storeId || 'store_askar_01';
+  const brand = options.brand || DEFAULT_FLAGSHIP_BRAND;
+  const isFlagship = storeId === 'store_askar_01';
+  const storeTitleHeader = isFlagship
+    ? 'Layali Askar Supermarket | أسواق ليالي عسكر'
+    : brand.displayName;
+  const storeFooterEn = isFlagship ? 'Layali Askar Supermarket, Bahrain' : `${brand.displayName}, Bahrain`;
+  const storeAccountsDept = isFlagship ? 'Layali Askar Supermarket - Accounts Dept' : `${brand.displayName} - Accounts`;
+  const storeShortEn = isFlagship ? 'Layali Askar' : brand.displayName;
+  const bpMobile = isFlagship ? BENEFIT_PAY_INFO.mobile : (brand.benefitPayMobile || brand.phone || 'Counter');
+  const bpAccount = isFlagship ? BENEFIT_PAY_INFO.accountName : (brand.benefitPayAccountName || brand.displayName);
+  const bpIban = isFlagship ? BENEFIT_PAY_INFO.iban : (brand.benefitPayIban || 'Ask cashier');
+  const storeQuery = isFlagship ? '' : `?store=${encodeURIComponent(storeId)}`;
+
   const customerId = customer.id || '';
   const custName = (customer.name || 'Valued Customer').trim();
   const balance = Number(customer.balance ?? customer.currentBalance ?? 0);
@@ -1279,8 +1465,8 @@ export function buildTieredAgingReminderMessage(
   const oldestDate = fifoAging?.oldestUnpaidDate || fifoAging?.oldestUnpaidInvoiceDate || 'Recent';
   const agingRisk = fifoAging?.agingRisk || 'HEALTHY';
 
-  const statementUrl = `${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
-  const pwaTabLink = `${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const statementUrl = `${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}${storeQuery}`;
+  const pwaTabLink = `${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}${storeQuery}`;
   const customerRef = String(customerId).toUpperCase().slice(0, 8);
 
   const isDelinquent = agingRisk === 'DELINQUENT' || agingRisk === 'CRITICAL' || maxDebtAgeDays > 60;
@@ -1288,7 +1474,7 @@ export function buildTieredAgingReminderMessage(
 
   if (isDelinquent) {
     const message =
-      `🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
+      `🚨 *${storeTitleHeader}*
 *إشعار رسمي: مستحقات متأخرة السداد | URGENT PAYMENT NOTICE*
 
 عناية السيد/السيدة: *${custName}*،
@@ -1300,9 +1486,9 @@ export function buildTieredAgingReminderMessage(
 ⚠️ *الإجراء الاحترازي:* بطاقة NFC والآجل معلقة مؤقتاً حتى تمام السداد.
 
 يرجى سداد المبلغ بالكامل فوراً عبر تطبيق بنفت بي (BenefitPay Fawri+):
-📱 *رقم بنفت بي:* ${BENEFIT_PAY_INFO.mobile}
-🏢 *اسم المستفيد:* ${BENEFIT_PAY_INFO.accountName}
-🏦 *الآيبان الدولي:* ${BENEFIT_PAY_INFO.iban}
+📱 *رقم بنفت بي:* ${bpMobile}
+🏢 *اسم المستفيد:* ${bpAccount}
+🏦 *الآيبان الدولي:* ${bpIban}
 📋 *المرجع:* PAY-${customerRef}
 
 🔗 *كشف الحساب وتفاصيل الفواتير:*
@@ -1319,23 +1505,23 @@ Your grocery credit balance of *BD ${formattedBal}* is overdue by *${maxDebtAgeD
 ⚠️ *Action Taken:* Credit line & NFC card temporarily frozen pending full settlement.
 
 Please settle immediately via BenefitPay Fawri+:
-📱 *BenefitPay Mobile:* ${BENEFIT_PAY_INFO.mobile}
-🏢 *Account Name:* ${BENEFIT_PAY_INFO.accountName}
-🏦 *IBAN:* ${BENEFIT_PAY_INFO.iban}
+📱 *BenefitPay Mobile:* ${bpMobile}
+🏢 *Account Name:* ${bpAccount}
+🏦 *IBAN:* ${bpIban}
 📋 *Reference:* PAY-${customerRef}
 
 🔗 *Live Account & Statement Link:*
 ${statementUrl}
 
 If already paid, please reply with the transfer screenshot to unfreeze your account.
-*Layali Askar Supermarket - Accounts Dept*`;
+*${storeAccountsDept}*`;
 
     return { tier: 'DELINQUENT' as const, message, statementUrl, maxDebtAgeDays, agingRisk };
   }
 
   if (isWarning) {
     const message =
-      `⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
+      `⚠️ *${storeTitleHeader}*
 *تذكير بالسداد قبل دورة الرواتب | Due Date Notice*
 
 مرحباً *${custName}*،
@@ -1348,9 +1534,9 @@ If already paid, please reply with the transfer screenshot to unfreeze your acco
 يرجى التكرم بسداد المبلغ خلال دورة الرواتب الحالية لتجنب أي تعليق لتسهيلات الشراء بالآجل أو بطاقة NFC.
 
 📱 *الدفع السريع عبر بنفت بي (BenefitPay Fawri+):*
-• رقم الهاتف: ${BENEFIT_PAY_INFO.mobile}
-• اسم المستفيد: ${BENEFIT_PAY_INFO.accountName}
-• الآيبان (IBAN): ${BENEFIT_PAY_INFO.iban}
+• رقم الهاتف: ${bpMobile}
+• اسم المستفيد: ${bpAccount}
+• الآيبان (IBAN): ${bpIban}
 • المرجع: PAY-${customerRef}
 
 📄 *كشف الحساب وتفاصيل المشتريات:*
@@ -1359,7 +1545,7 @@ ${statementUrl}
 شاكرين لكم حسن تعاونكم الدائم 🙏
 -----------------------------------------
 Dear *${custName}*,
-Friendly reminder from Layali Askar Supermarket:
+Friendly reminder from ${isFlagship ? 'Layali Askar Supermarket' : brand.displayName}:
 Your grocery account has purchases pending for *${maxDebtAgeDays} days* (oldest: ${oldestDate}).
 
 💰 *Total Amount Due:* *BD ${formattedBal}*
@@ -1368,22 +1554,22 @@ Your grocery account has purchases pending for *${maxDebtAgeDays} days* (oldest:
 Please arrange settlement during this salary cycle to ensure continuous credit and active card access.
 
 📱 *Direct Settlement via BenefitPay Fawri+:*
-• Mobile: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• IBAN: ${BENEFIT_PAY_INFO.iban}
+• Mobile: ${bpMobile} (${bpAccount})
+• IBAN: ${bpIban}
 • Reference: PAY-${customerRef}
 
 📄 *Live Statement & Invoice PDF:*
 ${statementUrl}
 
 Thank you for your cooperation!
-*Layali Askar Supermarket, Bahrain*`;
+*${storeFooterEn}*`;
 
     return { tier: 'WARNING' as const, message, statementUrl, maxDebtAgeDays, agingRisk };
   }
 
   // 🟢 TIER 1: CURRENT DEBT (0–30 DAYS) - HEALTHY MONTHLY ACCOUNT SUMMARY
   const message =
-    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
+    `🛒 *${storeTitleHeader}*
 *كشف حساب البقالة الدوري | Monthly Khata Statement*
 
 مرحباً *${custName}*،
@@ -1400,13 +1586,13 @@ ${pwaTabLink}
 
 💳 *طرق الدفع المتاحة:*
 • نقداً أو بطاقة في المتجر
-• عبر بنفت بي (BenefitPay Fawri+): ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• الآيبان: ${BENEFIT_PAY_INFO.iban}
+• عبر بنفت بي (BenefitPay Fawri+): ${bpMobile} (${bpAccount})
+• الآيبان: ${bpIban}
 
 شاكرين لكم تسوقكم معنا دائماً 🙏
 -----------------------------------------
 Hello *${custName}*,
-Here is your current grocery account statement from Layali Askar:
+Here is your current grocery account statement from ${storeShortEn}:
 
 💰 *Current Balance:* *BD ${formattedBal}*
 🟢 *Account Status:* Healthy (Current 0–30 Days)
@@ -1419,11 +1605,11 @@ ${pwaTabLink}
 
 💳 *Payment Methods:*
 • Cash or Card at cashier counter
-• BenefitPay Fawri+: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• IBAN: ${BENEFIT_PAY_INFO.iban}
+• BenefitPay Fawri+: ${bpMobile} (${bpAccount})
+• IBAN: ${bpIban}
 
 Thank you for being a valued customer!
-*Layali Askar Supermarket, Bahrain*`;
+*${storeFooterEn}*`;
 
   return { tier: 'CURRENT' as const, message, statementUrl, maxDebtAgeDays, agingRisk };
 }
@@ -1432,7 +1618,7 @@ export async function sendAgingReminderMessage(
   env: Env,
   db: DbClient,
   customer: any,
-  options: { fifoAging?: any; pwaBaseUrl?: string } = {}
+  options: { fifoAging?: any; pwaBaseUrl?: string; brand?: StoreBrandProfile; storeId?: string; tenantId?: string } = {}
 ) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
@@ -1453,6 +1639,7 @@ export async function sendAgingReminderMessage(
     const failId = `wa_nophone_${customerId}_${Date.now()}`;
     await logWhatsAppMessage(db, {
       id: failId,
+      tenantId: options.tenantId || 'tenant_askar_01',
       customerId,
       customerName: custName,
       phone: '',
@@ -1472,6 +1659,7 @@ export async function sendAgingReminderMessage(
 
   await logWhatsAppMessage(db, {
     id: logId,
+    tenantId: options.tenantId || 'tenant_askar_01',
     customerId,
     customerName: custName,
     phone: sendRes.to || normalizeBahrainPhone(phone),
@@ -1589,7 +1777,7 @@ export async function batchSendAgingReminders(
 
 // 13. Preview FIFO Aging Reminder Message (Inspect bilingual text & BenefitPay details)
 whatsappRouter.get('/preview-aging-reminder/:customerId', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const customerId = c.req.param('customerId') || '';
 
   try {
@@ -1610,7 +1798,11 @@ whatsappRouter.get('/preview-aging-reminder/:customerId', async (c) => {
     }
 
     const config = getWhatsAppConfig(c.env);
-    const preview = buildTieredAgingReminderMessage(customer, fifoAging, { pwaBaseUrl: config.pwaBaseUrl });
+    const preview = buildTieredAgingReminderMessage(customer, fifoAging, {
+      pwaBaseUrl: config.pwaBaseUrl,
+      brand: getStoreBrand(c),
+      storeId: (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01'
+    });
 
     return c.json({
       success: true,
@@ -1630,7 +1822,7 @@ whatsappRouter.get('/preview-aging-reminder/:customerId', async (c) => {
 
 // 14. Manual Trigger: Send FIFO Tiered Aging Reminder to Single Customer
 whatsappRouter.post('/send-aging-reminder/:customerId', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const customerId = c.req.param('customerId') || '';
 
   try {
@@ -1644,7 +1836,12 @@ whatsappRouter.post('/send-aging-reminder/:customerId', requireManagerAuth, asyn
     }
 
     const config = getWhatsAppConfig(c.env);
-    const result = await sendAgingReminderMessage(c.env, db, customer, { pwaBaseUrl: config.pwaBaseUrl });
+    const result = await sendAgingReminderMessage(c.env, db, customer, {
+      pwaBaseUrl: config.pwaBaseUrl,
+      brand: getStoreBrand(c),
+      storeId: (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01',
+      tenantId: (c.get('tenantId') as string) || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01'
+    });
     return c.json(result);
   } catch (err: any) {
     return c.json({ success: false, error: err?.message }, 500);
@@ -1653,7 +1850,7 @@ whatsappRouter.post('/send-aging-reminder/:customerId', requireManagerAuth, asyn
 
 // 15. Batch Trigger: Send FIFO Tiered Aging Reminders by Risk Tier
 whatsappRouter.post('/batch-aging-reminders', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const body: any = await c.req.json().catch(() => ({}));
   const {
     targetTier = 'ALL',

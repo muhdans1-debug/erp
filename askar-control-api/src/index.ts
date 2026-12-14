@@ -397,6 +397,21 @@ async function ensureControlTierSchema(db: Client): Promise<void> {
           args: []
         },
         {
+          sql: `CREATE TABLE IF NOT EXISTS ControlOnboardingWaSession (
+            id TEXT PRIMARY KEY,
+            challengeCode TEXT NOT NULL UNIQUE,
+            expectedPhone TEXT NOT NULL,
+            verifiedPhone TEXT,
+            storeName TEXT NOT NULL,
+            ip TEXT,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            expiresAt INTEGER NOT NULL,
+            verifiedAt TEXT,
+            createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+          )`,
+          args: []
+        },
+        {
           sql: `INSERT OR IGNORE INTO ControlStateConfig (key, value) VALUES ('allow_self_serve_onboarding', '1')`,
           args: []
         }
@@ -430,6 +445,51 @@ function generate6DigitOtp(): string {
   const buf = new Uint32Array(1);
   crypto.getRandomValues(buf);
   return String(100000 + (buf[0] % 900000));
+}
+
+function generateWaChallengeCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const rand = new Uint8Array(6);
+  crypto.getRandomValues(rand);
+  return Array.from(rand).map((b) => alphabet[b % alphabet.length]).join('');
+}
+
+async function issueOnboardingSessionForPhone(db: Client, env: Env, rawPhone: string) {
+  const phone = normalizePhoneDigits(rawPhone);
+  const existingAccRes = await db.execute({
+    sql: `SELECT id, phone, storeId, trialConsumedAt FROM ControlMerchantAccount WHERE phone = ? LIMIT 1`,
+    args: [phone]
+  });
+  let accountId = '';
+  let existingStoreId: string | null = null;
+  let trialEligible = true;
+
+  if (existingAccRes.rows?.length) {
+    const acc = existingAccRes.rows[0] as any;
+    accountId = String(acc.id);
+    existingStoreId = acc.storeId ? String(acc.storeId) : null;
+    trialEligible = !acc.trialConsumedAt && !existingStoreId;
+  } else {
+    accountId = `mrc_${crypto.randomUUID()}`;
+    await db.execute({
+      sql: `INSERT INTO ControlMerchantAccount (id, phone, status) VALUES (?, ?, 'ACTIVE')`,
+      args: [accountId, phone]
+    });
+  }
+
+  const merchantSecret = await deriveMerchantJwtSecret(env);
+  const onboardingToken = await signMerchantJwt(
+    { sub: accountId, role: 'ONBOARDING_APPLICANT', phone },
+    merchantSecret,
+    900
+  );
+
+  return {
+    onboardingToken,
+    phone: `+${phone}`,
+    trialEligible,
+    existingStoreId
+  };
 }
 
 function slugifyStoreName(name: string, fallbackDigits = ''): string {
@@ -2113,6 +2173,60 @@ app.get('/internal/quarantine-check', async (c) => {
   });
 });
 
+app.post('/internal/onboarding/wa-verified', async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  const body = await c.req.json().catch(() => ({}));
+  const challengeCode = String(body?.code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const fromPhone = normalizePhoneDigits(body?.fromPhone || '');
+  if (!challengeCode || !fromPhone) {
+    return c.json({ ok: false, reason: 'INVALID_PAYLOAD' }, 400);
+  }
+
+  const now = Date.now();
+  const res = await db.execute({
+    sql: `SELECT id, expectedPhone, storeName, status, expiresAt
+          FROM ControlOnboardingWaSession
+          WHERE challengeCode = ? LIMIT 1`,
+    args: [challengeCode]
+  });
+  const row = res.rows?.[0] as any;
+  if (!row || row.status !== 'PENDING' || Number(row.expiresAt || 0) < now) {
+    return c.json({ ok: false, reason: 'EXPIRED_OR_NOT_FOUND' }, 404);
+  }
+
+  const expectedPhone = normalizePhoneDigits(row.expectedPhone);
+  const expectedTail = expectedPhone.slice(-8);
+  const phoneMatches =
+    expectedPhone === fromPhone ||
+    (expectedTail.length === 8 && fromPhone.endsWith(expectedTail));
+  if (!phoneMatches) {
+    return c.json({
+      ok: false,
+      reason: 'PHONE_MISMATCH',
+      expectedSuffix: expectedPhone.slice(-4)
+    });
+  }
+
+  const nowIso = new Date(now).toISOString();
+  const upd = await db.execute({
+    sql: `UPDATE ControlOnboardingWaSession
+          SET status = 'VERIFIED', verifiedPhone = ?, verifiedAt = ?
+          WHERE id = ? AND status = 'PENDING'`,
+    args: [fromPhone, nowIso, row.id]
+  });
+  if ((upd.rowsAffected ?? 0) < 1) {
+    return c.json({ ok: false, reason: 'ALREADY_VERIFIED' }, 409);
+  }
+
+  return c.json({
+    ok: true,
+    sessionId: String(row.id),
+    storeName: String(row.storeName),
+    phone: `+${fromPhone}`
+  });
+});
+
 app.post('/internal/edge-siem', async (c) => {
   // Called directly via Cloudflare Service Binding (CONTROL_API) from askar-edge-api
   const body = await c.req.json().catch(() => ({}));
@@ -2862,13 +2976,25 @@ app.post('/public/onboarding/start-otp', async (c) => {
   const otpId = `otp_${crypto.randomUUID()}`;
   const otpCode = generate6DigitOtp();
   const otpHash = await sha256Hex(`otp:${otpId}:${otpCode}`);
+  const waSessionId = `was_${crypto.randomUUID()}`;
+  const challengeCode = generateWaChallengeCode();
   const expiresAt = now + 10 * 60 * 1000;
 
-  await db.execute({
-    sql: `INSERT INTO ControlOnboardingOtp (id, destination, otpHash, ip, attempts, expiresAt)
-          VALUES (?, ?, ?, ?, 0, ?)`,
-    args: [otpId, rawPhone, otpHash, clientIp, expiresAt]
-  });
+  await db.batch(
+    [
+      {
+        sql: `INSERT INTO ControlOnboardingOtp (id, destination, otpHash, ip, attempts, expiresAt)
+              VALUES (?, ?, ?, ?, 0, ?)`,
+        args: [otpId, rawPhone, otpHash, clientIp, expiresAt]
+      },
+      {
+        sql: `INSERT INTO ControlOnboardingWaSession (id, challengeCode, expectedPhone, storeName, ip, status, expiresAt)
+              VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`,
+        args: [waSessionId, challengeCode, rawPhone, storeName, clientIp, expiresAt]
+      }
+    ],
+    'write'
+  );
 
   if (lockState.count + 1 >= 10) {
     await recordGlobalLoginFailure(db, lockKey, lockState.count + 1, now + 15 * 60 * 1000, now);
@@ -2885,11 +3011,10 @@ app.post('/public/onboarding/start-otp', async (c) => {
     fallbackText: `Askar POS Verification Code: ${otpCode}\nStore: ${storeName}\nValid for 10 minutes. Do not share this code.`
   });
 
-  // Notify Founder if direct Meta OTP template delivery did not succeed (so onboarding can continue during Meta template review)
   if (waRes.status !== 'SENT') {
     await sendFounderWhatsAppText(
       c.env,
-      `[Askar Onboarding OTP Relay]\nStore: ${storeName}\nPhone: +${rawPhone}\nCode: ${otpCode}\nMeta Status: ${waRes.status} (${waRes.error || 'template pending'})`
+      `[Askar Onboarding Request]\nStore: ${storeName}\nPhone: +${rawPhone}\nRelay Code: ${otpCode}\n1-Tap WA Token: ONBOARD ${challengeCode}`
     ).catch(() => {});
   } else {
     await sendFounderWhatsAppText(
@@ -2898,17 +3023,70 @@ app.post('/public/onboarding/start-otp', async (c) => {
     ).catch(() => {});
   }
 
+  const waSenderDigits = '97333419252';
+  const waVerifyText = `ONBOARD ${challengeCode}`;
+  const waVerifyUrl = `https://wa.me/${waSenderDigits}?text=${encodeURIComponent(waVerifyText)}`;
+
   return c.json({
     success: true,
     otpId,
+    waSessionId,
+    challengeCode,
+    waVerifyText,
+    waVerifyUrl,
+    waSenderPhone: `+${waSenderDigits}`,
     phone: `+${rawPhone}`,
     deliveryStatus: waRes.status,
-    deliveryMethod: waRes.status === 'SENT' ? waRes.method : 'FOUNDER_RELAY',
+    deliveryMethod: waRes.status === 'SENT' ? waRes.method : 'WA_1TAP_INBOUND',
     expiresInSeconds: 600,
     deliveryHint:
       waRes.status === 'SENT'
-        ? `6-digit verification code sent to WhatsApp +${rawPhone}.`
-        : `Verification code queued via Askar Support (+973 33419252) because WhatsApp OTP template is pending Meta approval.`
+        ? `Enter the 6-digit WhatsApp code sent to +${rawPhone}, OR verify in 1 tap via WhatsApp.`
+        : `Tap "Open WhatsApp & Send" (or scan the QR) to verify +${rawPhone} in 2 seconds — or enter the support code.`
+  });
+});
+
+app.get('/public/onboarding/wa-status', async (c) => {
+  const sessionId = sanitizeTelemetryText(c.req.query('sessionId') || '', 80);
+  if (!sessionId) {
+    return c.json({ success: false, error: 'sessionId required.' }, 400);
+  }
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  const res = await db.execute({
+    sql: `SELECT id, verifiedPhone, expectedPhone, status, expiresAt
+          FROM ControlOnboardingWaSession WHERE id = ? LIMIT 1`,
+    args: [sessionId]
+  });
+  const row = res.rows?.[0] as any;
+  if (!row) {
+    return c.json({ success: false, error: 'Verification session not found.' }, 404);
+  }
+  const now = Date.now();
+  if (row.status === 'PENDING') {
+    if (Number(row.expiresAt || 0) < now) {
+      return c.json({ success: true, verified: false, status: 'EXPIRED' });
+    }
+    return c.json({ success: true, verified: false, status: 'PENDING' });
+  }
+  if (row.status === 'CONSUMED') {
+    return c.json({ success: false, error: 'Verification session already claimed.' }, 409);
+  }
+
+  const consumeRes = await db.execute({
+    sql: `UPDATE ControlOnboardingWaSession SET status = 'CONSUMED' WHERE id = ? AND status = 'VERIFIED'`,
+    args: [sessionId]
+  });
+  if ((consumeRes.rowsAffected ?? 0) < 1) {
+    return c.json({ success: true, verified: false, status: 'PENDING' });
+  }
+
+  const session = await issueOnboardingSessionForPhone(db, c.env, String(row.verifiedPhone || row.expectedPhone));
+  return c.json({
+    success: true,
+    verified: true,
+    status: 'VERIFIED',
+    ...session
   });
 });
 
@@ -2960,41 +3138,11 @@ app.post('/public/onboarding/verify-otp', async (c) => {
     return c.json({ success: false, error: 'Verification code already consumed.' }, 409);
   }
 
-  const phone = String(otpRow.destination);
-  const existingAccRes = await db.execute({
-    sql: `SELECT id, phone, storeId, trialConsumedAt FROM ControlMerchantAccount WHERE phone = ? LIMIT 1`,
-    args: [phone]
-  });
-  let accountId = '';
-  let existingStoreId: string | null = null;
-  let trialEligible = true;
-
-  if (existingAccRes.rows?.length) {
-    const acc = existingAccRes.rows[0] as any;
-    accountId = String(acc.id);
-    existingStoreId = acc.storeId ? String(acc.storeId) : null;
-    trialEligible = !acc.trialConsumedAt && !existingStoreId;
-  } else {
-    accountId = `mrc_${crypto.randomUUID()}`;
-    await db.execute({
-      sql: `INSERT INTO ControlMerchantAccount (id, phone, status) VALUES (?, ?, 'ACTIVE')`,
-      args: [accountId, phone]
-    });
-  }
-
-  const merchantSecret = await deriveMerchantJwtSecret(c.env);
-  const onboardingToken = await signMerchantJwt(
-    { sub: accountId, role: 'ONBOARDING_APPLICANT', phone },
-    merchantSecret,
-    900
-  );
+  const session = await issueOnboardingSessionForPhone(db, c.env, String(otpRow.destination));
 
   return c.json({
     success: true,
-    onboardingToken,
-    phone: `+${phone}`,
-    trialEligible,
-    existingStoreId
+    ...session
   });
 });
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   KeyRound,
   Store,
@@ -9,8 +9,11 @@ import {
   X,
   ArrowRight,
   PackageCheck,
-  ShieldCheck
+  ShieldCheck,
+  MessageCircle,
+  ExternalLink
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { DEFAULT_EDGE_API_URL, setActiveStoreBinding } from '../utils/apiConfig';
 
 const CONTROL_API_URL = 'https://askar-control-api.layali-askar-pos.workers.dev';
@@ -71,6 +74,9 @@ export default function StoreActivationWizard({
   const [phone, setPhone] = useState('');
   const [vatTrn, setVatTrn] = useState('');
   const [otpId, setOtpId] = useState('');
+  const [waSessionId, setWaSessionId] = useState('');
+  const [waVerifyUrl, setWaVerifyUrl] = useState('');
+  const [waVerifyText, setWaVerifyText] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [otpDeliveryHint, setOtpDeliveryHint] = useState('');
   const [onboardingToken, setOnboardingToken] = useState('');
@@ -189,8 +195,11 @@ export default function StoreActivationWizard({
         throw new Error(data?.error || `Could not send verification code (HTTP ${res.status})`);
       }
       setOtpId(data.otpId);
+      setWaSessionId(data.waSessionId || '');
+      setWaVerifyUrl(data.waVerifyUrl || '');
+      setWaVerifyText(data.waVerifyText || '');
       setOtpCode('');
-      setOtpDeliveryHint(data.deliveryHint || 'Enter the 6-digit verification code sent to your WhatsApp.');
+      setOtpDeliveryHint(data.deliveryHint || 'Tap WhatsApp Verify or enter the 6-digit code.');
       setOnboardingStep('otp');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to send verification code.');
@@ -198,6 +207,37 @@ export default function StoreActivationWizard({
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (tab !== 'quick' || onboardingStep !== 'otp' || !waSessionId) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(
+          `${CONTROL_API_URL}/public/onboarding/wa-status?sessionId=${encodeURIComponent(waSessionId)}`,
+          { cache: 'no-store' }
+        );
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && data?.verified && data?.onboardingToken) {
+          setOnboardingToken(data.onboardingToken);
+          setTrialEligible(data.trialEligible !== false);
+          setExistingTrialStoreId(data.existingStoreId || null);
+          setSuccessMsg(`WhatsApp ${data.phone} verified automatically!`);
+          setErrorMsg('');
+          setOnboardingStep('plan');
+        }
+      } catch {
+        // Ignore transient poll errors; next tick retries
+      }
+    };
+    const timer = setInterval(poll, 2000);
+    poll();
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [tab, onboardingStep, waSessionId]);
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -526,43 +566,75 @@ export default function StoreActivationWizard({
               )}
 
               {onboardingStep === 'otp' && (
-                <form onSubmit={handleVerifyOtp} className="space-y-4">
+                <div className="space-y-4">
                   <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 text-xs text-indigo-200">
                     {otpDeliveryHint}
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                      6-Digit WhatsApp Verification Code
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="123456"
-                      autoFocus
-                      required
-                      className="w-full h-14 px-4 rounded-2xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white font-mono text-2xl font-black tracking-[0.25em] text-center outline-none"
-                    />
-                  </div>
-                  <div className="flex gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => { setOnboardingStep('identity'); setErrorMsg(''); }}
-                      className="h-12 px-4 rounded-2xl bg-[#221f21] hover:bg-[#2b272a] text-xs font-bold text-[#adb5bd] cursor-pointer"
-                    >
-                      Back
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busy || otpCode.length !== 6}
-                      className="flex-1 h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
-                    >
-                      {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
-                      <span>{busy ? 'Verifying...' : 'Confirm Code & Pick Plan'}</span>
-                    </button>
-                  </div>
-                </form>
+
+                  {waVerifyUrl && (
+                    <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 flex flex-col sm:flex-row items-center gap-4">
+                      <div className="bg-white p-2 rounded-xl shrink-0">
+                        <QRCodeSVG value={waVerifyUrl} size={96} level="M" />
+                      </div>
+                      <div className="flex-1 space-y-2 text-center sm:text-left">
+                        <div className="text-xs font-black text-emerald-300 flex items-center justify-center sm:justify-start gap-1.5">
+                          <MessageCircle size={15} />
+                          <span>1-Tap WhatsApp Instant Verification (Recommended)</span>
+                        </div>
+                        <p className="text-[11px] text-[#cfd5db] leading-snug">
+                          Scan with your phone camera or tap below, then press <b>Send</b> in WhatsApp (<code>{waVerifyText}</code>). This screen unlocks automatically in 2 seconds.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+                          <a
+                            href={waVerifyUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black transition"
+                          >
+                            <span>Open WhatsApp &amp; Send</span>
+                            <ExternalLink size={13} />
+                          </a>
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-300/90">
+                            <Loader2 size={12} className="animate-spin" /> Waiting for WhatsApp send...
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <form onSubmit={handleVerifyOtp} className="space-y-3 pt-1 border-t border-[#2b272a]">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                        Or Enter 6-Digit Support / OTP Code
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="123456"
+                        className="w-full h-12 px-4 rounded-2xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white font-mono text-xl font-black tracking-[0.25em] text-center outline-none"
+                      />
+                    </div>
+                    <div className="flex gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => { setOnboardingStep('identity'); setWaSessionId(''); setErrorMsg(''); }}
+                        className="h-12 px-4 rounded-2xl bg-[#221f21] hover:bg-[#2b272a] text-xs font-bold text-[#adb5bd] cursor-pointer"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={busy || otpCode.length !== 6}
+                        className="flex-1 h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+                      >
+                        {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
+                        <span>{busy ? 'Verifying...' : 'Confirm Code & Pick Plan'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
               )}
 
               {onboardingStep === 'plan' && (

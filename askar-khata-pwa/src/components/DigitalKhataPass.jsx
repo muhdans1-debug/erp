@@ -1,5 +1,8 @@
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import { QRCodeSVG, QRCodeCanvas } from 'qrcode.react';
+import Barcode from 'react-barcode';
+import JsBarcode from 'jsbarcode';
+import { getLocalStoreBeaconUrl, resilientApiFetch } from '../utils/apiConfig';
 import {
   QrCode,
   Maximize2,
@@ -85,7 +88,7 @@ const TRANSLATIONS = {
     wallpaperDesc: 'फोन अनलॉक किए बिना सीधे स्क्रीन दिखाकर स्कैन कराएं',
     wallpaperSaved: 'वॉलपेपर सेव हो गया! इसे फोन की लॉक स्क्रीन बनाएं।',
     room: 'कमरा / मेस',
-    personalTab: 'व्यक्तिগত खाता',
+    personalTab: 'निजी खाता',
     close: 'बंद करें',
     modalTitle: 'कैशियर के स्कैनर के सामने रखें',
     modalHint: 'बारकोड स्कैनर स्क्रीन से तुरंत स्कैन कर लेगा',
@@ -104,18 +107,23 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
   const t = TRANSLATIONS[lang] || TRANSLATIONS.en;
   const isRtl = lang === 'ar';
 
-  // Primary scannable token: Uses PWA tab URL for dual compatibility (POS barcode scanner gun + mobile phone camera)
-  const customerId = customer.id || customer._id || customer.customerId || customer.cardUid || customer.phone;
+  // Primary scannable tokens:
+  // 1. 2D QR (?akp=1 PWA tab URL) for phone camera + 2D POS imager
+  // 2. 1D Code128 (AKC-<id>) for 1D laser guns & keyboard wedges (never collides with numeric product EAN/UPC)
+  const customerId = String(
+    customer.id || customer._id || customer.customerId || customer.cardUid || customer.phone || ''
+  ).trim();
   const baseUrl = (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')
     ? window.location.origin
     : 'https://askar-khata-pwa.vercel.app';
-  const passUrl = `${baseUrl}/tab/${customerId}`;
+  const passUrl = `${baseUrl}/tab/${encodeURIComponent(customerId)}?akp=1`;
+  const code128Token = `AKC-${customerId}`;
 
   const primaryMessName = (customer.messes && customer.messes.length > 0)
     ? customer.messes[0].group_name || customer.messes[0].name
     : null;
 
-  // 1-Tap Counter Beacon Signal (Works across 4G/5G Cellular and Store Wi-Fi)
+  // 1-Tap Counter Beacon Signal (Works across 4G/5G Cellular and Store Wi-Fi with honest status feedback)
   const handleAnnounceAtCounter = async () => {
     if (beaconStatus === 'SENDING') return;
     setBeaconStatus('SENDING');
@@ -128,41 +136,39 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
 
     const payload = JSON.stringify({
       customerId: customer.id,
+      customerName: customer.name || 'Customer',
       terminalId: 'T1'
     });
 
     const headers = { 'Content-Type': 'application/json' };
 
-    // 1. Direct Sovereign Cloudflare Edge Gateway (Always reachable over cellular 4G/5G without store Wi-Fi)
-    const edgePromise = fetch('https://askar-edge-api.layali-askar-pos.workers.dev/api/khata/present-at-counter', {
+    const cloudPromise = resilientApiFetch('/api/khata/present-at-counter', {
       method: 'POST',
       headers,
       body: payload
-    }).catch(() => null);
+    }).then((r) => (r.ok ? true : Promise.reject(new Error('cloud_not_ok'))));
 
-    // 2. Relative API or Vercel Cloud Proxy
-    const vercelPromise = fetch('/api/khata/present-at-counter', {
-      method: 'POST',
-      headers,
-      body: payload
-    }).catch(() => null);
-
-    // 3. Local store master server (only attempted if customer is on plain HTTP)
-    const localPromise = (typeof window !== 'undefined' && window.location.protocol === 'http:')
-      ? fetch('http://192.168.8.7:3000/api/khata/present-at-counter', {
+    const localBeaconUrl = getLocalStoreBeaconUrl();
+    const localPromise = localBeaconUrl
+      ? fetch(localBeaconUrl, {
           method: 'POST',
           headers,
           body: payload
-        }).catch(() => null)
-      : Promise.resolve(null);
+        }).then((r) => (r.ok ? true : Promise.reject(new Error('local_not_ok'))))
+      : Promise.reject(new Error('no_local'));
 
     try {
-      await Promise.all([edgePromise, vercelPromise, localPromise]);
-      setBeaconStatus('SENT');
-      setTimeout(() => setBeaconStatus('IDLE'), 20000);
+      const won = await Promise.any([localPromise, cloudPromise]).catch(() => false);
+      if (won) {
+        setBeaconStatus('SENT');
+        setTimeout(() => setBeaconStatus('IDLE'), 20000);
+      } else {
+        setBeaconStatus('ERROR');
+        setTimeout(() => setBeaconStatus('IDLE'), 4000);
+      }
     } catch {
-      setBeaconStatus('SENT');
-      setTimeout(() => setBeaconStatus('IDLE'), 20000);
+      setBeaconStatus('ERROR');
+      setTimeout(() => setBeaconStatus('IDLE'), 4000);
     }
   };
 
@@ -235,9 +241,9 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
       }
 
       // 4. Massive Scannable QR Code Box (Pure White Background with 4-module quiet zone)
-      const qrBoxSize = 720;
+      const qrBoxSize = 620;
       const qrBoxX = (1080 - qrBoxSize) / 2;
-      const qrBoxY = 670;
+      const qrBoxY = 650;
 
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
@@ -252,7 +258,7 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
       ctx.stroke();
 
       // Draw QR Canvas centered
-      const qrDrawPadding = 50;
+      const qrDrawPadding = 46;
       ctx.drawImage(
         qrCanvas,
         qrBoxX + qrDrawPadding,
@@ -261,18 +267,47 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
         qrBoxSize - (qrDrawPadding * 2)
       );
 
+      // 4b. Dedicated 1D Code128 Customer Badge Strip (AKC-<id>) for 1D laser guns
+      try {
+        const barCanvas = document.createElement('canvas');
+        JsBarcode(barCanvas, code128Token, {
+          format: 'CODE128',
+          width: 4,
+          height: 110,
+          displayValue: true,
+          fontSize: 28,
+          margin: 18,
+          background: '#ffffff',
+          lineColor: '#000000'
+        });
+        const barBoxW = 760;
+        const barBoxH = 175;
+        const barBoxX = (1080 - barBoxW) / 2;
+        const barBoxY = 1295;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.roundRect(barBoxX, barBoxY, barBoxW, barBoxH, 28);
+        ctx.fill();
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.roundRect(barBoxX, barBoxY, barBoxW, barBoxH, 28);
+        ctx.stroke();
+        ctx.drawImage(barCanvas, barBoxX + 20, barBoxY + 12, barBoxW - 40, barBoxH - 24);
+      } catch {}
+
       // 5. High-Visibility Cashier Instructions
       ctx.fillStyle = '#ffffff';
-      ctx.font = '900 42px sans-serif';
-      ctx.fillText('⚡ POINT AT CASHIER SCANNER', 540, 1460);
+      ctx.font = '900 40px sans-serif';
+      ctx.fillText('⚡ POINT AT CASHIER SCANNER', 540, 1545);
 
       ctx.fillStyle = '#10b981';
-      ctx.font = 'bold 32px sans-serif';
-      ctx.fillText('0.1s Fast Scan • No Phone Unlock Required', 540, 1515);
+      ctx.font = 'bold 30px sans-serif';
+      ctx.fillText('QR & 1D Customer Badge • 0.1s Scan', 540, 1598);
 
       ctx.fillStyle = '#64748b';
       ctx.font = 'normal 26px sans-serif';
-      ctx.fillText('കൗണ്ടറിൽ ഫോൺ സ്ക്രീൻ കാണിക്കുക • لا حاجة لفتح القفل', 540, 1565);
+      ctx.fillText('കൗണ്ടറിൽ ഫോൺ സ്ക്രീൻ കാണിക്കുക • لا حاجة لفتح القفل', 540, 1648);
 
       // Footer
       ctx.fillStyle = '#334155';
@@ -393,6 +428,24 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
                 Card: <span className="text-slate-400">{customer.cardUid}</span>
               </div>
             )}
+
+            {/* Dedicated 1D Code128 Customer Badge Strip (for 1D laser scanners; never collides with retail SKUs) */}
+            <div
+              onClick={() => setShowEnlargeModal(true)}
+              className="mt-2 inline-block bg-white rounded-xl px-2.5 py-1.5 border border-emerald-400/70 cursor-pointer max-w-full overflow-hidden"
+              title="1D Customer Barcode Badge (Code128)"
+            >
+              <Barcode
+                value={code128Token}
+                format="CODE128"
+                width={1.3}
+                height={34}
+                fontSize={10}
+                margin={2}
+                background="#ffffff"
+                lineColor="#000000"
+              />
+            </div>
           </div>
         </div>
 
@@ -413,6 +466,8 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
                 <CheckCircle2 className="w-4 h-4 text-white" />
                 <span>{t.atCounterActive || 'Notified POS Cashier'}</span>
               </>
+            ) : beaconStatus === 'ERROR' ? (
+              <span>Unable to reach counter — show QR above</span>
             ) : beaconStatus === 'SENDING' ? (
               <>
                 <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
@@ -481,15 +536,27 @@ export default function DigitalKhataPass({ customer, lang = 'en' }) {
               {t.modalHint}
             </p>
 
-            {/* Giant High-Contrast Pure White QR Card */}
-            <div className="p-4 bg-white rounded-3xl shadow-2xl border-4 border-emerald-400 inline-block mb-4">
+            {/* Giant High-Contrast Pure White QR + 1D Badge Card */}
+            <div className="p-4 bg-white rounded-3xl shadow-2xl border-4 border-emerald-400 inline-flex flex-col items-center gap-3 mb-4 max-w-full">
               <QRCodeSVG
                 value={passUrl}
-                size={250}
+                size={230}
                 level="M"
                 bgColor="#FFFFFF"
                 fgColor="#000000"
               />
+              <div className="border-t border-slate-200 pt-2 w-full flex justify-center overflow-hidden">
+                <Barcode
+                  value={code128Token}
+                  format="CODE128"
+                  width={1.5}
+                  height={46}
+                  fontSize={11}
+                  margin={2}
+                  background="#ffffff"
+                  lineColor="#000000"
+                />
+              </div>
             </div>
 
             {/* Customer Details Under QR */}

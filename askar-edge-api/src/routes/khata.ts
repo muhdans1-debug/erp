@@ -17,7 +17,7 @@ import { emitEdgeSiem } from '../services/socSiem.ts';
 import { normalizeNfcUid, stripNfcSeparators, calculateNewBalance, checkCreditLimit } from '../shared/domainRules.ts';
 import { EdgeFifoEngine } from '../services/fifoEngine.ts';
 import { dispatchEdgeCustomerNotification } from '../services/pushNotifications.ts';
-import { emitCustomerRealtimeUpdate, emitMultiCustomerRealtimeUpdates, getCustomerStreamKey } from '../services/realtimeStream.ts';
+import { emitCustomerRealtimeUpdate, emitMultiCustomerRealtimeUpdates, emitStoreCounterBeacon, getCustomerStreamKey, getStoreCounterStreamKey } from '../services/realtimeStream.ts';
 import {
   ensurePairingTablesEdge,
   registerCustomerDeviceEdge,
@@ -6294,6 +6294,13 @@ async function handlePresentAtCounter(c: any) {
       terminalId
     });
 
+    // Push immediately to Lenovo / POS via Durable Object stream (0-150ms delivery vs 2.5s poll wait)
+    if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+      c.executionCtx.waitUntil(emitStoreCounterBeacon(c.env, storeId, record));
+    } else {
+      emitStoreCounterBeacon(c.env, storeId, record).catch(() => {});
+    }
+
     return c.json({
       success: true,
       beaconId: record.id,
@@ -6336,6 +6343,7 @@ async function handleGetLatestCounterBeacon(c: any) {
 // POST: Legacy single-beacon ACK endpoint
 async function handleAckCounterBeacon(c: any) {
   const db = getRequestDb(c);
+  const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const body = await c.req.json().catch(() => ({}));
   const targetId = String(body.id || 'active_beacon');
   const terminalId = String(body.terminalId || 'T1');
@@ -6345,6 +6353,18 @@ async function handleAckCounterBeacon(c: any) {
       status: 'DELIVERED',
       terminalId
     });
+    if (res.customerId) {
+      const pushTask = emitCustomerRealtimeUpdate(c.env, {
+        type: 'BEACON_STATUS',
+        customerId: res.customerId,
+        storeId,
+        beaconId: res.id,
+        beaconStatus: 'DELIVERED',
+        terminalId
+      });
+      if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(pushTask);
+      else pushTask.catch(() => {});
+    }
     return c.json({ success: true, acknowledged: true, ...res, timestamp: Date.now() });
   } catch (err: any) {
     return c.json({ success: false, error: err?.message }, 500);
@@ -6366,9 +6386,25 @@ async function handleListCounterQueueEdge(c: any) {
   }
 }
 
+// GET: Real-time Store Counter Push Stream for Lenovo Cloud-to-LAN Bridge
+async function handleStoreCounterStreamEdge(c: any) {
+  if (!c.env?.CUSTOMER_STREAM_HUB) {
+    return c.json({ success: false, error: 'Store stream hub unavailable' }, 503);
+  }
+  const storeId = (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01';
+  const doId = c.env.CUSTOMER_STREAM_HUB.idFromName(getStoreCounterStreamKey(storeId));
+  const stub = c.env.CUSTOMER_STREAM_HUB.get(doId);
+  const isWs = (c.req.header('upgrade') || '').toLowerCase() === 'websocket';
+  const targetPath = isWs ? 'https://stream-hub/ws' : 'https://stream-hub/sse';
+  const headers = new Headers(c.req.raw.headers);
+  headers.set('x-stream-auth', '1');
+  return stub.fetch(new Request(targetPath, { method: c.req.method, headers }));
+}
+
 // POST: Transition counter arrival status (DELIVERED -> LINKED / DISMISSED)
 async function handleUpdateCounterQueueStateEdge(c: any) {
   const db = getRequestDb(c);
+  const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   try {
     const id = c.req.param('id') || '';
     const body = await c.req.json().catch(() => ({}));
@@ -6376,6 +6412,18 @@ async function handleUpdateCounterQueueStateEdge(c: any) {
     const status = (rawStatus === 'LINKED' || rawStatus === 'DISMISSED') ? rawStatus : 'DELIVERED';
     const terminalId = String(body.terminalId || 'T1');
     const result = await updateCounterBeaconStateEdge(db, { id, status, terminalId });
+    if (result.customerId) {
+      const pushTask = emitCustomerRealtimeUpdate(c.env, {
+        type: 'BEACON_STATUS',
+        customerId: result.customerId,
+        storeId,
+        beaconId: result.id,
+        beaconStatus: status,
+        terminalId
+      });
+      if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(pushTask);
+      else pushTask.catch(() => {});
+    }
     return c.json({ success: true, ...result, timestamp: Date.now() });
   } catch (err: any) {
     return c.json({ success: false, error: err?.message }, 500);
@@ -6386,7 +6434,6 @@ async function handleUpdateCounterQueueStateEdge(c: any) {
 async function handleGetCounterBeaconStatusEdge(c: any) {
   const db = getRequestDb(c);
   try {
-    await ensureCounterAndFreezeTablesEdge(db);
     const id = String(c.req.param('id') || '').trim();
     const res = await db.execute({
       sql: `SELECT id, status, terminal_id, created_at_ms, expires_at_ms, acked_by, acked_at_ms
@@ -6432,6 +6479,8 @@ khataRouter.get('/khata/present-at-counter/status/:id', handleGetCounterBeaconSt
 
 khataRouter.get('/counter-queue/pending', requirePosOrManagerAuth, handleListCounterQueueEdge);
 khataRouter.get('/khata/counter-queue/pending', requirePosOrManagerAuth, handleListCounterQueueEdge);
+khataRouter.get('/counter-queue/stream', requirePosOrManagerAuth, handleStoreCounterStreamEdge);
+khataRouter.get('/khata/counter-queue/stream', requirePosOrManagerAuth, handleStoreCounterStreamEdge);
 
 khataRouter.post('/counter-queue/:id/state', requirePosOrManagerAuth, handleUpdateCounterQueueStateEdge);
 khataRouter.post('/khata/counter-queue/:id/state', requirePosOrManagerAuth, handleUpdateCounterQueueStateEdge);

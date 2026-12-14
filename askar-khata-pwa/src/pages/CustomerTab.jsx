@@ -50,10 +50,29 @@ import {
   createReceiptDeviceToken,
   getDeviceAuthHeaders
 } from '../utils/phoneLockAuth';
-import BenefitPayModal from '../components/BenefitPayModal';
-import { generateBenefitPayPayload } from '../utils/benefitPay';
-import { persistCustomerSession, getOrCreateDeviceId, getDeviceLabel } from '../utils/persistentVault';
-import { apiUrl, resilientApiFetch } from '../utils/apiConfig';
+import { shouldFlipCardOnPointerEnd, formatPaymentChannelLabel } from '../utils/cardGestures';
+import {
+  persistCustomerSession,
+  persistSavedCustomerProfile,
+  getOrCreateDeviceId,
+  getDeviceLabel,
+  getVaultItem,
+  getBestDeviceToken
+} from '../utils/persistentVault';
+import { apiUrl, getLocalStoreBeaconUrl, getRealtimeSseUrl, getRealtimeStreamUrl, resilientApiFetch } from '../utils/apiConfig';
+import { buildWalletCardsFromLedger, getMessRowAmounts, normalizeTabPayload } from '../utils/walletCards';
+import {
+  initCustomerPushNotifications,
+  showNativeAndroidBarNotification,
+  requestCustomerPushPermission,
+  unregisterPushForCustomer,
+  fetchNotificationHistory,
+  markNotificationsRead
+} from '../utils/pushNotifications';
+import { useStoreBrand } from '../utils/useStoreBrand';
+import { App as CapApp } from '@capacitor/app';
+
+export { buildWalletCardsFromLedger };
 
 const STORE_PHONE = '+97317000000';
 const STORE_WHATSAPP = '97333419252';
@@ -66,13 +85,11 @@ const TAB_TEXTS = {
     tabOf: "'s Khata Tab",
     id: 'ID',
     owed: 'Outstanding Balance Owed',
-    creditTitle: 'Advance Store Credit',
-    limit: 'Credit Limit',
-    payBtn: 'Settle via BenefitPay',
-    connecting: 'Connecting to Gateway...',
+    creditTitle: 'Advance Store Balance',
+    limit: 'Monthly Tab Limit',
     allSettled: 'All Settled Up — No Debt Owed',
     viewStatement: 'Official Tax Statement (PDF)',
-    secured: 'Secured by BenefitPay & Fawri+',
+    secured: 'Secured by Sovereign Khata Vault',
     shareWhatsapp: 'Share Statement on WhatsApp',
     backHome: 'Back to Search',
     offlineSnapshot: 'Offline Snapshot — Reconnecting...',
@@ -99,10 +116,10 @@ const TAB_TEXTS = {
     showBalance: 'Show Balance',
     freezeTitle: 'Freeze Account',
     frozenBadge: 'Account Locked / Frozen',
-    frozenDesc: 'In-store credit charges are disabled to protect your account.',
+    frozenDesc: 'In-store tab purchases are disabled to protect your account.',
     unfreezeBtn: '🔓 Unlock / Unfreeze Khata',
     freezeBtn: '🔒 Freeze Khata (Lost Card Protection)',
-    personalTab: 'Personal Credit Card',
+    personalTab: 'Personal Member Card',
     myMessShare: 'My Mess Share',
     fullMess: 'Full Mess',
     allDebt: 'Master Consolidated Card',
@@ -121,7 +138,13 @@ const TAB_TEXTS = {
     notifTurnOff: 'Turn Off Alerts',
     notifTest: 'Test Alert',
     notifActivatedToast: 'Live Alerts Activated 🔔',
-    notifActivatedToastDesc: 'Your phone will ring & vibrate with purchase details on every successful counter checkout.'
+    notifActivatedToastDesc: 'Your phone will ring & vibrate with purchase details on every successful counter checkout.',
+    tapForQrPass: 'Tap card for Counter QR Pass',
+    tapToFlip: 'Tap card to flip',
+    seeAll: 'See all',
+    frozenShort: 'FROZEN',
+    languageLabel: 'Language',
+    callStoreShort: 'Call Store'
   },
   ar: {
     brand: 'أسواق ليالي المركزية',
@@ -130,13 +153,11 @@ const TAB_TEXTS = {
     tabOf: ' - كشف الحساب',
     id: 'رقم الحساب',
     owed: 'المبلغ المستحق للدفع',
-    creditTitle: 'رصيد دائن / دفعة مقدمة',
-    limit: 'الحد الائتماني',
-    payBtn: 'السداد عبر بنفت بي',
-    connecting: 'جاري الاتصال ببوابة الدفع...',
+    creditTitle: 'رصيد مقدم بالمتجر',
+    limit: 'الحد الشهري للحساب',
     allSettled: 'تم سداد كامل الحساب — لا توجد مبالغ مستحقة',
     viewStatement: 'كشف الحساب الضريبي الرسمي (PDF)',
-    secured: 'محمي بواسطة بنفت بي وفوري+',
+    secured: 'محمي بواسطة خزنة الحساب الآمنة',
     shareWhatsapp: 'مشاركة كشف الحساب عبر واتساب',
     backHome: 'العودة للبحث',
     offlineSnapshot: 'نسخة محفوظة بدون إنترنت',
@@ -163,10 +184,10 @@ const TAB_TEXTS = {
     showBalance: 'إظهار الرصيد',
     freezeTitle: 'تجميد الحساب',
     frozenBadge: 'الحساب مجمد / مقفل',
-    frozenDesc: 'تم إيقاف المشتريات الآجلة في المتجر لحماية حسابك.',
+    frozenDesc: 'تم إيقاف المشتريات على الحساب لحماية بطاقتك.',
     unfreezeBtn: '🔓 إلغاء التجميد وفتح الحساب',
     freezeBtn: '🔒 تجميد الحساب (حماية البطاقة المفقودة)',
-    personalTab: 'بطاقة الائتمان الشخصي',
+    personalTab: 'بطاقة العضو الشخصية',
     myMessShare: 'نصيبي من المشترك',
     fullMess: 'مشترك الغرفة بالكامل',
     allDebt: 'البطاقة الشاملة المدمجة',
@@ -185,7 +206,13 @@ const TAB_TEXTS = {
     notifTurnOff: 'إيقاف الإشعارات',
     notifTest: 'تجربة',
     notifActivatedToast: 'تم تفعيل التنبيهات المباشرة 🔔',
-    notifActivatedToastDesc: 'سيرن هاتفك ويهتز مع تفاصيل الفاتورة فور إتمام عملية الشراء عند الكاشير.'
+    notifActivatedToastDesc: 'سيرن هاتفك ويهتز مع تفاصيل الفاتورة فور إتمام عملية الشراء عند الكاشير.',
+    tapForQrPass: 'اضغط على البطاقة لعرض باركود الكاشير',
+    tapToFlip: 'اضغط للرجوع',
+    seeAll: 'عرض الكل',
+    frozenShort: 'مجمّد',
+    languageLabel: 'اللغة',
+    callStoreShort: 'اتصل بالمتجر'
   },
   ml: {
     brand: 'അസ്കർ സൂപ്പർമാർക്കറ്റ്',
@@ -194,13 +221,11 @@ const TAB_TEXTS = {
     tabOf: '-ന്റെ ഖാത്ത അക്കൗണ്ട്',
     id: 'ഐഡി',
     owed: 'നൽകാനുള്ള തുക (ബാക്കി)',
-    creditTitle: 'അഡ്വാൻസ് ക്രെഡിറ്റ് ബാക്കി',
-    limit: 'ക്രെഡിറ്റ് പരിധി',
-    payBtn: 'ബെനിഫിറ്റ് പേ വഴി നൽകുക',
-    connecting: 'ഗേറ്റ്‌വേ കണക്റ്റ് ചെയ്യുന്നു...',
+    creditTitle: 'അഡ്വാൻസ് സ്റ്റോർ ബാലൻസ്',
+    limit: 'പ്രതിമാസ അക്കൗണ്ട് പരിധി',
     allSettled: 'മുഴുവൻ തുകയും അടച്ചു തീർത്തു',
     viewStatement: 'ടാക്സ് സ്റ്റേറ്റ്മെന്റ് (PDF)',
-    secured: 'ബെനിഫിറ്റ് പേ & ഫൗരി+ വഴി സുരക്ഷിതം',
+    secured: 'സുരക്ഷിത ഡിജിറ്റൽ ഖാത്ത',
     shareWhatsapp: 'വാട്ട്സ്ആപ്പിൽ പങ്കിടുക',
     backHome: 'തിരികെ പോവുക',
     offlineSnapshot: 'ഓഫ്‌ലൈൻ വിവരങ്ങൾ',
@@ -227,7 +252,7 @@ const TAB_TEXTS = {
     showBalance: 'തുക കാണിക്കുക',
     freezeTitle: 'അക്കൗണ്ട് മരവിപ്പിക്കുക',
     frozenBadge: 'അക്കൗണ്ട് മരവിപ്പിച്ചിരിക്കുന്നു',
-    frozenDesc: 'കടയിൽ നിന്ന് സാധനങ്ങൾ കടം വാങ്ങുന്നത് തടഞ്ഞിരിക്കുന്നു.',
+    frozenDesc: 'സുരക്ഷയ്ക്കായി കടയിൽ നിന്നുള്ള വാങ്ങലുകൾ താൽക്കാലികമായി നിർത്തിയിരിക്കുന്നു.',
     unfreezeBtn: '🔓 അക്കൗണ്ട് അൺലോക്ക് ചെയ്യുക',
     freezeBtn: '🔒 അക്കൗണ്ട് ഫ്രീസ് ചെയ്യുക (കാർഡ് നഷ്ടപ്പെട്ടാൽ)',
     personalTab: 'പേഴ്സണൽ അക്കൗണ്ട്',
@@ -249,7 +274,149 @@ const TAB_TEXTS = {
     notifTurnOff: 'അലേർട്ട് ഓഫ് ചെയ്യുക',
     notifTest: 'ടെസ്റ്റ്',
     notifActivatedToast: 'ലൈവ് അലേർട്ട് ഓൺ ചെയ്തു 🔔',
-    notifActivatedToastDesc: 'കൗണ്ടറിൽ സാധനങ്ങൾ വാങ്ങുമ്പോൾ നിങ്ങളുടെ ഫോണിൽ ശബ്ദവും അലേർട്ടും ലഭിക്കും.'
+    notifActivatedToastDesc: 'കൗണ്ടറിൽ സാധനങ്ങൾ വാങ്ങുമ്പോൾ നിങ്ങളുടെ ഫോണിൽ ശബ്ദവും അലേർട്ടും ലഭിക്കും.',
+    tapForQrPass: 'കൗണ്ടർ QR കാണാൻ കാർഡിൽ തൊടുക',
+    tapToFlip: 'തിരിക്കാൻ തൊടുക',
+    seeAll: 'എല്ലാം കാണുക',
+    frozenShort: 'മരവിപ്പിച്ചു',
+    languageLabel: 'ഭാഷ',
+    callStoreShort: 'വിളിക്കുക'
+  },
+  bn: {
+    brand: 'LAYALI SUPERMARKET',
+    portal: 'অফিশিয়াল কাস্টমার খাতা পোর্টাল',
+    live: 'লাইভ হিসাব',
+    tabOf: '-এর খাতা হিসাব',
+    id: 'আইডি',
+    owed: 'মোট বাকি পরিমাণ',
+    creditTitle: 'অগ্রিম স্টোর ব্যালেন্স',
+    limit: 'মাসিক অ্যাকাউন্ট সীমা',
+    allSettled: 'সব হিসাব পরিশোধিত — কোনো বাকি নেই',
+    viewStatement: 'অফিশিয়াল ট্যাক্স বিবরণ (PDF)',
+    secured: 'সুরক্ষিত ডিজিটাল খাতা পোর্টাল',
+    shareWhatsapp: 'হোয়াটসঅ্যাপে বিবরণ পাঠান',
+    backHome: 'হোমে ফিরে যান',
+    offlineSnapshot: 'অফলাইন স্ন্যাপশট — পুনরায় সংযোগ হচ্ছে...',
+    customAmount: 'নির্দিষ্ট পরিমাণ টাকা',
+    payFull: 'সম্পূর্ণ বাকি পরিশোধ করুন',
+    networkErr: 'ইন্টারনেট সংযোগ নেই। সংরক্ষিত তথ্য দেখানো হচ্ছে।',
+    needHelp: 'এই বিল নিয়ে সাহায্য প্রয়োজন?',
+    callStore: 'দোকানে কল করুন',
+    whatsappHelp: 'হোয়াটসঅ্যাপ সহায়তা',
+    settledTitle: 'সব হিসাব পরিশোধিত (কোনো বাকি নেই)',
+    recentPurchases: 'লেনদেনের ইতিহাস',
+    transactionsHistory: 'সম্পূর্ণ লেনদেনের ইতিহাস',
+    filterAll: 'সব',
+    filterPurchases: 'কেনাকাটা',
+    filterPayments: 'পরিশোধ',
+    searchTxPlaceholder: 'বিল নম্বর, পণ্য বা পরিমাণ খুঁজুন...',
+    clearSearch: 'মুছুন',
+    noTxFound: 'কোনো লেনদেন পাওয়া যায়নি',
+    showingCount: 'দেখানো হচ্ছে',
+    of: 'এর মধ্যে',
+    runningBal: 'ব্যালেন্স',
+    currency: 'BHD',
+    hideBalance: 'প্রাইভেসি মোড (লুকান)',
+    showBalance: 'ব্যালেন্স দেখান',
+    freezeTitle: 'অ্যাকাউন্ট লক করুন',
+    frozenBadge: 'অ্যাকাউন্ট লক / ফ্রিজ করা আছে',
+    frozenDesc: 'আপনার অ্যাকাউন্ট সুরক্ষিত রাখতে স্টোর কেনাকাটা সাময়িকভাবে বন্ধ রাখা হয়েছে।',
+    unfreezeBtn: '🔓 অ্যাকাউন্ট আনলক করুন',
+    freezeBtn: '🔒 খাতা ফ্রিজ করুন (কার্ড হারালে)',
+    personalTab: 'ব্যক্তিগত মেম্বার কার্ড',
+    myMessShare: 'আমার মেস শেয়ার',
+    fullMess: 'পুরো মেস',
+    allDebt: 'সমন্বিত মাস্টার কার্ড',
+    receiptVerifiedTitle: 'আসল রসিদ যাচাইকৃত',
+    receiptZeroDrift: '১০০% নির্ভুল হিসাব',
+    receiptZeroDriftDesc: 'লাইভ ক্লাউড ব্যালেন্স আপনার প্রিন্টেড রসিদের সাথে হুবহু মিলে যায়।',
+    counterPassTitle: 'কার্ড ছাড়া কেনাকাটা (কাউন্টার পাস)',
+    counterPassDesc: 'কার্ড সাথে না থাকলে ক্যাশিয়ারের স্ক্যানারে এই QR কোড দেখান।',
+    atCounterBtn: 'আমি কাউন্টারে আছি',
+    atCounterActive: '✅ ক্যাশিয়ারকে জানানো হয়েছে',
+    atCounterSending: 'সংযোগ হচ্ছে...',
+    notifTitle: 'লাইভ লেনদেন অ্যালার্ট',
+    notifSubtitleActive: '● চালু • কেনাকাটায় তাৎক্ষণিক অ্যালার্ট',
+    notifSubtitleOff: '○ বন্ধ • চালু করতে ট্যাপ করুন',
+    notifTurnOn: 'অ্যালার্ট চালু করুন 🔔',
+    notifTurnOff: 'অ্যালার্ট বন্ধ করুন',
+    notifTest: 'টেস্ট',
+    notifActivatedToast: 'লাইভ অ্যালার্ট চালু হয়েছে 🔔',
+    notifActivatedToastDesc: 'কাউন্টারে প্রতিটি সফল কেনাকাটায় আপনার ফোনে রিং ও ভাইব্রেশন হবে।',
+    tapForQrPass: 'কাউন্টার QR পাসের জন্য কার্ডে ট্যাপ করুন',
+    tapToFlip: 'উল্টাতে কার্ডে ট্যাপ করুন',
+    seeAll: 'সব দেখুন',
+    frozenShort: 'ফ্রিজ',
+    languageLabel: 'ভাষা',
+    callStoreShort: 'কল করুন'
+  },
+  hi: {
+    brand: 'LAYALI SUPERMARKET',
+    portal: 'आधिकारिक ग्राहक खाता पोर्टल',
+    live: 'लाइव खाता',
+    tabOf: ' का खाता',
+    id: 'आईडी',
+    owed: 'कुल बकाया राशि',
+    creditTitle: 'अग्रिम स्टोर बैलेंस',
+    limit: 'मासिक खाता सीमा',
+    allSettled: 'सभी बिल चुकता — कोई बकाया नहीं',
+    viewStatement: 'आधिकारिक टैक्स विवरण (PDF)',
+    secured: 'सुरक्षित डिजिटल खाता पोर्टल',
+    shareWhatsapp: 'व्हाट्सएप पर विवरण भेजें',
+    backHome: 'होम पर लौटें',
+    offlineSnapshot: 'ऑफलाइन स्नैपशॉट — फिर से जुड़ रहा है...',
+    customAmount: 'कस्टम भुगतान राशि',
+    payFull: 'पूरा बकाया चुकाएं',
+    networkErr: 'इंटरनेट कनेक्शन नहीं है। सहेजा गया विवरण दिखाया जा रहा है।',
+    needHelp: 'इस बिल में सहायता चाहिए?',
+    callStore: 'दुकान पर कॉल करें',
+    whatsappHelp: 'व्हाट्सएप सहायता',
+    settledTitle: 'खाता चुकता (कोई बकाया नहीं)',
+    recentPurchases: 'लेन-देन इतिहास',
+    transactionsHistory: 'पूरा लेन-देन इतिहास',
+    filterAll: 'सभी',
+    filterPurchases: 'खरीदारी',
+    filterPayments: 'भुगतान',
+    searchTxPlaceholder: 'बिल नंबर, सामान या राशि खोजें...',
+    clearSearch: 'साफ़ करें',
+    noTxFound: 'कोई लेन-देन नहीं मिला',
+    showingCount: 'दिखाया जा रहा है',
+    of: 'में से',
+    runningBal: 'बैलेंस',
+    currency: 'BHD',
+    hideBalance: 'प्राइवेसी मोड (छुपाएं)',
+    showBalance: 'बैलेंस दिखाएं',
+    freezeTitle: 'खाता लॉक करें',
+    frozenBadge: 'खाता लॉक / फ्रीज है',
+    frozenDesc: 'आपके खाते की सुरक्षा के लिए स्टोर खरीदारी अस्थायी रूप से रोकी गई है।',
+    unfreezeBtn: '🔓 खाता अनलॉक करें',
+    freezeBtn: '🔒 खाता फ्रीज करें (कार्ड खोने पर)',
+    personalTab: 'व्यक्तिगत मेंबर कार्ड',
+    myMessShare: 'मेरा मेस हिस्सा',
+    fullMess: 'पूरा मेस',
+    allDebt: 'मास्टर संयुक्त कार्ड',
+    receiptVerifiedTitle: 'असली रसीद सत्यापित',
+    receiptZeroDrift: '100% सटीक मिलान',
+    receiptZeroDriftDesc: 'लाइव क्लाउड बैलेंस आपकी छपी हुई रसीद से पूरी तरह मेल खाता है।',
+    counterPassTitle: 'कार्ड के बिना खरीदें (काउंटर पास)',
+    counterPassDesc: 'कार्ड साथ न होने पर कैशियर के स्कैनर को यह QR कोड दिखाएं।',
+    atCounterBtn: 'मैं काउंटर पर हूँ',
+    atCounterActive: '✅ कैशियर को सूचित किया गया',
+    atCounterSending: 'जुड़ रहा है...',
+    notifTitle: 'लाइव लेन-देन अलर्ट',
+    notifSubtitleActive: '● चालू • खरीदारी पर तुरंत अलर्ट',
+    notifSubtitleOff: '○ बंद • चालू करने के लिए टैप करें',
+    notifTurnOn: 'अलर्ट चालू करें 🔔',
+    notifTurnOff: 'अलर्ट बंद करें',
+    notifTest: 'टेस्ट',
+    notifActivatedToast: 'लाइव अलर्ट चालू हो गए 🔔',
+    notifActivatedToastDesc: 'काउंटर पर हर सफल खरीदारी पर आपके फोन में घंटी और वाइब्रेशन होगा।',
+    tapForQrPass: 'काउंटर QR पास के लिए कार्ड पर टैप करें',
+    tapToFlip: 'पलटने के लिए कार्ड पर टैप करें',
+    seeAll: 'सभी देखें',
+    frozenShort: 'फ्रीज',
+    languageLabel: 'भाषा',
+    callStoreShort: 'कॉल करें'
   }
 };
 
@@ -294,97 +461,6 @@ function formatTxDate(dateStr, lang) {
   }
 }
 
-/**
- * Build dynamic 3D multi-card wallet from live ledger record
- */
-export function buildWalletCardsFromLedger(ledger, lang = 'en') {
-  if (!ledger) return [];
-  const cards = [];
-  const totalBalance = Number(ledger.balance || 0);
-  const messes = Array.isArray(ledger.messes) ? ledger.messes : [];
-  const totalMessShare = messes.reduce((sum, m) => sum + Number(m.memberShare ?? m.myShare ?? 0), 0);
-  const personalBal = ledger.personalBalance !== undefined && ledger.personalBalance !== null
-    ? Math.max(0, Number(ledger.personalBalance))
-    : Math.max(0, Number((totalBalance - totalMessShare).toFixed(3)));
-  const isMultiWallet = messes.length > 0 && personalBal > 0;
-  const isFrozen = ledger.is_active === 0;
-
-  // 1. Obsidian Personal Card (Obsidian Titanium) - FIRST
-  cards.push({
-    id: 'card-personal',
-    type: 'PERSONAL',
-    title: lang === 'ar' ? 'بطاقة الائتمان الشخصي' : 'Personal Credit Card',
-    cardTier: 'OBSIDIAN TITANIUM',
-    accountCode: `KHT-${String(ledger.id || 'CUST').slice(-4)}-OB`,
-    balance: personalBal,
-    creditLimit: Number(ledger.credit_limit || ledger.creditLimit || 30.0),
-    depositAmount: Number(ledger.card_deposit_amount || 0),
-    depositStatus: String(ledger.card_deposit_status || 'NONE').toUpperCase(),
-    depositInCredit: Number(ledger.depositInCredit || 0),
-    theme: 'obsidian',
-    accentColor: '#0071E3',
-    chipStyle: 'gold',
-    gradient: 'from-[#1C1C1C] via-[#141414] to-[#0D0D0D]',
-    borderGlow: 'border-[#0071E3]/40 shadow-[0_4px_12px_rgba(0,0,0,0.6),0_16px_36px_rgba(0,0,0,0.8),0_20px_50px_rgba(0,113,227,0.32)]',
-    chipColor: 'from-[#0071E3] via-[#0077ED] to-[#003d7a]',
-    isFrozen
-  });
-
-  // 2. Royal Sapphire Mess Cards (One per Mess Group)
-  messes.forEach((mess, idx) => {
-    const memberShare = Number(mess.memberShare ?? mess.myShare ?? 0);
-    const roomTotal = Number(mess.groupTotal || mess.totalBalance || 0);
-    const memberCount = Number(mess.memberCount || 1);
-    const roommateSplit = Number(mess.equalSplitShare ?? (roomTotal / Math.max(1, memberCount)));
-
-    cards.push({
-      id: `card-mess-${mess.id || idx}`,
-      type: 'MESS',
-      messId: mess.id,
-      title: mess.name || mess.group_name || `Mess Room #${idx + 1}`,
-      cardTier: 'ROYAL SAPPHIRE',
-      accountCode: `KHT-${String(ledger.id || 'CUST').slice(-4)}-M${idx + 1}`,
-      balance: memberShare,
-      roomTotal,
-      memberCount,
-      roommateSplit,
-      creditLimit: roomTotal,
-      theme: 'sapphire',
-      accentColor: '#2563EB',
-      chipStyle: 'silver',
-      gradient: 'from-[#172554] via-[#0f172a] to-[#020617]',
-      borderGlow: 'border-blue-500/40 shadow-[0_4px_12px_rgba(0,0,0,0.6),0_16px_36px_rgba(0,0,0,0.8),0_20px_50px_rgba(37,99,235,0.35)]',
-      chipColor: 'from-blue-400 via-blue-600 to-blue-800',
-      isFrozen
-    });
-  });
-
-  // 3. Consolidated Master Card (Titanium Emerald - Total Outstanding) - LAST
-  if (isMultiWallet || messes.length > 1) {
-    cards.push({
-      id: 'card-master',
-      type: 'MASTER',
-      title: lang === 'ar' ? 'البطاقة الشاملة المدمجة' : 'Master Consolidated Card',
-      cardTier: 'TITANIUM EMERALD',
-      accountCode: `KHT-${String(ledger.id || 'CUST').slice(-4)}-ALL`,
-      balance: totalBalance,
-      personalBalance: personalBal,
-      messBalance: Math.max(0, Number((totalBalance - personalBal).toFixed(3))),
-      creditLimit: Number(ledger.credit_limit || ledger.creditLimit || 30.0),
-      theme: 'emerald',
-      accentColor: '#10B981',
-      chipStyle: 'platinum',
-      gradient: 'from-[#064e3b] via-[#022c22] to-[#01140e]',
-      borderGlow: 'border-emerald-500/40 shadow-[0_4px_12px_rgba(0,0,0,0.6),0_16px_36px_rgba(0,0,0,0.8),0_20px_50px_rgba(16,185,129,0.35)]',
-      chipColor: 'from-emerald-400 via-emerald-600 to-emerald-800',
-      isFrozen,
-      breakdown: { personal: personalBal, messes }
-    });
-  }
-
-  return cards;
-}
-
 const DEMO_FALLBACK = {
   id: 'DEMO-001',
   name: 'Demo Account',
@@ -417,10 +493,21 @@ export default function CustomerTab() {
   const { customerId } = useParams();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const statusParam = searchParams.get('status');
   const receiptInv = searchParams.get('receiptInv');
+  const { brand, isFlagship } = useStoreBrand();
 
-  const [lang, setLang] = useState('en');
+  const [lang, setLangState] = useState(() => {
+    try {
+      const saved = localStorage.getItem('khata_lang');
+      if (saved && ['en', 'ar', 'ml', 'bn', 'hi'].includes(saved)) return saved;
+    } catch {}
+    return 'en';
+  });
+  const setLang = useCallback((nextLang) => {
+    const safeLang = ['en', 'ar', 'ml', 'bn', 'hi'].includes(nextLang) ? nextLang : 'en';
+    setLangState(safeLang);
+    try { localStorage.setItem('khata_lang', safeLang); } catch {}
+  }, []);
   const t = TAB_TEXTS[lang] || TAB_TEXTS.en;
   const isRtl = lang === 'ar';
 
@@ -466,12 +553,17 @@ export default function CustomerTab() {
   const [verifyingPhoneLock, setVerifyingPhoneLock] = useState(false);
   const [phoneLockError, setPhoneLockError] = useState('');
 
-  // Primary Ledger State
+  // Primary Ledger State (normalized + never boots from empty 0.000 stub)
   const [ledger, setLedger] = useState(() => {
     try {
       if (typeof window !== 'undefined' && customerId && !isDeviceBoundToOther) {
         const cached = localStorage.getItem(`khata_tab_cache_${customerId}`);
-        if (cached) return JSON.parse(cached);
+        if (cached) {
+          const parsed = normalizeTabPayload(JSON.parse(cached), customerId);
+          if (parsed && (parsed.balance !== 0 || (parsed.transactions || []).length > 0)) {
+            return parsed;
+          }
+        }
       }
     } catch { }
     return null;
@@ -487,6 +579,7 @@ export default function CustomerTab() {
 
   // 3D Card Deck State
   const cards = useMemo(() => buildWalletCardsFromLedger(ledger, lang), [ledger, lang]);
+  const appliedCardParamRef = useRef(false);
   const [activeCardIndex, setActiveCardIndex] = useState(() => {
     const cardParam = searchParams.get('card');
     if (cardParam) {
@@ -495,6 +588,26 @@ export default function CustomerTab() {
     }
     return 0;
   });
+  useEffect(() => {
+    if (cards.length === 0) return;
+    const rawCardParam = (searchParams.get('card') || '').trim().toLowerCase();
+    if (!appliedCardParamRef.current && rawCardParam) {
+      appliedCardParamRef.current = true;
+      if (rawCardParam === 'master' || rawCardParam === 'total' || rawCardParam === 'owed') {
+        const idx = cards.findIndex((c) => c.type === 'MASTER');
+        if (idx >= 0) { setActiveCardIndex(idx); return; }
+      } else if (rawCardParam === 'personal') {
+        const idx = cards.findIndex((c) => c.type === 'PERSONAL');
+        if (idx >= 0) { setActiveCardIndex(idx); return; }
+      } else if (rawCardParam === 'mess') {
+        const idx = cards.findIndex((c) => c.type === 'MESS');
+        if (idx >= 0) { setActiveCardIndex(idx); return; }
+      }
+    }
+    if (activeCardIndex >= cards.length) {
+      setActiveCardIndex(0);
+    }
+  }, [cards, activeCardIndex, searchParams]);
   const [isCardFlipped, setIsCardFlipped] = useState(() => searchParams.get('flipped') === 'true');
   const [hideBalance, setHideBalance] = useState(() => {
     try {
@@ -542,9 +655,6 @@ export default function CustomerTab() {
   const [showCounterPass, setShowCounterPass] = useState(() => searchParams.get('counter_pass') === 'open');
   const [showStatementModal, setShowStatementModal] = useState(() => searchParams.get('statement') === 'open');
   const [selectedReceipt, setSelectedReceipt] = useState(null);
-  const [showBenefitModal, setShowBenefitModal] = useState(false);
-  const [benefitPayData, setBenefitPayData] = useState(null);
-  const [paying, setPaying] = useState(false);
 
   const customerRawId = ledger?.id || customerId || '';
 
@@ -578,8 +688,11 @@ export default function CustomerTab() {
     return `https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(customerRawId)}`;
   }, [customerRawId]);
 
-  // Counter Beacon State
+  // Counter Beacon State + Live Delivery Status Tracking
   const [beaconStatus, setBeaconStatus] = useState(() => searchParams.get('beacon') === 'active' ? 'SENT' : 'IDLE');
+  const [beaconDeliveryState, setBeaconDeliveryState] = useState('PENDING'); // 'PENDING' | 'DELIVERED' | 'LINKED' | 'FAILED'
+  const [activeBeaconId, setActiveBeaconId] = useState('');
+  const [beaconErrorMsg, setBeaconErrorMsg] = useState('');
   const [counterSecondsLeft, setCounterSecondsLeft] = useState(90);
 
   useEffect(() => {
@@ -588,6 +701,8 @@ export default function CustomerTab() {
       setCounterSecondsLeft(prev => {
         if (prev <= 1) {
           setBeaconStatus('IDLE');
+          setActiveBeaconId('');
+          setBeaconDeliveryState('PENDING');
           return 90;
         }
         return prev - 1;
@@ -595,6 +710,28 @@ export default function CustomerTab() {
     }, 1000);
     return () => clearInterval(timer);
   }, [beaconStatus]);
+
+  useEffect(() => {
+    if (beaconStatus !== 'SENT' || !activeBeaconId) return;
+    let cancelled = false;
+    const pollDelivery = async () => {
+      try {
+        const res = await resilientApiFetch(`/api/khata/present-at-counter/status/${encodeURIComponent(activeBeaconId)}`);
+        if (!res.ok || cancelled) return;
+        const d = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (d?.status === 'DELIVERED' || d?.status === 'LINKED') {
+          setBeaconDeliveryState(d.status);
+        }
+      } catch { }
+    };
+    pollDelivery();
+    const t = setInterval(pollDelivery, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+  }, [beaconStatus, activeBeaconId]);
 
   // Live Register Alert State
   const [liveTxAlert, setLiveTxAlert] = useState(() => {
@@ -652,17 +789,24 @@ export default function CustomerTab() {
   const [notifPermission, setNotifPermission] = useState(() => {
     return (typeof window !== 'undefined' && 'Notification' in window) ? Notification.permission : 'default';
   });
+  const [pushMode, setPushMode] = useState('INITIALIZING');
+  const [notifHistory, setNotifHistory] = useState([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [showNotifInbox, setShowNotifInbox] = useState(false);
 
   const knownTxIdsRef = useRef(new Set());
   const isFirstLedgerLoadRef = useRef(true);
+  const latestAppliedVersionRef = useRef(0);
+  const lastWakeupFetchRef = useRef(0);
+  const [streamConnected, setStreamConnected] = useState(false);
 
-  // Master Live Transaction Notification Dispatcher (Sound + Vibration + Toast + Web Push)
+  // Master Live Transaction Notification Dispatcher (Sound + Vibration + Toast + Android Bar / Web Push)
   const triggerLiveTransactionNotification = useCallback((tx, options = {}) => {
     if (!tx) return;
     const isEnabled = options.force ? true : isNotifEnabledRef.current;
     if (!isEnabled) return;
 
-    const txKey = String(tx.id || tx.invoiceNo || tx.reference || `tx_${tx.amount}_${Date.now()}`);
+    const txKey = String(tx.eventId || tx.id || tx.invoiceNo || tx.reference || `tx_${tx.amount}_${Date.now()}`);
     if (!options.force) {
       const last = handledPushTxIdsRef.current.get(txKey);
       if (last && (Date.now() - last) < 25000) return;
@@ -682,42 +826,50 @@ export default function CustomerTab() {
     // 3. Floating emerald high-contrast alert toast
     const alertAmount = Number(tx.amount || 0);
     const formattedAmt = tx.formattedAmount || `${alertAmount.toFixed(3)} BHD`;
-    const alertTitle = tx.title || (lang === 'ar' ? 'إشعار شراء من المتجر' : 'Store Purchase Notice');
-    const alertMsg = tx.message || `${tx.customerName || ledgerRef.current?.name || 'Customer'}: ${tx.itemsCount ? `${tx.itemsCount} items ` : ''}(${formattedAmt}) via KHATA. Inv #${tx.invoiceNo || tx.id || 'INV'}`;
+    const alertTitle = (lang === 'ar' && tx.titleAr) ? tx.titleAr : (tx.title || (lang === 'ar' ? 'إشعار معاملة جديدة' : 'Transaction Notice'));
+    const alertMsg = (lang === 'ar' && tx.bodyAr) ? tx.bodyAr : (tx.message || `${tx.customerName || ledgerRef.current?.name || 'Customer'}: (${formattedAmt}). Ref #${tx.invoiceNo || tx.reference || tx.id || 'TX'}`);
 
     setLiveTxAlert({
       title: alertTitle,
       message: alertMsg,
       amount: alertAmount,
       formattedAmount: formattedAmt,
-      invoiceNo: tx.invoiceNo || tx.id || 'INV'
+      invoiceNo: tx.invoiceNo || tx.reference || tx.id || 'TX'
     });
 
-    // 4. Native OS Web Notification
-    try {
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        const notifTitle = `Layali Khata: ${formattedAmt} Purchase`;
-        const notifOptions = {
-          body: alertMsg,
-          icon: '/icons/icon-192x192.png',
-          badge: '/icons/badge-72x72.png',
-          tag: txKey,
-          renotify: true
-        };
-        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-          navigator.serviceWorker.ready.then((reg) => {
-            reg.showNotification(notifTitle, notifOptions).catch(() => {
-              new Notification(notifTitle, notifOptions);
+    // 4. Native Android Notification Bar (APK LocalNotifications) or Browser Web Notification
+    showNativeAndroidBarNotification({
+      eventId: txKey,
+      title: alertTitle,
+      body: alertMsg,
+      channelId: tx.channelId || tx.channel || 'transactions_high',
+      deepLink: tx.deepLink || (customerId ? `/customer/${customerId}?tx=${encodeURIComponent(txKey)}` : '/')
+    }).then((shownNatively) => {
+      if (shownNatively) return;
+      try {
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          const notifOptions = {
+            body: alertMsg,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: txKey,
+            renotify: true
+          };
+          if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.ready.then((reg) => {
+              reg.showNotification(alertTitle, notifOptions).catch(() => {
+                new Notification(alertTitle, notifOptions);
+              });
+            }).catch(() => {
+              new Notification(alertTitle, notifOptions);
             });
-          }).catch(() => {
-            new Notification(notifTitle, notifOptions);
-          });
-        } else {
-          new Notification(notifTitle, notifOptions);
+          } else {
+            new Notification(alertTitle, notifOptions);
+          }
         }
-      }
-    } catch { }
-  }, [lang, playTxChime]);
+      } catch { }
+    }).catch(() => {});
+  }, [lang, customerId, playTxChime]);
 
   // Toggle Live Notifications On/Off
   const handleToggleNotifications = useCallback(async () => {
@@ -728,13 +880,13 @@ export default function CustomerTab() {
     } catch { }
 
     if (nextState) {
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        if (Notification.permission === 'default') {
-          try {
-            const perm = await Notification.requestPermission();
-            setNotifPermission(perm);
-          } catch { }
-        }
+      const perm = await requestCustomerPushPermission();
+      setNotifPermission(perm);
+      const targetCustId = ledgerRef.current?.id || customerId;
+      if (targetCustId) {
+        initCustomerPushNotifications({ customerId: targetCustId, lang, enabled: true })
+          .then((res) => { if (res?.mode) setPushMode(res.mode); })
+          .catch(() => {});
       }
       playTxChime();
       try {
@@ -750,28 +902,45 @@ export default function CustomerTab() {
         invoiceNo: 'LIVE-ALERT'
       });
     } else {
+      const targetCustId = ledgerRef.current?.id || customerId;
+      if (targetCustId) unregisterPushForCustomer(targetCustId).catch(() => {});
       try {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           navigator.vibrate(30);
         }
       } catch { }
     }
-  }, [isNotifEnabled, playTxChime, t.notifActivatedToast, t.notifActivatedToastDesc]);
+  }, [isNotifEnabled, customerId, lang, playTxChime, t.notifActivatedToast, t.notifActivatedToastDesc]);
 
-  // Test Live Alert Button (instant preview of chime, vibration, toast & push)
+  // Test Live Alert Button (fires native bar notification + server test push if reachable)
   const handleTestLiveAlert = useCallback(() => {
     setIsDrawerOpen(false);
+    const targetCustId = ledgerRef.current?.id || customerId;
     triggerLiveTransactionNotification({
-      title: lang === 'ar' ? 'تجربة إشعار الشراء المباشر' : 'Live Purchase Alert Test',
+      eventId: `TEST_${Date.now()}`,
+      title: lang === 'ar' ? 'تجربة إشعار الشراء المباشر' : 'Layali Khata • Live Bar Test',
       message: `${ledgerRef.current?.name || 'Customer'}: 3 items (2.500 BHD) via KHATA. Inv #INV-TEST-${Math.floor(Math.random() * 9000 + 1000)}`,
       amount: 2.500,
       formattedAmount: '2.500 BHD',
-      invoiceNo: `TEST-${Date.now().toString().slice(-4)}`
+      invoiceNo: `TEST-${Date.now().toString().slice(-4)}`,
+      channelId: 'transactions_high'
     }, { force: true });
-  }, [lang, triggerLiveTransactionNotification]);
+    if (targetCustId) {
+      resilientApiFetch('/api/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerId: targetCustId,
+          customerName: ledgerRef.current?.name || 'Customer',
+          amount: 2.500
+        })
+      }).catch(() => {});
+    }
+  }, [lang, customerId, triggerLiveTransactionNotification]);
 
-  // Fetch Live Ledger Data
-  const fetchLedger = useCallback(async (signal) => {
+  // Fetch Live Ledger Data (Strictly No-Cache + Monotonic Version Ordering)
+  const fetchLedger = useCallback(async (signal, fetchOptions = {}) => {
+    const requestStartedMs = Date.now();
     try {
       if (!ledgerRef.current) setLoading(true);
       setError('');
@@ -790,6 +959,7 @@ export default function CustomerTab() {
       const tabPath = `/api/khata/${encodeURIComponent(customerId)}/tab`;
       const res = await resilientApiFetch(tabPath, {
         headers,
+        cache: 'no-store',
         signal: signal instanceof AbortSignal ? signal : undefined
       });
 
@@ -797,6 +967,7 @@ export default function CustomerTab() {
       if (res.status === 401 || res.status === 403) {
         finalRes = await resilientApiFetch(tabPath, {
           headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
           signal: signal instanceof AbortSignal ? signal : undefined
         });
       }
@@ -807,36 +978,22 @@ export default function CustomerTab() {
       }
 
       const data = await finalRes.json();
-      const custData = data.customer || data;
-      const rawDeposit = data.deposit || custData.deposit;
-      const allTx = data.transactions || data.statement || data.entries || data.recentPurchases || data.ledger || data.messGroup?.messLedger || custData.transactions || [];
-      const balanceVal = Number(custData.balance ?? custData.currentBalance ?? data.balance ?? data.currentBalance ?? 0);
-      const messShareVal = Math.max(0, Number(custData.messShare ?? custData.mess_share ?? data.messShare ?? 0));
-      const depAmt = Number(custData.card_deposit_amount ?? rawDeposit?.amount ?? data.depositAmount ?? data.card_deposit_amount ?? 0);
-      const depStatus = String(custData.card_deposit_status || rawDeposit?.status || data.card_deposit_status || data.depositStatus || 'NONE').toUpperCase();
-      const depInCredit = (depStatus === 'IN_CREDIT' || depStatus === 'DEFERRED_CREDIT' || depStatus === 'DEFERRED_PAYDAY' || Boolean(rawDeposit?.inCredit) || Boolean(custData.depositInCredit)) ? depAmt : 0;
-      const personalVal = Math.max(0, Number(custData.personalBalance ?? custData.personal_balance ?? Math.max(0, balanceVal - messShareVal)));
+      if (data?.isLocked) {
+        throw new Error('Account temporarily locked');
+      }
+      const incomingVersionMs = Number(data?.serverVersionMs || Date.now());
+      if (
+        !fetchOptions.force &&
+        latestAppliedVersionRef.current > 0 &&
+        requestStartedMs < latestAppliedVersionRef.current - 500 &&
+        incomingVersionMs < latestAppliedVersionRef.current
+      ) {
+        return; // Drop out-of-order stale response started before newer stream/push update
+      }
+      latestAppliedVersionRef.current = Math.max(latestAppliedVersionRef.current, incomingVersionMs);
 
-      const customerRecord = {
-        id: custData.id || data.id || customerId,
-        name: custData.name || data.name || 'Valued Customer',
-        cpr: custData.cpr || data.cpr || '—',
-        phone: custData.phone || data.phone || '',
-        balance: balanceVal,
-        personalBalance: personalVal,
-        messShare: messShareVal,
-        depositInCredit: depInCredit,
-        messes: Array.isArray(custData.messes) ? custData.messes : (Array.isArray(data.messes) ? data.messes : (data.wallets?.messes || [])),
-        credit_limit: Number(custData.credit_limit ?? custData.creditLimit ?? data.credit_limit ?? data.creditLimit ?? 30.0),
-        is_active: custData.is_active !== undefined ? Number(custData.is_active) : (data.is_active !== undefined ? Number(data.is_active) : (custData.isActive === false ? 0 : 1)),
-        card_deposit_amount: depAmt,
-        card_deposit_status: depStatus,
-        cash_advance_balance: Number(custData.cash_advance_balance ?? data.cash_advance_balance ?? 0),
-        payday_day_of_month: Number(custData.payday_day_of_month ?? data.payday_day_of_month ?? 28),
-        transactions: allTx,
-        recentPurchases: allTx,
-        cycleBreakdown: data.cycleBreakdown || custData.cycleBreakdown || null
-      };
+      const customerRecord = normalizeTabPayload(data, customerId);
+      const allTx = customerRecord.transactions;
 
       setLedger(customerRecord);
       setIsOffline(false);
@@ -877,12 +1034,39 @@ export default function CustomerTab() {
         try {
           const bindId = customerRecord.id || customerId;
           persistCustomerSession(bindId);
-          createReceiptDeviceToken(bindId);
+          const digits = String(customerRecord.phone || '').replace(/\D/g, '');
+          const masked = digits.length >= 4 ? `+*** ***${digits.slice(-4)}` : '';
+          persistSavedCustomerProfile({ customerId: bindId, customerName: customerRecord.name, maskedPhone: masked }).catch(() => {});
+          // Self-heal legacy browser-minted dev_token_* back to server-signed khata_tok.* without clobbering existing signed tokens
+          getBestDeviceToken(bindId).then((tok) => {
+            if (!String(tok || '').startsWith('khata_tok.') && checkTrustedDevice(bindId)) {
+              const devId = getOrCreateDeviceId();
+              resilientApiFetch(`/api/khata/${encodeURIComponent(bindId)}/refresh-device-token`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'x-device-id': devId },
+                body: JSON.stringify({ deviceId: devId })
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => {
+                  if (d?.success && d?.deviceToken) {
+                    persistCustomerSession(bindId, d.deviceToken);
+                  }
+                })
+                .catch(() => {});
+            }
+          }).catch(() => {});
         } catch { }
       }
 
+      // Never cache an unhydrated zero-tx 0.000 onboarding stub over real history
       try {
-        localStorage.setItem(`khata_tab_cache_${customerId}`, JSON.stringify(customerRecord));
+        const shouldCache = customerRecord.balance !== 0 || (customerRecord.transactions || []).length > 0;
+        if (shouldCache) {
+          localStorage.setItem(
+            `khata_tab_cache_${customerId}`,
+            JSON.stringify({ ...customerRecord, cachedAt: Date.now() })
+          );
+        }
       } catch { }
     } catch (err) {
       if (err.name === 'AbortError') return;
@@ -982,10 +1166,13 @@ export default function CustomerTab() {
   useEffect(() => {
     if (!counterBindReq?.requestId) return;
     let active = true;
+    const deviceId = getOrCreateDeviceId();
     const poll = async () => {
       if (!active) return;
       try {
-        const res = await resilientApiFetch(`/api/khata/bind-status/${encodeURIComponent(counterBindReq.requestId)}`);
+        const res = await resilientApiFetch(
+          `/api/khata/bind-status/${encodeURIComponent(counterBindReq.requestId)}?deviceId=${encodeURIComponent(deviceId)}`
+        );
         const data = await res.json().catch(() => ({}));
         if (!active) return;
         if (data?.status === 'APPROVED' && data?.customerId && data?.deviceToken) {
@@ -1016,13 +1203,17 @@ export default function CustomerTab() {
     setRequestingCounterApprove(true);
     setPairError('');
     try {
+      let cachedFcm = null;
+      try { cachedFcm = localStorage.getItem('khata_fcm_token') || null; } catch {}
       const res = await resilientApiFetch('/api/khata/bind-phone', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          mode: preferredMode,
           customerId,
           deviceId: getOrCreateDeviceId(),
-          deviceLabel: getDeviceLabel()
+          deviceLabel: getDeviceLabel(),
+          ...(cachedFcm ? { fcmToken: cachedFcm } : {})
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -1054,55 +1245,179 @@ export default function CustomerTab() {
     return () => controller.abort();
   }, [customerId, fetchLedger, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair]);
 
-  // Real-Time Counter Checkout Notification via WebSocket Bus
+  // Real-Time Balance Stream via Cloudflare Durable Object WebSocket (+ SSE Fallback)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost = window.location.hostname === 'localhost' ? 'localhost:3333' : window.location.host;
+    if (isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
+    const streamCustId = String(ledger?.id || customerId || '').trim();
+    if (!streamCustId || streamCustId === 'demo') return;
+
     let socket = null;
+    let sseSource = null;
     let reconnectTimer = null;
+    let pingTimer = null;
     let isCleanedUp = false;
+    let consecutiveWsFailures = 0;
+
+    const handleStreamPayload = (data) => {
+      if (!data || data.type === 'PONG' || data.type === 'STREAM_READY') return;
+      if (data.type === 'BEACON_STATUS') {
+        const frame = data.payload || data;
+        if (frame.beaconStatus === 'DELIVERED' || frame.beaconStatus === 'LINKED') {
+          setBeaconDeliveryState(frame.beaconStatus);
+          setBeaconStatus('SENT');
+        }
+        return;
+      }
+      if (data.type === 'BALANCE_UPDATED' || data.type === 'LEDGER_CHANGED' || data.type === 'FREEZE_UPDATED' || data.type === 'TRANSACTION_NOTIFICATION') {
+        const frame = data.payload || data;
+        const incomingVer = Number(frame.versionMs || Date.now());
+        if (incomingVer >= latestAppliedVersionRef.current) {
+          latestAppliedVersionRef.current = incomingVer;
+        }
+        // Optimistically reflect balance immediately for instant zero-lag perception while full /tab statement hydrates
+        if (
+          frame.newBalance !== undefined &&
+          frame.newBalance !== null &&
+          !isNaN(Number(frame.newBalance)) &&
+          !ledgerRef.current?.hasMessGroup
+        ) {
+          const nextBal = Number(Number(frame.newBalance).toFixed(3));
+          setLedger((prev) => (prev ? { ...prev, balance: nextBal, personalBalance: nextBal } : prev));
+        }
+        if (frame.txType && frame.txType !== 'FREEZE_UPDATED' && Number(frame.amount || 0) > 0) {
+          triggerLiveTransactionNotification({
+            eventId: frame.eventId || `${frame.txType}_${incomingVer}`,
+            txType: frame.txType,
+            customerId: streamCustId,
+            amount: frame.amount,
+            newBalance: frame.newBalance,
+            invoiceNo: frame.invoiceNo || '',
+            reference: frame.reference || ''
+          });
+        }
+        fetchLedger(undefined, { force: true });
+      }
+    };
+
+    const startSseFallback = () => {
+      if (isCleanedUp || typeof EventSource === 'undefined') return;
+      try {
+        const dt = getDeviceAuthHeaders(customerId)['x-khata-device-token'] || '';
+        sseSource = new EventSource(getRealtimeSseUrl(streamCustId, dt));
+        sseSource.addEventListener('ready', () => {
+          setStreamConnected(true);
+        });
+        sseSource.addEventListener('balance', (ev) => {
+          try {
+            handleStreamPayload(JSON.parse(ev.data));
+          } catch {}
+        });
+        sseSource.onerror = () => {
+          setStreamConnected(false);
+          if (sseSource) {
+            sseSource.close();
+            sseSource = null;
+          }
+          if (!isCleanedUp) {
+            reconnectTimer = setTimeout(connectWs, 5000);
+          }
+        };
+      } catch {
+        setStreamConnected(false);
+      }
+    };
 
     const connectWs = () => {
       if (isCleanedUp) return;
       try {
-        socket = new WebSocket(`${wsProtocol}//${wsHost}/ws`);
+        const dt = getDeviceAuthHeaders(customerId)['x-khata-device-token'] || '';
+        socket = new WebSocket(getRealtimeStreamUrl(streamCustId, dt));
+        socket.onopen = () => {
+          consecutiveWsFailures = 0;
+          setStreamConnected(true);
+          if (pingTimer) clearInterval(pingTimer);
+          pingTimer = setInterval(() => {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+              try {
+                socket.send('PING');
+              } catch {}
+            }
+          }, 25000);
+        };
         socket.onmessage = (event) => {
           try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'TRANSACTION_NOTIFICATION') {
-              const tx = data.payload;
-              if (!tx) return;
-
-              const txCustId = tx.customerId ? String(tx.customerId).trim().toLowerCase() : '';
-              const myId = customerId ? String(customerId).trim().toLowerCase() : '';
-              const myLedgerId = ledger?.id ? String(ledger.id).trim().toLowerCase() : '';
-
-              if (txCustId && (txCustId === myId || txCustId === myLedgerId)) {
-                triggerLiveTransactionNotification(tx);
-                fetchLedger();
-              }
-            }
-          } catch { }
+            handleStreamPayload(JSON.parse(event.data));
+          } catch {}
         };
         socket.onclose = () => {
-          if (!isCleanedUp) {
-            reconnectTimer = setTimeout(connectWs, 4000);
+          setStreamConnected(false);
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          if (isCleanedUp) return;
+          consecutiveWsFailures++;
+          if (consecutiveWsFailures >= 2) {
+            startSseFallback();
+          } else {
+            reconnectTimer = setTimeout(connectWs, Math.min(12000, consecutiveWsFailures * 2000));
           }
         };
         socket.onerror = () => {
           if (socket) socket.close();
         };
-      } catch { }
+      } catch {
+        consecutiveWsFailures++;
+        if (consecutiveWsFailures >= 2) startSseFallback();
+      }
     };
 
     connectWs();
     return () => {
       isCleanedUp = true;
+      setStreamConnected(false);
+      if (pingTimer) clearInterval(pingTimer);
       if (socket) socket.close();
+      if (sseSource) sseSource.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [customerId, ledger?.id, fetchLedger, triggerLiveTransactionNotification]);
+  }, [customerId, ledger?.id, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair, fetchLedger, triggerLiveTransactionNotification]);
+
+  // Instant Wakeup Refresh Listeners: Browser tab visibility, window focus, network recovery, and Capacitor App foreground resume
+  useEffect(() => {
+    if (!customerId || isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
+
+    const triggerWakeupFetch = () => {
+      const now = Date.now();
+      if (now - lastWakeupFetchRef.current < 400) return;
+      lastWakeupFetchRef.current = now;
+      fetchLedger(undefined, { force: true });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerWakeupFetch();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', triggerWakeupFetch);
+    window.addEventListener('online', triggerWakeupFetch);
+
+    let capListener = null;
+    try {
+      capListener = CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) triggerWakeupFetch();
+      });
+    } catch {}
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', triggerWakeupFetch);
+      window.removeEventListener('online', triggerWakeupFetch);
+      if (capListener && typeof capListener.then === 'function') {
+        capListener.then((h) => h?.remove?.()).catch(() => {});
+      }
+    };
+  }, [customerId, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair, fetchLedger]);
 
   // Auto-dismiss live checkout alert
   useEffect(() => {
@@ -1120,9 +1435,10 @@ export default function CustomerTab() {
         if (!payload) return;
         const incomingId = payload.customerId ? String(payload.customerId).trim().toLowerCase() : '';
         const curId = customerId ? String(customerId).trim().toLowerCase() : '';
-        if (incomingId && curId && incomingId === curId) {
+        const curLedgerId = ledgerRef.current?.id ? String(ledgerRef.current.id).trim().toLowerCase() : '';
+        if (incomingId && (incomingId === curId || (curLedgerId && incomingId === curLedgerId))) {
           triggerLiveTransactionNotification(payload);
-          fetchLedger();
+          fetchLedger(undefined, { force: true });
         }
       }
     };
@@ -1130,43 +1446,93 @@ export default function CustomerTab() {
     return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
   }, [customerId, fetchLedger, triggerLiveTransactionNotification]);
 
-  // Background live sync for instant transaction detection when on cellular 4G/5G
+  // Always-On Adaptive Safety Polling (Decoupled from notification toggle so balance always stays live)
   useEffect(() => {
-    if (!isNotifEnabled || !customerId || isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
+    if (!customerId || isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
+    const intervalMs = streamConnected ? 25000 : 4000;
     const pollInterval = setInterval(() => {
-      fetchLedger();
-    }, 6000);
-    return () => clearInterval(pollInterval);
-  }, [isNotifEnabled, customerId, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair, fetchLedger]);
-
-  // BenefitPay Return Cleanup
-  useEffect(() => {
-    if (statusParam === 'complete' || statusParam === 'success') {
-      const pollTimer = setTimeout(() => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
         fetchLedger();
-        try {
-          window.history.replaceState({}, '', window.location.pathname);
-        } catch { }
-      }, 2000);
-      return () => clearTimeout(pollTimer);
-    }
-  }, [statusParam, fetchLedger]);
+      }
+    }, intervalMs);
+    return () => clearInterval(pollInterval);
+  }, [streamConnected, customerId, isDeviceBoundToOther, phoneLockRequired, needsPairVerification, isVerifyingPair, fetchLedger]);
 
-  // Tab visibility balance sync
+  const refreshNotifHistory = useCallback(async () => {
+    const targetId = ledgerRef.current?.id || customerId;
+    if (!targetId) return;
+    const hist = await fetchNotificationHistory(targetId, 30);
+    setNotifHistory(hist.notifications || []);
+    setUnreadNotifCount(hist.unreadCount || 0);
+  }, [customerId]);
+
+  // Register Native Android FCM & Web Push once customer session is active
+  useEffect(() => {
+    const activeCustId = ledger?.id || customerId;
+    if (!activeCustId || isDeviceBoundToOther || phoneLockRequired || needsPairVerification || isVerifyingPair) return;
+
+    initCustomerPushNotifications({
+      customerId: activeCustId,
+      lang,
+      enabled: isNotifEnabled,
+      onNotificationTap: () => {
+        fetchLedger();
+        refreshNotifHistory();
+      },
+      onForegroundTransaction: (incomingTx) => {
+        triggerLiveTransactionNotification(incomingTx);
+        fetchLedger();
+        refreshNotifHistory();
+      }
+    }).then((res) => {
+      if (res?.mode) setPushMode(res.mode);
+    }).catch(() => {});
+
+    refreshNotifHistory();
+  }, [
+    ledger?.id,
+    customerId,
+    lang,
+    isNotifEnabled,
+    isDeviceBoundToOther,
+    phoneLockRequired,
+    needsPairVerification,
+    isVerifyingPair,
+    fetchLedger,
+    refreshNotifHistory,
+    triggerLiveTransactionNotification
+  ]);
+
+  // Tab visibility & Capacitor native resume sync (catches missed background alerts immediately)
   useEffect(() => {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         fetchLedger();
+        refreshNotifHistory();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [fetchLedger]);
+    let capListener = null;
+    try {
+      capListener = CapApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          fetchLedger();
+          refreshNotifHistory();
+        }
+      });
+    } catch {}
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      capListener?.then?.((h) => h?.remove?.())?.catch?.(() => {});
+    };
+  }, [fetchLedger, refreshNotifHistory]);
 
-  // 3-Path High Reliability "I AM AT THE COUNTER" Beacon
+  // Verified Multi-Gateway "I AM AT THE COUNTER" Beacon (Checks HTTP response + Tracks Counter Delivery)
   const handleAnnounceAtCounter = async () => {
     if (beaconStatus === 'SENDING') return;
     setBeaconStatus('SENDING');
+    setBeaconErrorMsg('');
+    setBeaconDeliveryState('PENDING');
     try {
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate([60, 40, 60]);
@@ -1182,73 +1548,159 @@ export default function CustomerTab() {
 
     const headers = { 'Content-Type': 'application/json' };
 
-    // 1. Direct Sovereign Cloudflare Edge Gateway (Always reachable over cellular 4G/5G)
-    const edgePromise = fetch('https://askar-edge-api.layali-askar-pos.workers.dev/api/khata/present-at-counter', {
+    const cloudPromise = resilientApiFetch('/api/khata/present-at-counter', {
       method: 'POST',
       headers,
       body: payload
-    }).catch(() => null);
+    })
+      .then(async (r) => ({ source: 'cloud', ok: r.ok, data: await r.json().catch(() => ({})) }))
+      .then((res) => (res.ok ? res : Promise.reject(new Error('cloud_not_ok'))));
 
-    // 2. Relative API on Vercel
-    const vercelPromise = fetch('/api/khata/present-at-counter', {
-      method: 'POST',
-      headers,
-      body: payload
-    }).catch(() => null);
+    const localBeaconUrl = getLocalStoreBeaconUrl();
+    const localPromise = localBeaconUrl
+      ? fetch(localBeaconUrl, {
+          method: 'POST',
+          headers,
+          body: payload
+        })
+          .then(async (r) => ({ source: 'local', ok: r.ok, data: await r.json().catch(() => ({})) }))
+          .then((res) => (res.ok ? res : Promise.reject(new Error('local_not_ok'))))
+      : Promise.reject(new Error('no_local'));
 
-    // 3. Local store LAN master if reachable
-    const localPromise = (typeof window !== 'undefined' && window.location.protocol === 'http:')
-      ? fetch('http://192.168.8.7:3000/api/khata/present-at-counter', {
-        method: 'POST',
-        headers,
-        body: payload
-      }).catch(() => null)
-      : Promise.resolve(null);
+    // Fastest gateway wins immediately instead of blocking on a slower/dead path
+    const winner = await Promise.any([localPromise, cloudPromise]).catch(() => null);
 
-    try {
-      await Promise.race([
-        Promise.all([edgePromise, vercelPromise, localPromise]),
-        new Promise(r => setTimeout(r, 1200))
-      ]);
-    } catch { }
-
-    setBeaconStatus('SENT');
-    setCounterSecondsLeft(90);
+    if (winner?.ok) {
+      setActiveBeaconId(winner.data?.beaconId || '');
+      setBeaconDeliveryState(winner.source === 'local' ? 'DELIVERED' : 'PENDING');
+      setBeaconStatus('SENT');
+      setCounterSecondsLeft(90);
+    } else {
+      setBeaconDeliveryState('FAILED');
+      setBeaconStatus('IDLE');
+      setBeaconErrorMsg(
+        lang === 'ar'
+          ? 'تعذر الاتصال بالكاشير. يرجى عرض رمز QR أو البطاقة.'
+          : 'Could not reach counter network. Please show your Khata QR above.'
+      );
+    }
   };
 
   const [showFreezeModal, setShowFreezeModal] = useState(false);
   const [togglingFreeze, setTogglingFreeze] = useState(false);
+  const [freezePinInput, setFreezePinInput] = useState('');
+  const [freezeRequiresPin, setFreezeRequiresPin] = useState(false);
+  const [freezeHasPin, setFreezeHasPin] = useState(false);
+  const [freezeError, setFreezeError] = useState('');
+  const [showCreateFreezePin, setShowCreateFreezePin] = useState(false);
+  const [newFreezePin, setNewFreezePin] = useState('');
 
   // Instant Card Freeze Toggle (Elder-safe in-app modal guard)
   const handleToggleFreeze = () => {
     if (!ledger) return;
+    setFreezePinInput('');
+    setFreezeRequiresPin(false);
+    setFreezeHasPin(Boolean(ledger.hasPin));
+    setFreezeError('');
+    setShowCreateFreezePin(false);
+    setNewFreezePin('');
     setShowFreezeModal(true);
   };
 
-  const executeToggleFreeze = async () => {
+  const executeToggleFreeze = async (overrideToken = '') => {
     if (!ledger || togglingFreeze) return;
-    const isCurrentlyActive = ledger.is_active !== 0;
+    const targetId = ledger.id || customerId;
+    const isCurrentlyActive = !(ledger.is_frozen === 1 || ledger.isFrozen === true || ledger.is_active === 0);
     setTogglingFreeze(true);
+    setFreezeError('');
     try {
-      const res = await fetch(apiUrl(`/api/khata/${encodeURIComponent(ledger.id || customerId)}/freeze`), {
+      const devToken = overrideToken || (await getBestDeviceToken(targetId)) || (await getBestDeviceToken(customerId));
+      const devId = getOrCreateDeviceId();
+
+      const reqHeaders = { 'Content-Type': 'application/json', 'x-device-id': devId };
+      if (devToken) {
+        reqHeaders['x-khata-token'] = devToken;
+        reqHeaders['Authorization'] = `Bearer ${devToken}`;
+      }
+      if (freezePinInput.trim()) {
+        reqHeaders['x-khata-pin'] = freezePinInput.trim();
+      }
+
+      const res = await resilientApiFetch(`/api/khata/${encodeURIComponent(targetId)}/freeze`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ freeze: isCurrentlyActive })
+        headers: reqHeaders,
+        body: JSON.stringify({
+          freeze: isCurrentlyActive,
+          deviceId: devId,
+          ...(freezePinInput.trim() ? { pin: freezePinInput.trim() } : {})
+        })
       });
-      const result = await res.json();
+      const result = await res.json().catch(() => ({}));
+      if (result.deviceToken) {
+        persistCustomerSession(targetId, result.deviceToken);
+      }
       if (result.success) {
         const nextActive = result.is_active !== undefined ? Number(result.is_active) : (isCurrentlyActive ? 0 : 1);
-        const updated = { ...ledger, is_active: nextActive };
+        const nextFrozen = result.is_frozen !== undefined ? Number(result.is_frozen) : (nextActive === 0 ? 1 : 0);
+        const updated = {
+          ...ledger,
+          is_active: nextActive,
+          is_frozen: nextFrozen,
+          isFrozen: Boolean(nextFrozen),
+          ...(result.hasPin !== undefined ? { hasPin: Boolean(result.hasPin) } : {})
+        };
         setLedger(updated);
         try {
           localStorage.setItem(`khata_tab_cache_${customerId}`, JSON.stringify(updated));
         } catch { }
         setShowFreezeModal(false);
       } else {
-        alert(result.error || 'Failed to update account freeze state');
+        const resolvedHasPin = result.hasPin !== undefined ? Boolean(result.hasPin) : Boolean(ledger.hasPin);
+        setFreezeHasPin(resolvedHasPin);
+        if (result.hasPin !== undefined) {
+          setLedger((prev) => (prev ? { ...prev, hasPin: Boolean(result.hasPin) } : prev));
+        }
+        if (res.status === 401 || res.status === 403 || result.requiresPin || result.code === 'DEVICE_REVERIFICATION_REQUIRED') {
+          setFreezeRequiresPin(true);
+        }
+        setFreezeError(result.error || 'Failed to update account freeze state');
       }
     } catch {
-      alert('Connection error updating account lock status');
+      setFreezeError('Connection error updating account lock status');
+    } finally {
+      setTogglingFreeze(false);
+    }
+  };
+
+  const handleCreateFreezePinAndSubmit = async () => {
+    const clean = newFreezePin.trim();
+    if (!/^\d{4}$/.test(clean)) {
+      setFreezeError(lang === 'ar' ? 'أدخل رمز PIN من 4 أرقام بالضبط' : 'Please enter exactly 4 digits for your new PIN');
+      return;
+    }
+    const targetId = ledger?.id || customerId;
+    setTogglingFreeze(true);
+    setFreezeError('');
+    try {
+      const res = await resilientApiFetch('/api/auth/change-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uuid: targetId, newPin: clean })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data?.success) {
+        if (data.deviceToken) persistCustomerSession(targetId, data.deviceToken);
+        setLedger((prev) => (prev ? { ...prev, hasPin: true } : prev));
+        setFreezeHasPin(true);
+        setFreezePinInput(clean);
+        setShowCreateFreezePin(false);
+        setTogglingFreeze(false);
+        await executeToggleFreeze(data.deviceToken || '');
+        return;
+      }
+      setFreezeError(data?.error || 'Could not save new PIN');
+    } catch {
+      setFreezeError('Connection error saving PIN');
     } finally {
       setTogglingFreeze(false);
     }
@@ -1357,6 +1809,7 @@ export default function CustomerTab() {
   const cardTouchStartXRef = useRef(0);
   const cardTouchStartYRef = useRef(0);
   const cardTouchStartTimeRef = useRef(0);
+  const lastTouchFlipAtRef = useRef(0);
 
   const handleCardTouchStart = (e) => {
     cardTouchStartXRef.current = e.touches[0].clientX;
@@ -1417,6 +1870,17 @@ export default function CustomerTab() {
       return;
     }
     setCardDragX(0);
+
+    if (shouldFlipCardOnPointerEnd({
+      deltaX,
+      deltaY,
+      durationMs: duration,
+      intent,
+      target: e.target
+    })) {
+      lastTouchFlipAtRef.current = Date.now();
+      handleToggleCardFlip();
+    }
   };
 
   // Mouse Drag Swiping for Desktop
@@ -1425,6 +1889,7 @@ export default function CustomerTab() {
   const cardMouseStartYRef = useRef(0);
 
   const handleCardMouseDown = (e) => {
+    if (e.button !== 0) return;
     isMouseDownRef.current = true;
     cardMouseStartXRef.current = e.clientX;
     cardMouseStartYRef.current = e.clientY;
@@ -1442,6 +1907,8 @@ export default function CustomerTab() {
       if (Math.abs(deltaX) > 6 && Math.abs(deltaX) > Math.abs(deltaY)) {
         cardGestureIntentRef.current = 'HORIZONTAL';
         setIsDraggingCard(true);
+      } else if (Math.abs(deltaY) > 7 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        cardGestureIntentRef.current = 'VERTICAL';
       }
     }
 
@@ -1457,10 +1924,13 @@ export default function CustomerTab() {
     if (!isMouseDownRef.current) return;
     isMouseDownRef.current = false;
     const deltaX = e.clientX - cardMouseStartXRef.current;
+    const deltaY = e.clientY - cardMouseStartYRef.current;
     const duration = Date.now() - cardTouchStartTimeRef.current;
+    const intent = cardGestureIntentRef.current;
+    cardGestureIntentRef.current = 'UNDECIDED';
     setIsDraggingCard(false);
 
-    if (cardGestureIntentRef.current === 'HORIZONTAL') {
+    if (intent === 'HORIZONTAL') {
       const isFastFlick = duration < 280 && Math.abs(deltaX) > 25;
       const passedThreshold = Math.abs(cardDragX || deltaX) > 45 || isFastFlick;
 
@@ -1475,11 +1945,25 @@ export default function CustomerTab() {
       }
     }
     setCardDragX(0);
+
+    if (
+      Date.now() - lastTouchFlipAtRef.current > 450 &&
+      shouldFlipCardOnPointerEnd({
+        deltaX,
+        deltaY,
+        durationMs: duration,
+        intent,
+        target: e.target
+      })
+    ) {
+      handleToggleCardFlip();
+    }
   };
 
   const handleCardMouseLeave = () => {
     if (isMouseDownRef.current) {
       isMouseDownRef.current = false;
+      cardGestureIntentRef.current = 'UNDECIDED';
       setIsDraggingCard(false);
       setCardDragX(0);
     }
@@ -1487,66 +1971,6 @@ export default function CustomerTab() {
 
   const handleToggleCardFlip = () => {
     setIsCardFlipped(prev => !prev);
-  };
-
-  // BenefitPay Settle Execution
-  const handleTriggerPayment = async (amount) => {
-    if (!ledger) return;
-    const payAmountVal = Number(Number(amount || activeCard.balance).toFixed(3));
-    if (isNaN(payAmountVal) || payAmountVal < 0.100) {
-      alert('Minimum settlement amount is 0.100 BHD');
-      return;
-    }
-
-    try {
-      setPaying(true);
-      const res = await fetch(apiUrl('/api/checkout/init'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: ledger.id || customerId,
-          amount: payAmountVal,
-          customerName: ledger.name,
-          paymentTarget: activeCard.type === 'MESS' ? 'MESS' : activeCard.type === 'PERSONAL' ? 'PERSONAL' : 'ALL',
-          targetMessId: activeCard.messId || null,
-          targetName: activeCard.title,
-          sourceView: 'tab'
-        })
-      });
-
-      const data = await res.json();
-      if (res.ok && data.mode === 'GATEWAY_REDIRECT' && data.checkoutUrl) {
-        window.location.assign(data.checkoutUrl);
-      } else {
-        setBenefitPayData({
-          ...data,
-          amount: payAmountVal,
-          paymentTarget: activeCard.type,
-          targetName: activeCard.title
-        });
-        setShowBenefitModal(true);
-      }
-    } catch (e) {
-      // Offline fallback QR
-      const invoiceRef = `KHATA-${String(ledger.id || customerId).slice(-6)}`;
-      const offlineQr = generateBenefitPayPayload(payAmountVal, invoiceRef);
-      setBenefitPayData({
-        mode: 'BENEFITPAY_FAWRI',
-        amount: payAmountVal,
-        currency: 'BHD',
-        merchantName: 'LAYALI SUPERMARKET',
-        merchantId: '97300182',
-        mobileNumber: '+973 32067388',
-        iban: 'BH67NBOB00000012345678',
-        branchId: 'POS-01',
-        qrPayload: offlineQr,
-        customerId: ledger.id || customerId,
-        customerName: ledger.name
-      });
-      setShowBenefitModal(true);
-    } finally {
-      setPaying(false);
-    }
   };
 
   // Share Statement via WhatsApp
@@ -1558,9 +1982,9 @@ export default function CustomerTab() {
 
     let textStr = '';
     if (lang === 'ar') {
-      textStr = `*أسواق ليالي المركزية - كشف الحساب*\nالزبون: ${ledger.name}\nالبطاقة: ${activeCard.title}\n${isSettled ? 'الحالة: الحساب مسدد بالكامل' : `المبلغ المستحق: ${balanceStr} د.ب`}\nالسداد إلكترونياً عبر بنفت بي: ${window.location.href}`;
+      textStr = `*${brand.displayName} - كشف الحساب*\nالزبون: ${ledger.name}\nالبطاقة: ${activeCard.title}\n${isSettled ? 'الحالة: الحساب مسدد بالكامل' : `المبلغ المستحق: ${balanceStr} د.ب`}\nرابط الكشف: ${window.location.href}`;
     } else {
-      textStr = `*Layali Khata Tab*\nCustomer: ${ledger.name}\nCard: ${activeCard.title}\n${isSettled ? 'Status: Fully Settled' : `Outstanding Balance: BHD ${balanceStr}`}\nPay online via BenefitPay: ${window.location.href}`;
+      textStr = `*${brand.khataHeader} Tab*\nCustomer: ${ledger.name}\nCard: ${activeCard.title}\n${isSettled ? 'Status: Fully Settled' : `Outstanding Balance: BHD ${balanceStr}`}\nView Statement: ${window.location.href}`;
     }
     window.open(`https://wa.me/?text=${encodeURIComponent(textStr)}`, '_blank');
   };
@@ -1786,29 +2210,29 @@ export default function CustomerTab() {
             <div className="space-y-3">
               <button
                 type="button"
-                onClick={handleVerifyWithWhatsApp}
+                onClick={handleRequestCounterApprove}
                 disabled={requestingCounterApprove}
                 className="w-full py-4 px-5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black rounded-2xl text-sm flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50"
               >
-                <MessageCircle className="w-5 h-5" />
+                <Store className="w-5 h-5" />
                 <span>
                   {requestingCounterApprove
-                    ? (lang === 'ar' ? 'جاري التحضير...' : 'Starting verification...')
-                    : (lang === 'ar' ? '💬 تأكيد بضغطة واحدة عبر واتساب' : '💬 Verify with WhatsApp (1 Tap)')}
+                    ? (lang === 'ar' ? 'جاري إرسال الطلب...' : 'Sending request...')
+                    : (lang === 'ar' ? '🏪 أنا عند الكاشير (طلب موافقة)' : '🏪 I Am at Counter (Ask Cashier to Approve)')}
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={handleRequestCounterApprove}
+                onClick={handleVerifyWithWhatsApp}
                 disabled={requestingCounterApprove}
                 className="w-full py-3.5 px-4 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold rounded-2xl text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
-                <Store className="w-4 h-4 text-blue-400" />
+                <MessageCircle className="w-4 h-4 text-emerald-400" />
                 <span>
                   {requestingCounterApprove
-                    ? (lang === 'ar' ? 'جاري إرسال الطلب...' : 'Sending request...')
-                    : (lang === 'ar' ? '🏪 أنا عند الكاشير (طلب موافقة)' : '🏪 I Am at Counter (Ask Cashier to Approve)')}
+                    ? (lang === 'ar' ? 'جاري التحضير...' : 'Starting verification...')
+                    : (lang === 'ar' ? '💬 تأكيد بضغطة واحدة عبر واتساب' : '💬 Verify with WhatsApp (1 Tap)')}
                 </span>
               </button>
             </div>
@@ -1934,17 +2358,37 @@ export default function CustomerTab() {
         <div className="flex-1 flex flex-col items-center justify-center text-center px-1 min-w-0 pointer-events-none">
           <div className="flex items-center justify-center gap-1.5 leading-none">
             <span className="text-sm font-black tracking-wider text-white">
-              LAYALI
+              {brand.shortBadge}
             </span>
             <span className="text-sm font-black tracking-wider text-[#0071E3]">
               KHATA
             </span>
           </div>
-          <span className="text-[10px] text-neutral-400 font-sans tracking-wide mt-0.5">أسواق ليالي</span>
+          <span className="text-[10px] text-neutral-400 font-sans tracking-wide mt-0.5">{brand.arabicName}</span>
         </div>
 
         {/* Right: Refresh & Hide Balance Toggle */}
         <div className="w-20 flex items-center justify-end gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShowNotifInbox(true);
+              const targetId = ledger?.id || customerId;
+              if (targetId && unreadNotifCount > 0) {
+                setUnreadNotifCount(0);
+                markNotificationsRead(targetId);
+              }
+            }}
+            className="relative w-9 h-9 rounded-2xl bg-white/10 hover:bg-white/15 active:scale-95 border border-white/15 flex items-center justify-center text-white transition cursor-pointer shrink-0"
+            title={lang === 'ar' ? 'سجل الإشعارات' : 'Notification History'}
+          >
+            <Bell className={`w-3.5 h-3.5 ${unreadNotifCount > 0 ? 'text-emerald-400' : 'text-neutral-300'}`} />
+            {unreadNotifCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-emerald-500 text-white text-[9px] font-black flex items-center justify-center shadow">
+                {unreadNotifCount > 9 ? '9+' : unreadNotifCount}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={handleManualRefresh}
@@ -2046,19 +2490,17 @@ export default function CustomerTab() {
                   </span>
                   <div className="rounded-2xl bg-[#141414] border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
                     {txs.map((tx) => {
+                      const {
+                        isDeposit,
+                        isMessSplit,
+                        hasDualMessAmounts,
+                        fullBasketBill,
+                        memberShareBill,
+                        memberCount
+                      } = getMessRowAmounts(tx);
                       const isDeferredDeposit = tx.subledger_type === 'DEPOSIT_DEFERRED' || tx.type === 'DEPOSIT_DEFERRED' || (tx.reference && tx.reference.toLowerCase().includes('card security deposit'));
                       const isDepositHeld = tx.type === 'CARD_DEPOSIT' || tx.type === 'DEPOSIT_COLLECTED' || tx.subledger_type === 'DEPOSIT';
-                      const isDeposit = isDeferredDeposit || isDepositHeld;
                       const isPurchase = !isDeposit && (tx.type === 'PURCHASE' || tx.type === 'CHARGE');
-                      const isMessSplit = !isDeposit && Boolean(
-                        tx.subledger_type === 'MESS_SHARE' ||
-                        tx.mess_id ||
-                        tx.is_mess_split ||
-                        tx.group_total ||
-                        (tx.reference && tx.reference.toLowerCase().includes('mess split'))
-                      );
-                      const fullBasketBill = Number(tx.bill_total || tx.group_total || tx.amount || 0);
-                      const memberShareBill = Number(tx.split_share !== null && tx.split_share !== undefined ? tx.split_share : tx.amount || 0);
 
                       const { date, time } = formatTxDate(tx.timestamp || tx.created_at, lang);
                       const depositAmountVal = Number(tx.displayAmount ?? tx.depositAmount ?? (Number(tx.amount) > 0 ? tx.amount : null) ?? ledger?.card_deposit_amount ?? 3.0).toFixed(3);
@@ -2083,10 +2525,10 @@ export default function CustomerTab() {
                               <span className="text-xs font-bold text-white flex items-center gap-1.5 truncate">
                                 <span>
                                   {isDeferredDeposit
-                                    ? (lang === 'ar' ? 'تأمين بطاقة الائتمان (مؤجل ليوم الراتب)' : 'Card Security Deposit (Payable on Payday)')
+                                    ? (lang === 'ar' ? 'تأمين بطاقة المتجر (تسوية شهرية)' : 'Card Security Deposit (Monthly Settlement)')
                                     : isDepositHeld
                                       ? (lang === 'ar' ? 'تأمين البطاقة في صندوق الأمانات' : 'Card Security Deposit (Held in Trust)')
-                                      : (tx.reference || tx.invoiceNo || (isPurchase ? 'Store Purchase' : 'Fawri+ Payment'))}
+                                      : formatPaymentChannelLabel(tx.reference || tx.invoiceNo || (isPurchase ? 'Store Purchase' : 'Counter Payment'), 'Counter Payment')}
                                 </span>
                                 {isMessSplit && (
                                   <span className="text-[10px] font-semibold text-indigo-400 bg-indigo-500/20 px-1.5 py-0.2 rounded border border-indigo-500/30 shrink-0">
@@ -2096,7 +2538,7 @@ export default function CustomerTab() {
                               </span>
                               <span className="text-[10px] text-neutral-400 block font-mono">
                                 {isDeferredDeposit
-                                  ? `${date} - Due on ${ledger?.payday_day_of_month || 28}th Payday`
+                                  ? `${date} - Due on ${ledger?.payday_day_of_month || 28}th`
                                   : isDepositHeld
                                     ? `${date} - Refundable upon card return`
                                     : `${date} - ${time}`}
@@ -2104,13 +2546,13 @@ export default function CustomerTab() {
                             </div>
                           </div>
                           <div className="text-right shrink-0">
-                            {isMessSplit && fullBasketBill > memberShareBill ? (
+                            {hasDualMessAmounts ? (
                               <>
-                                <span className="text-xs font-black font-mono block text-amber-400">
-                                  +BD {memberShareBill.toFixed(3)}
+                                <span className="text-xs font-black font-mono block text-white">
+                                  Bill BD {fullBasketBill.toFixed(3)}
                                 </span>
-                                <span className="text-[9px] text-neutral-400 font-mono block">
-                                  ({(tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))) > 1 ? `1/${tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))} of ` : ''}BD {fullBasketBill.toFixed(3)})
+                                <span className="text-[10px] font-bold text-amber-400 font-mono block">
+                                  {memberCount > 1 ? `Your Split (1/${memberCount}): ` : 'Your Split: '}+BD {memberShareBill.toFixed(3)}
                                 </span>
                               </>
                             ) : (
@@ -2162,7 +2604,7 @@ export default function CustomerTab() {
           <div
             role="region"
             aria-roledescription="carousel"
-            aria-label="Khata Credit Cards"
+            aria-label="Store Member Cards"
             tabIndex={0}
             onKeyDown={handleCarouselKeyDown}
             className="relative w-full flex items-center justify-center outline-hidden select-none"
@@ -2190,7 +2632,14 @@ export default function CustomerTab() {
             <section
               role="group"
               aria-roledescription="slide"
-              aria-label={`Card ${activeCardIndex + 1} of ${cards.length}: ${activeCard.title}, Balance BHD ${Number(activeCard.balance).toFixed(3)}`}
+              aria-label={`Card ${activeCardIndex + 1} of ${cards.length}: ${activeCard.title}, Balance BHD ${Number(activeCard.balance).toFixed(3)}. Tap card to flip`}
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                  e.preventDefault();
+                  handleToggleCardFlip();
+                }
+              }}
               onTouchStart={handleCardTouchStart}
               onTouchMove={handleCardTouchMove}
               onTouchEnd={handleCardTouchEnd}
@@ -2208,7 +2657,7 @@ export default function CustomerTab() {
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden'
               }}
-              className={`overflow-hidden backdrop-blur-2xl border relative z-20 h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-grab active:cursor-grabbing select-none ${cards.length > 1 ? 'w-[calc(100%-28px)] mx-auto' : 'w-full'
+              className={`overflow-hidden backdrop-blur-2xl border relative z-20 h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-pointer active:cursor-grabbing select-none outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${cards.length > 1 ? 'w-[calc(100%-28px)] mx-auto' : 'w-full'
                 }`}
             >
               {/* Specular Laser Edge Highlight & Chamfer Ring */}
@@ -2270,45 +2719,57 @@ export default function CustomerTab() {
                         </div>
                       </div>
 
-                      {/* Top Action Row: Frozen badge & Flip QR Button */}
+                      {/* Top Action Row: Frozen badge */}
                       <div className="flex items-center gap-2 shrink-0">
                         {activeCard.isFrozen && (
                           <span className="text-[9px] font-mono font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-full flex items-center gap-1 animate-pulse">
                             <Lock className="w-2.5 h-2.5" />
-                            <span>{lang === 'ar' ? 'مجمّد' : 'FROZEN'}</span>
+                            <span>{t.frozenShort}</span>
                           </span>
                         )}
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                          className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-[#FFFAFA] border border-white/15 flex items-center gap-1.5 text-xs font-bold transition cursor-pointer shadow-xs"
-                          title="Flip Card for POS QR Scanner"
-                        >
-                          <QrCode className="w-3.5 h-3.5 text-[#0071E3]" />
-                          <span>{lang === 'ar' ? 'قلب للباركود' : 'Flip QR'}</span>
-                        </button>
                       </div>
                     </div>
 
                     {/* Big Live Balance Centerpiece */}
+                    {(() => {
+                      const isMessCard = activeCard.type === 'MESS';
+                      const hasRoomTotal = isMessCard && activeCard.roomTotal !== undefined && activeCard.roomTotal !== null;
+                      const heroAmount = hasRoomTotal
+                        ? Number(activeCard.roomTotal)
+                        : Number(activeCard.balance || 0);
+                      const mySplitVal = Number(activeCard.balance || 0);
+                      const messMembersCount = Math.max(1, Number(activeCard.memberCount || 1));
+                      const sharePct = isMessCard
+                        ? (activeCard.sharePercent ?? (heroAmount > 0.0005 ? Math.min(100, Math.round((mySplitVal / heroAmount) * 100)) : Math.round(100 / messMembersCount)))
+                        : Math.round((mySplitVal / Math.max(1, activeCard.creditLimit || 100)) * 100);
+
+                      return (
                     <div className="py-1">
-                      <div className="flex items-center justify-between mb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`w-1.5 h-3 rounded-full ${activeCard.balance < -0.0005 ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.7)]' : 'bg-[#0071E3]'}`} />
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
-                            {activeCard.type === 'MESS'
-                              ? (lang === 'ar' ? 'حصتك الفردية في الميس' : t.myMessShare)
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`w-1.5 h-3 rounded-full shrink-0 ${mySplitVal < -0.0005 ? 'bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.7)]' : 'bg-[#0071E3]'}`} />
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300 truncate">
+                            {isMessCard
+                              ? (lang === 'ar'
+                                ? `إجمالي الميس (${messMembersCount} أفراد)`
+                                : lang === 'ml'
+                                  ? `മെസ്സ് ആകെ തുക (${messMembersCount} പേർ)`
+                                  : `Room Mess Total (${messMembersCount} Members)`)
                               : activeCard.balance < -0.0005
                                 ? (lang === 'ar' ? 'رصيد إيداع مسبق / رصيد دائن' : t.creditTitle)
-                                : (lang === 'ar' ? 'رصيد الحساب الشخصي المستحق' : t.owed)}
+                                : activeCard.type === 'PERSONAL' && cards.length > 1
+                                  ? (lang === 'ar' ? 'رصيد الحساب الشخصي المستحق' : lang === 'ml' ? 'പേഴ്സണൽ അക്കൗണ്ട് ബാക്കി' : 'Personal Tab Balance')
+                                  : (lang === 'ar' ? 'إجمالي الرصيد المستحق للدفع' : t.owed)}
                           </span>
                         </div>
-                        {activeCard.type === 'MESS' && activeCard.roomTotal ? (
-                          <span className="text-[10.5px] font-mono font-bold text-[#FFFAFA] tracking-wide">
-                            Room Total: BHD {Number(activeCard.roomTotal).toFixed(3)}
+                        {isMessCard ? (
+                          <span className="text-[10.5px] font-mono font-black text-amber-300 tracking-wide bg-amber-500/15 border border-amber-400/35 px-2.5 py-0.5 rounded-full shrink-0 shadow-xs">
+                            {hideBalance
+                              ? (lang === 'ar' ? 'حصتك: •••' : 'Your Split: •••')
+                              : `${lang === 'ar' ? 'حصتك' : lang === 'ml' ? 'വിഹിതം' : 'Your Split'}: BD ${mySplitVal.toFixed(3)}`}
                           </span>
                         ) : activeCard.balance < -0.0005 ? (
-                          <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                          <span className="text-[10px] font-mono font-bold text-emerald-400 uppercase tracking-wider bg-emerald-500/10 border border-emerald-500/30 px-2 py-0.5 rounded-full shrink-0">
                             {lang === 'ar' ? 'دفعة مقدمة متاحة' : 'Credit Deposit'}
                           </span>
                         ) : null}
@@ -2318,32 +2779,45 @@ export default function CustomerTab() {
                         <span className="text-[11px] font-mono font-bold tracking-widest text-[#FFFAFA] uppercase bg-white/[0.08] border border-white/10 px-2 py-0.5 rounded-md shadow-xs">
                           BHD
                         </span>
-                        <span className={`text-4xl sm:text-5xl font-black font-mono tracking-tight tabular-nums ${activeCard.balance < -0.0005 ? 'text-emerald-400' : 'text-[#FFFAFA]'}`}>
-                          {hideBalance ? '••••••' : (activeCard.balance < -0.0005 ? Math.abs(Number(activeCard.balance)).toFixed(3) : Number(activeCard.balance).toFixed(3))}
+                        <span className={`text-4xl sm:text-5xl font-black font-mono tracking-tight tabular-nums ${heroAmount < -0.0005 ? 'text-emerald-400' : 'text-[#FFFAFA]'}`}>
+                          {hideBalance ? '••••••' : (heroAmount < -0.0005 ? Math.abs(heroAmount).toFixed(3) : heroAmount.toFixed(3))}
                         </span>
                       </div>
 
                       {/* MASTER CARD DEDICATED MESS SPLIT BREAKDOWN WITH #FF9900 PERSONAL ACCENT */}
                       {activeCard.type === 'MASTER' ? (
                         <div className="mt-2 space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] font-mono font-bold">
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] font-mono font-bold">
                             <div className="flex items-center gap-1">
                               <span className="text-[#FF9900] font-medium">{lang === 'ar' ? 'شخصي' : 'Personal'}:</span>
                               <span className="text-[#FFFAFA] tabular-nums font-bold">BD {hideBalance ? '•••' : Number(activeCard.personalBalance || 0).toFixed(3)}</span>
                             </div>
+                            {Number(activeCard.depositBalance || 0) > 0 && (
+                              <div className="flex items-center gap-1">
+                                <span className="text-amber-400 font-medium">{lang === 'ar' ? 'تأمين' : 'Deposit'}:</span>
+                                <span className="text-amber-300 tabular-nums font-bold">BD {hideBalance ? '•••' : Number(activeCard.depositBalance || 0).toFixed(3)}</span>
+                              </div>
+                            )}
                             <div className="flex items-center gap-1">
                               <span className="text-[#0071E3] font-medium">{lang === 'ar' ? 'الميس' : 'Mess Split'}:</span>
                               <span className="text-[#0071E3] tabular-nums font-bold">BD {hideBalance ? '•••' : Number(activeCard.messBalance || 0).toFixed(3)}</span>
                             </div>
                           </div>
 
-                          {/* Dual Proportion Splitting Line: Personal Share colored #FF9900 */}
+                          {/* Dual/Tri Proportion Splitting Line: Personal (#FF9900), Deposit (Amber), Mess (#0071E3) */}
                           <div className="w-full bg-black/60 h-2 rounded-full overflow-hidden flex border border-white/10">
                             <div
                               className="h-full bg-[#FF9900] rounded-l-full shadow-[0_0_8px_rgba(255,153,0,0.6)] transition-all duration-500"
                               style={{ width: `${Math.round(((activeCard.personalBalance || 0) / Math.max(0.001, activeCard.balance)) * 100)}%` }}
                               title="Personal Share (#FF9900)"
                             />
+                            {Number(activeCard.depositBalance || 0) > 0 && (
+                              <div
+                                className="h-full bg-amber-400 transition-all duration-500"
+                                style={{ width: `${Math.round(((activeCard.depositBalance || 0) / Math.max(0.001, activeCard.balance)) * 100)}%` }}
+                                title="Card Security Deposit"
+                              />
+                            )}
                             <div
                               className="h-full bg-[#0071E3] rounded-r-full shadow-[0_0_8px_rgba(0,113,227,0.5)] transition-all duration-500"
                               style={{ width: `${Math.round(((activeCard.messBalance || 0) / Math.max(0.001, activeCard.balance)) * 100)}%` }}
@@ -2353,23 +2827,25 @@ export default function CustomerTab() {
                         </div>
                       ) : (
                         <>
-                          {/* Standard Credit Limit / Settlement Gauge */}
+                          {/* Standard Credit Limit / Mess Share Proportion Gauge */}
                           <div className="w-full bg-black/60 h-1.5 rounded-full mt-2 overflow-hidden border border-white/5">
                             <div
-                              className="h-full rounded-full transition-all duration-500 bg-[#0071E3]"
+                              className={`h-full rounded-full transition-all duration-500 ${isMessCard ? 'bg-amber-400' : 'bg-[#0071E3]'}`}
                               style={{
-                                width: `${Math.min(100, (activeCard.balance / Math.max(1, activeCard.creditLimit || 100)) * 100)}%`
+                                width: `${isMessCard ? Math.min(100, sharePct) : Math.min(100, (mySplitVal / Math.max(1, activeCard.creditLimit || 100)) * 100)}%`
                               }}
                             />
                           </div>
                           <div className="flex justify-between items-center text-[9px] text-neutral-400 font-mono mt-1">
                             <span>
-                              {activeCard.type === 'MESS'
-                                ? `Split in ${activeCard.memberCount || 1} shares`
-                                : `Limit: BHD ${Number(activeCard.creditLimit || 30).toFixed(3)}`}
+                              {isMessCard
+                                ? `Split 1/${messMembersCount} • Share BD ${hideBalance ? '•••' : mySplitVal.toFixed(3)}`
+                                : `Tab Limit: BHD ${Number(activeCard.creditLimit || 30).toFixed(3)}`}
                             </span>
                             <span>
-                              {`${Math.round((activeCard.balance / Math.max(1, activeCard.creditLimit || 100)) * 100)}% utilized`}
+                              {isMessCard
+                                ? `${sharePct}% of Room Total`
+                                : `${sharePct}% utilized`}
                             </span>
                           </div>
 
@@ -2386,7 +2862,7 @@ export default function CustomerTab() {
                                 {activeCard.depositStatus === 'HELD' || activeCard.depositStatus === 'HELD_IN_TRUST'
                                   ? `Deposited (BD ${Number(activeCard.depositAmount || 0).toFixed(3)})`
                                   : (activeCard.depositStatus === 'IN_CREDIT' || activeCard.depositStatus === 'DEFERRED_CREDIT' || activeCard.depositStatus === 'DEFERRED_PAYDAY' || Number(activeCard.depositInCredit || 0) > 0)
-                                    ? `Credit Deposit (BD ${Number(activeCard.depositAmount || 0).toFixed(3)})`
+                                    ? `Deferred Deposit (BD ${Number(activeCard.depositAmount || 0).toFixed(3)})`
                                     : 'No Deposit'}
                               </span>
                             </div>
@@ -2394,6 +2870,8 @@ export default function CustomerTab() {
                         </>
                       )}
                     </div>
+                      );
+                    })()}
 
                     {/* Minimalist Optical Carousel Indicator Dots */}
                     {cards.length > 1 && (
@@ -2424,25 +2902,10 @@ export default function CustomerTab() {
                       </div>
                     )}
 
-                    {/* Front Action Row: Pay Fawri+ Button */}
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); handleTriggerPayment(activeCard.balance); }}
-                        disabled={paying || activeCard.balance <= 0.0005}
-                        className="flex-1 min-h-[42px] px-6 py-2.5 rounded-full font-semibold text-xs sm:text-[13px] tracking-[-0.01em] flex items-center justify-center gap-2 bg-[#0071E3] hover:bg-[#0077ED] active:bg-[#0062C4] active:scale-[0.97] disabled:opacity-50 text-[#FFFAFA] transition-all duration-200 cursor-pointer border-t border-white/25 shadow-[0_4px_16px_rgba(0,113,227,0.38)] hover:shadow-[0_6px_22px_rgba(0,113,227,0.48)]"
-                      >
-                        <CreditCard className="w-4 h-4 text-[#FFFAFA]" />
-                        <span>
-                          {paying
-                            ? 'Connecting...'
-                            : activeCard.balance < -0.0005
-                              ? (lang === 'ar' ? 'رصيد إيداع متاح • الحساب مسدد بالكامل' : 'Advance Credit Active • Fully Settled')
-                              : (activeCard.type === 'MASTER'
-                                ? (lang === 'ar' ? 'سداد المجموع بالكامل • فوري+' : 'Settle Total Balance • Fawri+')
-                                : (lang === 'ar' ? 'سداد فوري (Fawri+)' : 'Pay Fawri+'))}
-                        </span>
-                      </button>
+                    {/* Front Action Hint: Tap card anywhere to flip */}
+                    <div className="flex items-center justify-center gap-1.5 pt-2 border-t border-white/10 shrink-0 text-[11px] font-semibold text-neutral-300/90 pointer-events-none">
+                      <QrCode className="w-3.5 h-3.5 text-[#0071E3]" />
+                      <span>{t.tapForQrPass}</span>
                     </div>
                   </div>
 
@@ -2466,7 +2929,7 @@ export default function CustomerTab() {
                         <span className="text-xs font-black text-[#FFFAFA] uppercase tracking-wider block font-mono">
                           {beaconStatus === 'SENT'
                             ? (lang === 'ar' ? 'جاهز للمسح عند الكاشير' : 'COUNTER SCANNER ACTIVE')
-                            : (lang === 'ar' ? 'رمز مسح بطاقة الائتمان' : 'OFFICIAL CREDIT QR PASS')}
+                            : (lang === 'ar' ? 'رمز مسح بطاقة المتجر' : 'OFFICIAL STORE QR PASS')}
                         </span>
                         <span className="text-[9px] text-neutral-400 font-mono">
                           Station #01 Ready • Instant 0.1s Scan
@@ -2480,15 +2943,9 @@ export default function CustomerTab() {
                             <span>{counterSecondsLeft}s</span>
                           </div>
                         )}
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                          className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-[#FFFAFA] border border-white/15 flex items-center gap-1.5 text-xs font-bold transition cursor-pointer shadow-xs"
-                          title="Flip Back to Balance"
-                        >
-                          <RotateCw className="w-3.5 h-3.5 text-[#0071E3]" />
-                          <span>{lang === 'ar' ? 'الرجوع للرصيد' : 'Flip Back'}</span>
-                        </button>
+                        <span className="text-[10px] font-semibold text-neutral-400 pointer-events-none">
+                          {t.tapToFlip}
+                        </span>
                       </div>
                     </div>
 
@@ -2549,9 +3006,9 @@ export default function CustomerTab() {
                         </div>
                       </div>
 
-                      {/* LAYALI Bold Modern Typography directly under badge */}
+                      {/* Store Bold Modern Typography directly under badge */}
                       <span className="text-base font-black text-white tracking-[0.25em] font-sans mt-2">
-                        LAYALI
+                        {brand.shortBadge}
                       </span>
 
                       {/* "I AM AT THE COUNTER" BEACON ACTION BUTTON RIGHT NEAR THE QR CODE */}
@@ -2616,22 +3073,8 @@ export default function CustomerTab() {
             )}
           </div>
 
-          {/* Flip Back to Balance Button under Card when Flipped */}
-          {isCardFlipped && (
-            <div className="pt-2 pb-0.5 px-2">
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                className="w-full py-2.5 px-4 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.98] text-[#FFFAFA] font-bold text-xs flex items-center justify-center gap-2 border border-white/15 transition cursor-pointer shadow-lg hover:border-[#0071E3]/50"
-              >
-                <RotateCw className="w-3.5 h-3.5 text-[#0071E3]" />
-                <span>{lang === 'ar' ? 'الرجوع إلى الرصيد' : 'Flip Back to Balance'}</span>
-              </button>
-            </div>
-          )}
-
-          {/* Monthly Cycle Transparency Card: Eliminates confusion on brought-forward balances */}
-          {Boolean(ledger?.cycleBreakdown && (ledger.cycleBreakdown.hasPriorCarryOver || Math.abs(Number(ledger.cycleBreakdown.priorCycleBalance || 0)) > 0.001)) && (
+          {/* Monthly Cycle Transparency Card (Scoped to Solo Card or Consolidated MASTER card so multi-wallet launch avoids large-sum shock) */}
+          {Boolean((cards.length <= 1 || activeCard.type === 'MASTER') && ledger?.cycleBreakdown && (ledger.cycleBreakdown.hasPriorCarryOver || Math.abs(Number(ledger.cycleBreakdown.priorCycleBalance || 0)) > 0.001)) && (
             <div className="rounded-3xl bg-[#141414] border border-amber-500/30 p-4 space-y-2.5 shadow-xl">
               <div className="flex items-center justify-between text-xs font-bold text-amber-300">
                 <span className="flex items-center gap-1.5">
@@ -2729,7 +3172,7 @@ export default function CustomerTab() {
                     BD {Number((ledger.cycleBreakdown?.aging || ledger.aging).delinquent || 0).toFixed(3)}
                   </div>
                   <div className="text-[9px] text-neutral-500 font-sans mt-0.5">
-                    {lang === 'ar' ? 'متأخر' : 'Delinquent'}
+                    {lang === 'ar' ? 'متأخر +61' : 'Overdue 61+'}
                   </div>
                 </div>
               </div>
@@ -2754,7 +3197,7 @@ export default function CustomerTab() {
                 onClick={() => setActiveSubView('ALL_TRANSACTIONS')}
                 className="text-xs font-bold text-[#0071E3] hover:text-[#47a3ff] flex items-center gap-0.5 cursor-pointer active:scale-95 transition"
               >
-                <span>See all</span>
+                <span>{t.seeAll}</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -2763,19 +3206,17 @@ export default function CustomerTab() {
             <div className="rounded-3xl bg-[#141414] border border-white/10 divide-y divide-white/[0.06] overflow-hidden shadow-xl">
               {recent10Tx.length > 0 ? (
                 recent10Tx.map((tx) => {
+                  const {
+                    isDeposit,
+                    isMessSplit,
+                    hasDualMessAmounts,
+                    fullBasketBill,
+                    memberShareBill,
+                    memberCount
+                  } = getMessRowAmounts(tx);
                   const isDeferredDeposit = tx.subledger_type === 'DEPOSIT_DEFERRED' || tx.type === 'DEPOSIT_DEFERRED' || (tx.reference && tx.reference.toLowerCase().includes('card security deposit'));
                   const isDepositHeld = tx.type === 'CARD_DEPOSIT' || tx.type === 'DEPOSIT_COLLECTED' || tx.subledger_type === 'DEPOSIT';
-                  const isDeposit = isDeferredDeposit || isDepositHeld;
                   const isPurchase = !isDeposit && (tx.type === 'PURCHASE' || tx.type === 'CHARGE');
-                  const isMessSplit = !isDeposit && Boolean(
-                    tx.subledger_type === 'MESS_SHARE' ||
-                    tx.mess_id ||
-                    tx.is_mess_split ||
-                    tx.group_total ||
-                    (tx.reference && tx.reference.toLowerCase().includes('mess split'))
-                  );
-                  const fullBasketBill = Number(tx.bill_total || tx.group_total || tx.amount || 0);
-                  const memberShareBill = Number(tx.split_share !== null && tx.split_share !== undefined ? tx.split_share : tx.amount || 0);
 
                   const { date, time } = formatTxDate(tx.timestamp || tx.created_at, lang);
                   const depositAmountVal = Number(tx.displayAmount ?? tx.depositAmount ?? (Number(tx.amount) > 0 ? tx.amount : null) ?? ledger?.card_deposit_amount ?? 3.0).toFixed(3);
@@ -2803,7 +3244,7 @@ export default function CustomerTab() {
                                 ? (lang === 'ar' ? 'تأمين بطاقة الائتمان (مؤجل ليوم الراتب)' : 'Card Security Deposit (Payable on Payday)')
                                 : isDepositHeld
                                   ? (lang === 'ar' ? 'تأمين البطاقة في صندوق الأمانات' : 'Card Security Deposit (Held in Trust)')
-                                  : (tx.reference || tx.invoiceNo || (isPurchase ? 'Store Purchase' : 'Fawri+ Payment'))}
+                                  : formatPaymentChannelLabel(tx.reference || tx.invoiceNo || (isPurchase ? 'Store Purchase' : 'Counter Payment'), 'Counter Payment')}
                             </span>
                             {isMessSplit && (
                               <span className="text-[10px] font-semibold text-indigo-400 bg-indigo-500/20 px-1.5 py-0.2 rounded border border-indigo-500/30 shrink-0">
@@ -2821,13 +3262,13 @@ export default function CustomerTab() {
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        {isMessSplit && fullBasketBill > memberShareBill ? (
+                        {hasDualMessAmounts ? (
                           <>
-                            <span className="text-xs font-black font-mono block text-amber-400">
-                              +BD {memberShareBill.toFixed(3)}
+                            <span className="text-xs font-black font-mono block text-white">
+                              Bill BD {fullBasketBill.toFixed(3)}
                             </span>
-                            <span className="text-[9px] text-neutral-400 font-mono block">
-                              ({(tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))) > 1 ? `1/${tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))} of ` : ''}BD {fullBasketBill.toFixed(3)})
+                            <span className="text-[10px] font-bold text-amber-400 font-mono block">
+                              {memberCount > 1 ? `Your Split (1/${memberCount}): ` : 'Your Split: '}+BD {memberShareBill.toFixed(3)}
                             </span>
                           </>
                         ) : (
@@ -2859,7 +3300,9 @@ export default function CustomerTab() {
 
           {/* Footer Store Tag */}
           <footer className="py-2 text-center text-neutral-600 text-[10px] font-mono">
-            Layali Supermarket • Block 951 Askar • CR: 12345-1
+            {isFlagship
+              ? 'Layali Supermarket • Block 951 Askar • CR: 12345-1'
+              : `${brand.displayName} • ${brand.addressShort}${brand.crNumber ? ` • CR: ${brand.crNumber}` : ''}`}
           </footer>
         </main>
       )}
@@ -2895,8 +3338,11 @@ export default function CustomerTab() {
                   <Store className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-black text-white font-mono uppercase">LAYALI SUPERMARKET</h3>
-                  <p className="text-[10px] text-neutral-400">CR: 12345-1 • NBR VAT: 200000000000002</p>
+                  <h3 className="text-sm font-black text-white font-mono uppercase">{brand.displayName}</h3>
+                  <p className="text-[10px] text-neutral-400">
+                    {brand.crNumber ? `CR: ${brand.crNumber}` : 'Bahrain Retail'}
+                    {brand.vatTrn ? ` • NBR VAT: ${brand.vatTrn}` : ''}
+                  </p>
                 </div>
               </div>
               <button
@@ -2990,7 +3436,7 @@ export default function CustomerTab() {
                   {ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
                     ? 'Deposited'
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
-                      ? 'Credit Deposit'
+                      ? 'Deferred Deposit'
                       : 'No Deposit'}
                 </span>
               </div>
@@ -3013,7 +3459,7 @@ export default function CustomerTab() {
                   {ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
                     ? (lang === 'ar' ? 'محفوظ كأمانة مستردة' : 'Paid (Custodial Collateral)')
                     : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
-                      ? (lang === 'ar' ? `مستحق في يوم الراتب (${ledger?.payday_day_of_month || 28})` : `Due on ${ledger?.payday_day_of_month || 28}th Payday`)
+                      ? (lang === 'ar' ? `مستحق في يوم ${ledger?.payday_day_of_month || 28}` : `Due on ${ledger?.payday_day_of_month || 28}th`)
                       : (lang === 'ar' ? 'لا يوجد تأمين مسجل' : 'No Deposit Recorded')}
                 </span>
               </div>
@@ -3021,7 +3467,7 @@ export default function CustomerTab() {
                 {ledger?.card_deposit_status === 'HELD' || ledger?.card_deposit_status === 'HELD_IN_TRUST'
                   ? (lang === 'ar' ? 'مبلغ التأمين محفوظ كأمانة ومسترد بالكامل عند إعادة البطاقة بحالة سليمة.' : 'Deposit is safely held in custodial trust and fully refunded upon card return.')
                   : (ledger?.card_deposit_status === 'IN_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_CREDIT' || ledger?.card_deposit_status === 'DEFERRED_PAYDAY' || Number(ledger?.depositInCredit || 0) > 0)
-                    ? (lang === 'ar' ? 'تم قيد التأمين بالدين بشكل منفصل عن المشتريات ومستحق التحصيل في يوم الراتب.' : 'Deposit is recorded as an isolated card liability, payable separately or with your credit account.')
+                    ? (lang === 'ar' ? 'تم تسجيل التأمين بشكل منفصل عن المشتريات ومستحق عند التسوية الشهرية.' : 'Deposit is recorded separately and payable at the store counter.')
                     : (lang === 'ar' ? 'لا يوجد رصيد تأمين مقيد على هذا الحساب.' : 'No card security deposit is held or owed on this customer account.')
                 }
               </p>
@@ -3049,7 +3495,7 @@ export default function CustomerTab() {
                       </span>
                     </div>
                     <span className="text-[10px] text-neutral-400 font-medium block">
-                      {isNotifEnabled ? t.notifSubtitleActive : t.notifSubtitleOff}
+                      {isNotifEnabled ? `${t.notifSubtitleActive} (${pushMode === 'FCM_ACTIVE' ? 'Native FCM' : pushMode === 'WEB_PUSH_ACTIVE' ? 'Web Push' : 'Bar Ready'})` : t.notifSubtitleOff}
                     </span>
                   </div>
                 </div>
@@ -3113,18 +3559,24 @@ export default function CustomerTab() {
             {/* Language Preferences */}
             <div className="space-y-1.5 pt-1">
               <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-neutral-400 px-1">
-                Language
+                {t.languageLabel}
               </span>
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-black/40 border border-white/10">
-                {['en', 'ar', 'ml'].map((code) => (
+              <div className="flex flex-wrap gap-1.5 p-1.5 rounded-xl bg-black/40 border border-white/10">
+                {[
+                  { code: 'en', label: 'English' },
+                  { code: 'ar', label: 'العربية' },
+                  { code: 'ml', label: 'മലയാളം' },
+                  { code: 'bn', label: 'বাংলা' },
+                  { code: 'hi', label: 'हिन्दी' }
+                ].map((item) => (
                   <button
-                    key={code}
+                    key={item.code}
                     type="button"
-                    onClick={() => setLang(code)}
-                    className={`py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${lang === code ? 'bg-[#0071E3] text-white shadow-xs' : 'text-neutral-400 hover:text-white'
+                    onClick={() => setLang(item.code)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${lang === item.code ? 'bg-[#0071E3] text-white shadow-xs' : 'text-neutral-400 hover:text-white'
                       }`}
                   >
-                    {code === 'en' ? 'English' : code === 'ar' ? 'العربية' : 'മലയാളം'}
+                    {item.label}
                   </button>
                 ))}
               </div>
@@ -3229,10 +3681,10 @@ export default function CustomerTab() {
                 </div>
               </div>
 
-              {/* Bold LAYALI Modern Typography */}
+              {/* Bold Store Modern Typography */}
               <div className="mt-4 text-center">
                 <h2 className="text-3xl font-black text-white tracking-[0.25em] font-sans">
-                  LAYALI
+                  {brand.shortBadge}
                 </h2>
                 <span className="text-[11px] text-blue-400 font-mono tracking-widest uppercase block mt-1 font-semibold">
                   Official Digital Khata Pass • Scanner Gun & Phone Compatible
@@ -3277,18 +3729,27 @@ export default function CustomerTab() {
                         {lang === 'ar' ? `● تم إشعار الكاشير: ${counterSecondsLeft}ث` : `● Cashier Notified: ${counterSecondsLeft}s`}
                       </span>
                       <span className="text-[10px] text-blue-300 font-mono block">
-                        POS Station #01 Active
+                        {beaconDeliveryState === 'LINKED'
+                          ? (lang === 'ar' ? '✅ تم ربط البطاقة بالكاشير الآن' : '✅ Linked to Cashier Cart!')
+                          : beaconDeliveryState === 'DELIVERED'
+                            ? (lang === 'ar' ? '✅ وصلت الإشارة إلى شاشة الكاشير' : '✅ Received on Counter 1 Screen')
+                            : 'POS Station #01 Active • Waiting Pickup'}
                       </span>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setBeaconStatus('IDLE')}
+                    onClick={() => { setBeaconStatus('IDLE'); setActiveBeaconId(''); setBeaconDeliveryState('PENDING'); }}
                     className="py-1 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold text-xs flex items-center gap-1 active:scale-95 cursor-pointer shrink-0"
                   >
                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                     <span>Done</span>
                   </button>
+                </div>
+              )}
+              {beaconErrorMsg && (
+                <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 text-center font-semibold">
+                  {beaconErrorMsg}
                 </div>
               )}
               <p className="text-center text-[11px] text-neutral-400 leading-relaxed px-2">
@@ -3312,10 +3773,11 @@ export default function CustomerTab() {
                 </div>
                 <div>
                   <h3 className="text-sm font-black text-white font-mono uppercase">
-                    LAYALI AL-KHARIF SUPERMARKET W.L.L.
+                    {brand.legalName}
                   </h3>
                   <p className="text-[10px] text-neutral-400 font-mono">
-                    CR: 12345-1 • NBR VAT TIN: 200000000000002
+                    {brand.crNumber ? `CR: ${brand.crNumber}` : 'Bahrain Commercial'}
+                    {brand.vatTrn ? ` • NBR VAT TIN: ${brand.vatTrn}` : ''}
                   </p>
                 </div>
               </div>
@@ -3390,7 +3852,7 @@ export default function CustomerTab() {
             <div className="flex items-start justify-between pb-3 border-b border-white/10">
               <div>
                 <span className="text-xs font-black tracking-wider uppercase font-mono block text-[#0071E3]">
-                  LAYALI SUPERMARKET
+                  {brand.displayName}
                 </span>
                 <h3 className="text-sm font-bold text-white font-mono">
                   Invoice #{selectedReceipt.invoiceNo || selectedReceipt.reference || 'INV'}
@@ -3406,23 +3868,16 @@ export default function CustomerTab() {
             </div>
 
             {(() => {
-              const isDep = selectedReceipt.subledger_type === 'DEPOSIT_DEFERRED' ||
-                selectedReceipt.type === 'DEPOSIT_DEFERRED' ||
-                selectedReceipt.type === 'CARD_DEPOSIT' ||
-                selectedReceipt.type === 'DEPOSIT_COLLECTED' ||
-                selectedReceipt.subledger_type === 'DEPOSIT' ||
-                (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('card security deposit'));
+              const {
+                isDeposit: isDep,
+                isMessSplit,
+                hasDualMessAmounts,
+                fullBasketBill,
+                memberShareBill,
+                memberCount: resolvedMembers
+              } = getMessRowAmounts(selectedReceipt);
               const isDepDef = selectedReceipt.subledger_type === 'DEPOSIT_DEFERRED' || selectedReceipt.type === 'DEPOSIT_DEFERRED' || (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('payday'));
-              const isMessSplit = !isDep && Boolean(
-                selectedReceipt.subledger_type === 'MESS_SHARE' ||
-                selectedReceipt.mess_id ||
-                selectedReceipt.is_mess_split ||
-                selectedReceipt.group_total ||
-                (selectedReceipt.reference && selectedReceipt.reference.toLowerCase().includes('mess split'))
-              );
-              const fullBasketBill = Number(selectedReceipt.bill_total || selectedReceipt.group_total || selectedReceipt.amount || 0);
-              const memberShareBill = Number(selectedReceipt.split_share !== null && selectedReceipt.split_share !== undefined ? selectedReceipt.split_share : selectedReceipt.amount || 0);
-              const memberCount = selectedReceipt.member_count || 1;
+              const memberCount = selectedReceipt.member_count || resolvedMembers || 1;
               const shopper = selectedReceipt.shopper_name || selectedReceipt.shopperName || null;
 
               const billedAmt = isDep
@@ -3431,7 +3886,7 @@ export default function CustomerTab() {
 
               return (
                 <>
-                  {/* Mess Split Highlight Banner */}
+                  {/* Mess Split Highlight Banner: Total Purchased UP, Your Split DOWN */}
                   {isMessSplit && (
                     <div className="p-3 rounded-2xl bg-indigo-950/60 border border-indigo-500/40 text-xs font-mono space-y-1.5 text-left">
                       <div className="flex items-center justify-between text-indigo-200 font-bold">
@@ -3448,13 +3903,15 @@ export default function CustomerTab() {
                           Counter Shopper: <strong className="text-white">{shopper}</strong>
                         </p>
                       )}
-                      <div className="pt-1.5 border-t border-indigo-500/30 flex items-center justify-between text-xs">
-                        <span className="text-slate-300">Total Kitchen Basket:</span>
-                        <span className="text-white font-black text-sm">BD {fullBasketBill.toFixed(3)}</span>
-                      </div>
+                      {hasDualMessAmounts && (
+                        <div className="pt-1.5 border-t border-indigo-500/30 flex items-center justify-between text-xs">
+                          <span className="text-slate-200 font-bold">Purchased Total Bill:</span>
+                          <span className="text-white font-black text-base">BD {fullBasketBill.toFixed(3)}</span>
+                        </div>
+                      )}
                       <div className="flex items-center justify-between text-xs font-bold text-amber-300 bg-indigo-900/40 p-2 rounded-xl">
-                        <span>Added to Your Balance:</span>
-                        <span className="text-emerald-400 font-mono text-sm">+BD {memberShareBill.toFixed(3)}</span>
+                        <span>Your Split ({memberCount > 1 ? `1/${memberCount}` : 'Share'}):</span>
+                        <span className="text-amber-400 font-mono text-sm">+BD {memberShareBill.toFixed(3)}</span>
                       </div>
                     </div>
                   )}
@@ -3462,11 +3919,18 @@ export default function CustomerTab() {
                   {/* Date & Amount */}
                   <div className="flex items-center justify-between p-3 rounded-2xl bg-black/40 border border-white/5 font-mono text-xs">
                     <span className="text-neutral-400">
-                      {isDep ? 'Security Deposit:' : isMessSplit ? 'Your Share Billed:' : 'Total Billed:'}
+                      {isDep ? 'Security Deposit:' : hasDualMessAmounts ? 'Purchased Total:' : isMessSplit ? 'Your Share Billed:' : 'Total Billed:'}
                     </span>
-                    <span className={`text-base font-black ${isDep ? (isDepDef ? 'text-amber-400' : 'text-emerald-400') : isMessSplit ? 'text-amber-400' : 'text-white'}`}>
-                      {isMessSplit ? `+BHD ${memberShareBill.toFixed(3)}` : `BHD ${billedAmt}`}
-                    </span>
+                    <div className="text-right">
+                      <span className={`text-base font-black block ${isDep ? (isDepDef ? 'text-amber-400' : 'text-emerald-400') : hasDualMessAmounts ? 'text-white' : isMessSplit ? 'text-amber-400' : 'text-white'}`}>
+                        {hasDualMessAmounts ? `BHD ${fullBasketBill.toFixed(3)}` : isMessSplit ? `+BHD ${memberShareBill.toFixed(3)}` : `BHD ${billedAmt}`}
+                      </span>
+                      {hasDualMessAmounts && (
+                        <span className="text-[11px] font-bold text-amber-400 block">
+                          Your Split: +BHD {memberShareBill.toFixed(3)}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {/* Items List (if available) */}
@@ -3475,13 +3939,13 @@ export default function CustomerTab() {
                       <div className="flex items-center justify-between">
                         <span className="text-neutral-400">Deposit Status:</span>
                         <span className={`font-black text-xs uppercase tracking-wider ${isDepDef ? 'text-amber-400' : 'text-emerald-400'}`}>
-                          {isDepDef ? 'Credit Deposit' : 'Deposited'}
+                          {isDepDef ? 'Deferred Deposit' : 'Deposited'}
                         </span>
                       </div>
                       <p className="text-[11px] text-neutral-400 font-sans leading-relaxed pt-1 border-t border-slate-800/80">
                         {isDepDef
-                          ? 'Physical NFC card security deposit deferred to customer payday. Excluded from grocery running credit debt balance.'
-                          : 'Physical NFC card security deposit held in custodial trust. Excluded from grocery running credit debt balance and refundable upon card return.'}
+                          ? 'Physical NFC card security deposit scheduled for monthly settlement. Excluded from grocery tab balance.'
+                          : 'Physical NFC card security deposit held safely in store trust. Excluded from grocery tab balance and refundable upon card return.'}
                       </p>
                     </div>
                   ) : Array.isArray(selectedReceipt.items) && selectedReceipt.items.length > 0 ? (
@@ -3513,25 +3977,6 @@ export default function CustomerTab() {
         </div>
       )}
 
-      {/* ─────────────────────────────────────────────────────────────
-          9. BENEFITPAY FAWRI+ MODAL
-          ───────────────────────────────────────────────────────────── */}
-      {showBenefitModal && benefitPayData && (
-        <BenefitPayModal
-          isOpen={showBenefitModal}
-          onClose={() => setShowBenefitModal(false)}
-          amount={benefitPayData.amount}
-          currency="BHD"
-          merchantName="LAYALI SUPERMARKET"
-          qrPayload={benefitPayData.qrPayload}
-          checkoutUrl={benefitPayData.checkoutUrl}
-          customerId={ledger.id || customerId}
-          customerName={ledger.name}
-          targetName={benefitPayData.targetName}
-          lang={lang}
-        />
-      )}
-
       {/* Elder-Safe Freeze Confirmation Dialog */}
       {showFreezeModal && ledger && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
@@ -3553,6 +3998,79 @@ export default function CustomerTab() {
                 </p>
               </div>
             </div>
+            {freezeRequiresPin && freezeHasPin && (
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-bold text-neutral-300 block">
+                  {lang === 'ar' ? 'رمز PIN المكون من 4 أرقام' : '4-Digit Khata PIN'}
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={freezePinInput}
+                  onChange={(e) => setFreezePinInput(e.target.value)}
+                  placeholder="••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/60 border border-white/20 text-white font-mono text-sm tracking-widest focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+            )}
+            {freezeError && (
+              <div className="space-y-2">
+                <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2 font-semibold">
+                  {freezeError}
+                </div>
+                {freezeRequiresPin && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFreezeModal(false);
+                        setNeedsPairVerification(true);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer"
+                    >
+                      {lang === 'ar' ? '💬 إعادة توثيق الهاتف عبر واتساب / الكاشير' : '💬 Verify This Phone via WhatsApp / Counter'}
+                    </button>
+                    {!freezeHasPin && (
+                      !showCreateFreezePin ? (
+                        <button
+                          type="button"
+                          onClick={() => { setShowCreateFreezePin(true); setFreezeError(''); }}
+                          className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/15 text-neutral-300 text-[11px] font-bold cursor-pointer"
+                        >
+                          {lang === 'ar' ? '🔐 تعيين رمز PIN مكون من 4 أرقام (اختياري)' : '🔐 Create a 4-Digit Security PIN Instead'}
+                        </button>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-black/40 border border-white/15 space-y-2">
+                          <label className="text-[11px] font-bold text-neutral-300 block">
+                            {lang === 'ar' ? 'أدخل رمز PIN جديد (4 أرقام):' : 'Choose a New 4-Digit Security PIN:'}
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={4}
+                              value={newFreezePin}
+                              onChange={(e) => setNewFreezePin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                              placeholder="••••"
+                              className="flex-1 px-3 py-2 rounded-lg bg-black/60 border border-white/20 text-white font-mono text-sm tracking-widest focus:outline-none focus:border-emerald-400"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleCreateFreezePinAndSubmit}
+                              disabled={togglingFreeze || newFreezePin.length !== 4}
+                              className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                            >
+                              {lang === 'ar' ? 'حفظ' : 'Save & Lock'}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2.5 pt-2">
               <button
                 type="button"
@@ -3564,7 +4082,7 @@ export default function CustomerTab() {
               </button>
               <button
                 type="button"
-                onClick={executeToggleFreeze}
+                onClick={() => executeToggleFreeze()}
                 disabled={togglingFreeze}
                 className={`py-3.5 px-4 rounded-2xl font-black text-xs text-white cursor-pointer ${ledger.is_active !== 0 ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'}`}
               >
@@ -3574,6 +4092,60 @@ export default function CustomerTab() {
                     ? (lang === 'ar' ? 'نعم، جمّد البطاقة' : 'Yes, Freeze')
                     : (lang === 'ar' ? 'نعم، افتح البطاقة' : 'Yes, Unlock'))}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 🔔 IN-APP NOTIFICATION HISTORY INBOX MODAL */}
+      {showNotifInbox && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-md"
+          onClick={() => setShowNotifInbox(false)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[82vh] bg-[#161616] border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 flex flex-col space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2">
+                <BellRing className="w-4 h-4 text-emerald-400" />
+                <h3 className="font-black text-white text-sm">
+                  {lang === 'ar' ? 'سجل إشعارات المعاملات' : 'Transaction Alerts Inbox'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowNotifInbox(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {notifHistory.length === 0 ? (
+                <div className="py-10 text-center text-xs text-neutral-400">
+                  {lang === 'ar' ? 'لا توجد إشعارات مسجلة حتى الآن.' : 'No transaction notifications logged yet.'}
+                </div>
+              ) : (
+                notifHistory.map((item) => {
+                  const titleText = (lang === 'ar' && item.titleAr) ? item.titleAr : item.title;
+                  const bodyText = (lang === 'ar' && item.bodyAr) ? item.bodyAr : item.body;
+                  return (
+                    <div
+                      key={item.id || item.eventId}
+                      className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 space-y-1"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-bold text-white leading-snug">{titleText}</span>
+                        <span className="text-[9px] font-mono text-neutral-400 shrink-0">
+                          {item.createdAt ? new Date(item.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-neutral-300 leading-relaxed">{bodyText}</p>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

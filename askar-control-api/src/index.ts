@@ -471,6 +471,23 @@ app.use('*', async (c, next) => {
     return next();
   }
 
+  if (path.startsWith('/public/')) {
+    const allowedPublicOrigin =
+      origin === 'https://localhost' ||
+      origin === 'capacitor://localhost' ||
+      isLocalhostOrigin ||
+      allowedControl.includes(origin) ||
+      origin.endsWith('.vercel.app');
+    if (origin && allowedPublicOrigin) {
+      c.header('Access-Control-Allow-Origin', origin);
+      c.header('Vary', 'Origin');
+      c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      c.header('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (c.req.method === 'OPTIONS') return c.body(null, 204);
+    return next();
+  }
+
   const isControlOriginAllowed =
     allowedControl.includes(origin) ||
     isLocalhostOrigin ||

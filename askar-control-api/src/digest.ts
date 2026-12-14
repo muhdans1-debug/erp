@@ -13,6 +13,7 @@ export async function sendWhatsAppMessage(
     templateName?: string;
     languageCode?: string;
     bodyParams?: string[];
+    otpCopyCode?: string;
     fallbackText: string;
   }
 ): Promise<{ status: string; method: 'TEMPLATE' | 'TEXT' | 'SKIPPED'; waMessageId: string | null; error: string | null }> {
@@ -28,40 +29,45 @@ export async function sendWhatsAppMessage(
   const cleanTemplate = (opts.templateName || '').trim();
 
   if (cleanTemplate) {
-    try {
-      const components =
-        opts.bodyParams && opts.bodyParams.length > 0
-          ? [
-              {
-                type: 'body',
-                parameters: opts.bodyParams.map((txt) => ({ type: 'text', text: String(txt) }))
-              }
-            ]
-          : undefined;
-      const tplRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: recipient,
-          type: 'template',
-          template: {
-            name: cleanTemplate,
-            language: { code: opts.languageCode || 'en' },
-            ...(components ? { components } : {})
-          }
-        })
-      });
-      const tplData = (await tplRes.json().catch(() => ({}))) as any;
-      const tplMsgId = tplData?.messages?.[0]?.id || null;
-      if (tplRes.ok && tplMsgId) {
-        return { status: 'SENT', method: 'TEMPLATE', waMessageId: tplMsgId, error: null };
+    const bodyComponent =
+      opts.bodyParams && opts.bodyParams.length > 0
+        ? [{ type: 'body', parameters: opts.bodyParams.map((txt) => ({ type: 'text', text: String(txt) })) }]
+        : [];
+    const copyButtonComponent = opts.otpCopyCode
+      ? [{ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: String(opts.otpCopyCode) }] }]
+      : [];
+
+    const attempts: any[][] = copyButtonComponent.length
+      ? [[...bodyComponent, ...copyButtonComponent], bodyComponent]
+      : [bodyComponent];
+
+    for (const comps of attempts) {
+      try {
+        const tplRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: recipient,
+            type: 'template',
+            template: {
+              name: cleanTemplate,
+              language: { code: opts.languageCode || 'en' },
+              ...(comps.length ? { components: comps } : {})
+            }
+          })
+        });
+        const tplData = (await tplRes.json().catch(() => ({}))) as any;
+        const tplMsgId = tplData?.messages?.[0]?.id || null;
+        if (tplRes.ok && tplMsgId) {
+          return { status: 'SENT', method: 'TEMPLATE', waMessageId: tplMsgId, error: null };
+        }
+      } catch {
+        // Try next template shape or 24h text fallback
       }
-    } catch {
-      // Fall through to 24h text attempt if template call fails
     }
   }
 

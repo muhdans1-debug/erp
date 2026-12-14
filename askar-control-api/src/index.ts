@@ -2881,6 +2881,7 @@ app.post('/public/onboarding/start-otp', async (c) => {
     templateName: tplName,
     languageCode: 'en',
     bodyParams: [otpCode],
+    otpCopyCode: otpCode,
     fallbackText: `Askar POS Verification Code: ${otpCode}\nStore: ${storeName}\nValid for 10 minutes. Do not share this code.`
   });
 

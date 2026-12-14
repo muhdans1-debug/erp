@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { getRequestDb, type Env } from '../db.ts';
-import { tenantMiddleware, getSaleTenantSql, type TenantContext } from '../middleware/tenant.ts';
+import { tenantMiddleware, getSaleTenantSql, requirePlanFeature, type TenantContext } from '../middleware/tenant.ts';
 import { requireManagerAuth } from '../middleware/auth.ts';
 import { 
   getRegionalPeriodRange, 
@@ -300,7 +300,7 @@ reportsRouter.get('/financials', async (c) => {
  * Profit & Loss Statement (P&L)
  * Connects directly to FinancialDashboard.tsx
  */
-reportsRouter.get('/pnl', async (c) => {
+reportsRouter.get('/pnl', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILOT'), async (c) => {
   const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const period = c.req.query('period') || 'month';
@@ -693,7 +693,7 @@ reportsRouter.get('/unified', async (c) => {
  * Comprehensive Date-Range Financial Report Widget
  * Connects directly to FinancialReportWidget.tsx
  */
-reportsRouter.get('/financial', async (c) => {
+reportsRouter.get('/financial', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILOT'), async (c) => {
   const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const { startDate, endDate, period } = c.req.query();
@@ -804,7 +804,7 @@ reportsRouter.get('/financial', async (c) => {
  * Bahrain NBR 10% Quarterly VAT Return Form Summary
  * Compatible with FinancialDashboard.tsx and FinancialsVatReturn.tsx
  */
-reportsRouter.get('/vat-return', async (c) => {
+reportsRouter.get('/vat-return', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILOT'), async (c) => {
   const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const qStartDate = c.req.query('startDate');

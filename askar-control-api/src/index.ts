@@ -5,6 +5,9 @@ import {
   verifyPbkdf2Password,
   signFounderJwt,
   verifyFounderJwt,
+  deriveMerchantJwtSecret,
+  signMerchantJwt,
+  verifyMerchantJwt,
   type FounderJwtPayload
 } from './crypto';
 import { runBlackboxCanaries } from './probes';
@@ -15,7 +18,12 @@ import {
   verifyWebAuthnAssertion
 } from './mfa';
 import { signControlCommandEd25519, buildCanonicalCommandPayload } from './ed25519';
-import { sendFounderMorningDigest, dispatchP1FounderAlertIfNeeded } from './digest';
+import {
+  sendFounderMorningDigest,
+  dispatchP1FounderAlertIfNeeded,
+  sendWhatsAppMessage,
+  sendFounderWhatsAppText
+} from './digest';
 import { ControlStreamHub, type StreamEventFrame } from './durable/ControlStreamHub';
 import {
   TIER_PRESETS,
@@ -67,6 +75,7 @@ export interface Env {
   CONTROL_TURSO_URL: string;
   CONTROL_TURSO_AUTH_TOKEN: string;
   CONTROL_JWT_SECRET: string;
+  MERCHANT_JWT_SECRET?: string;
   CONTROL_FOUNDER_EMAIL: string;
   CONTROL_FOUNDER_PASS_HASH: string;
   CONTROL_STREAM_HUB?: DurableObjectNamespace;
@@ -76,6 +85,7 @@ export interface Env {
   TURSO_ORG_NAME?: string;
   WHATSAPP_TOKEN?: string;
   WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_OTP_TEMPLATE?: string;
   FOUNDER_ALERT_PHONE?: string;
   ALLOWED_CONTROL_ORIGINS?: string;
   STORE01_TURSO_URL?: string;
@@ -186,7 +196,9 @@ async function ensureControlTierSchema(db: Client): Promise<void> {
       ['graceEndsAt', `ALTER TABLE ControlStore ADD COLUMN graceEndsAt TEXT`],
       ['lastInvoiceAt', `ALTER TABLE ControlStore ADD COLUMN lastInvoiceAt TEXT`],
       ['lastBackupSha256', `ALTER TABLE ControlStore ADD COLUMN lastBackupSha256 TEXT`],
-      ['lastRestoreDrillAt', `ALTER TABLE ControlStore ADD COLUMN lastRestoreDrillAt DATETIME`]
+      ['lastRestoreDrillAt', `ALTER TABLE ControlStore ADD COLUMN lastRestoreDrillAt DATETIME`],
+      ['provisioningSource', `ALTER TABLE ControlStore ADD COLUMN provisioningSource TEXT DEFAULT 'FOUNDER'`],
+      ['ownerPhone', `ALTER TABLE ControlStore ADD COLUMN ownerPhone TEXT`]
     ]);
     const hadPlanTierCol = existingCols.has('planTier');
     const hadPinnedVersionCol = existingCols.has('pinnedVersion');
@@ -335,6 +347,58 @@ async function ensureControlTierSchema(db: Client): Promise<void> {
         {
           sql: `CREATE INDEX IF NOT EXISTS idx_activation_store ON StoreActivationCode(storeId, createdAt DESC)`,
           args: []
+        },
+        {
+          sql: `CREATE TABLE IF NOT EXISTS ControlMerchantAccount (
+            id TEXT PRIMARY KEY,
+            phone TEXT NOT NULL UNIQUE,
+            email TEXT,
+            storeId TEXT,
+            passkeyCredId TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            trialConsumedAt TEXT,
+            createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
+          )`,
+          args: []
+        },
+        {
+          sql: `CREATE TABLE IF NOT EXISTS ControlOnboardingOtp (
+            id TEXT PRIMARY KEY,
+            destination TEXT NOT NULL,
+            otpHash TEXT NOT NULL,
+            ip TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            expiresAt INTEGER NOT NULL,
+            consumedAt TEXT,
+            createdAt DATETIME DEFAULT CURRENT_TIMESTAMP
+          )`,
+          args: []
+        },
+        {
+          sql: `CREATE INDEX IF NOT EXISTS idx_onboarding_otp_dest ON ControlOnboardingOtp(destination, createdAt DESC)`,
+          args: []
+        },
+        {
+          sql: `CREATE TABLE IF NOT EXISTS ControlTerminalSeat (
+            id TEXT PRIMARY KEY,
+            storeId TEXT NOT NULL,
+            deviceId TEXT NOT NULL,
+            deviceName TEXT,
+            status TEXT NOT NULL DEFAULT 'ACTIVE',
+            boundAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+            lastSeenAt DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(storeId, deviceId)
+          )`,
+          args: []
+        },
+        {
+          sql: `CREATE INDEX IF NOT EXISTS idx_terminal_seat_store ON ControlTerminalSeat(storeId, status)`,
+          args: []
+        },
+        {
+          sql: `INSERT OR IGNORE INTO ControlStateConfig (key, value) VALUES ('allow_self_serve_onboarding', '1')`,
+          args: []
         }
       ],
       'write'
@@ -352,6 +416,385 @@ async function ensureControlTierSchema(db: Client): Promise<void> {
   } catch (err) {
     console.warn('Control tier schema migration check notice:', err);
   }
+}
+
+function normalizePhoneDigits(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 8 && /^[1367]\d{7}$/.test(digits)) {
+    return `973${digits}`;
+  }
+  return digits;
+}
+
+function generate6DigitOtp(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(100000 + (buf[0] % 900000));
+}
+
+function slugifyStoreName(name: string, fallbackDigits = ''): string {
+  const base = String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 22);
+  if (base.length >= 3) return base;
+  const suffix = fallbackDigits.slice(-6) || String(Date.now()).slice(-6);
+  return `shop-${suffix}`.slice(0, 28);
+}
+
+async function isSelfServeOnboardingEnabled(db: Client): Promise<boolean> {
+  const res = await db
+    .execute({ sql: `SELECT value FROM ControlStateConfig WHERE key = 'allow_self_serve_onboarding' LIMIT 1`, args: [] })
+    .catch(() => ({ rows: [] as any[] }));
+  const val = res.rows?.[0]?.value;
+  return val === undefined || val === null ? true : String(val) === '1' || String(val).toLowerCase() === 'true';
+}
+
+async function bindTerminalSeatWithLimit(
+  db: Client,
+  storeId: string,
+  maxCounters: number,
+  deviceId: string,
+  deviceName: string
+): Promise<{ ok: boolean; seatCount: number; maxCounters: number }> {
+  const cleanDevice = sanitizeTelemetryText(deviceId, 96);
+  const cleanName = sanitizeTelemetryText(deviceName, 80) || 'POS Terminal';
+  const limit = Math.max(1, Number(maxCounters || 1));
+
+  const existing = await db.execute({
+    sql: `SELECT id, deviceId, status FROM ControlTerminalSeat WHERE storeId = ? AND status = 'ACTIVE'`,
+    args: [storeId]
+  });
+  const activeSeats = (existing.rows || []) as any[];
+  const matched = activeSeats.find((r) => String(r.deviceId) === cleanDevice);
+
+  if (matched) {
+    await db.execute({
+      sql: `UPDATE ControlTerminalSeat SET deviceName = ?, lastSeenAt = CURRENT_TIMESTAMP WHERE id = ?`,
+      args: [cleanName, matched.id]
+    });
+    return { ok: true, seatCount: activeSeats.length, maxCounters: limit };
+  }
+
+  if (activeSeats.length >= limit) {
+    return { ok: false, seatCount: activeSeats.length, maxCounters: limit };
+  }
+
+  await db.execute({
+    sql: `INSERT INTO ControlTerminalSeat (id, storeId, deviceId, deviceName, status)
+          VALUES (?, ?, ?, ?, 'ACTIVE')
+          ON CONFLICT(storeId, deviceId) DO UPDATE SET
+            status = 'ACTIVE',
+            deviceName = excluded.deviceName,
+            lastSeenAt = CURRENT_TIMESTAMP`,
+    args: [`seat_${crypto.randomUUID()}`, storeId, cleanDevice, cleanName]
+  });
+  return { ok: true, seatCount: activeSeats.length + 1, maxCounters: limit };
+}
+
+async function seedGccCatalogForStore(
+  storeDb: Client,
+  tenantId: string,
+  selectedCategories: string[] | null = null
+): Promise<{ totalPackSkus: number; insertedCount: number; skippedExistingCount: number }> {
+  const itemsToSeed = selectedCategories?.length
+    ? GCC_STARTER_CATALOG_BH.filter((item) => selectedCategories.includes(item.category))
+    : GCC_STARTER_CATALOG_BH;
+
+  const existingBarcodesRes = await storeDb.execute(
+    `SELECT barcode FROM Product WHERE barcode IS NOT NULL AND barcode != ''`
+  );
+  const existingBarcodes = new Set(
+    (existingBarcodesRes.rows || []).map((r: any) => String(r.barcode).trim())
+  );
+
+  const pendingItems = itemsToSeed.filter((item) => !existingBarcodes.has(item.barcode));
+  const chunkSize = 40;
+  let inserted = 0;
+
+  for (let i = 0; i < pendingItems.length; i += chunkSize) {
+    const chunk = pendingItems.slice(i, i + chunkSize);
+    await storeDb.batch(
+      chunk.map((item) => ({
+        sql: `INSERT OR IGNORE INTO Product (
+                id, tenantId, name, purchasePrice, unitCost, sellingPrice,
+                stockQuantity, minThreshold, maxThreshold, taxRate, vatRate,
+                barcode, category, is_weighed_item, plu_code, name_ar
+              ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          `seed_bh_${item.barcode}`,
+          tenantId,
+          item.name,
+          item.purchasePrice,
+          item.purchasePrice,
+          item.sellingPrice,
+          item.minThreshold,
+          item.maxThreshold,
+          Number((item.vatRate / 100).toFixed(4)),
+          item.vatRate,
+          item.barcode,
+          item.category,
+          item.isWeighedItem ? 1 : 0,
+          item.pluCode || null,
+          item.name_ar
+        ]
+      })),
+      'write'
+    );
+    inserted += chunk.length;
+  }
+
+  return {
+    totalPackSkus: itemsToSeed.length,
+    insertedCount: inserted,
+    skippedExistingCount: itemsToSeed.length - pendingItems.length
+  };
+}
+
+async function provisionIsolatedStoreCore(
+  db: Client,
+  env: Env,
+  clientIp: string,
+  opts: {
+    actor: string;
+    tenantName: string;
+    storeName: string;
+    rawSlug: string;
+    region: string;
+    ownerPhone: string;
+    ownerEmail: string;
+    ownerPin?: string;
+    planTierRaw: string;
+    monthlyPriceBhdOverride?: number;
+    brandProfileInput: any;
+    startTrial: boolean;
+    provisioningSource: 'FOUNDER' | 'SELF_SERVE';
+  }
+) {
+  const tursoToken = (env.TURSO_PLATFORM_API_TOKEN || '').trim();
+  const tursoOrg = (env.TURSO_ORG_NAME || 'muhdans1').trim();
+  if (!tursoToken) {
+    return { ok: false as const, status: 500, error: 'TURSO_PLATFORM_API_TOKEN missing on Control API.' };
+  }
+
+  const planTier = normalizePlanTier(opts.planTierRaw || 'PLAN1_STARTER');
+  const preset = getTierPreset(planTier);
+  const monthlyPriceBhd =
+    Number(opts.monthlyPriceBhdOverride) > 0 ? Number(opts.monthlyPriceBhdOverride) : preset.monthlyPriceBhd;
+  const brandProfile = sanitizeBrandProfile(opts.brandProfileInput, opts.storeName, opts.ownerPhone);
+  const dbName = opts.rawSlug.startsWith('store-') ? opts.rawSlug : `store-${opts.rawSlug}-db`;
+
+  const createRes = await fetch(`https://api.turso.tech/v1/organizations/${tursoOrg}/databases`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${tursoToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: dbName, group: 'default' })
+  });
+  const createText = await createRes.text();
+  if (!createRes.ok) {
+    return {
+      ok: false as const,
+      status: createRes.status === 409 ? 409 : 502,
+      error: `Turso create error (${createRes.status}): ${createText}`
+    };
+  }
+
+  const dbInfo = JSON.parse(createText).database || {};
+  const hostname = dbInfo.Hostname || dbInfo.hostname;
+  const tursoDbUrl = `libsql://${hostname}`;
+
+  const tokRes = await fetch(
+    `https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}/auth/tokens`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tursoToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expiration: 'never', authorization: 'full-access' })
+    }
+  );
+  const tokJson = (await tokRes.json().catch(() => ({}))) as any;
+  const storeTursoToken = tokJson.jwt || '';
+  if (!storeTursoToken) {
+    return { ok: false as const, status: 502, error: 'Database created, but token minting failed.' };
+  }
+
+  const tenantId = `tenant_${opts.rawSlug.replace(/-/g, '_')}`;
+  const storeId = `store_${opts.rawSlug.replace(/-/g, '_')}`;
+
+  const bootstrapRes = await bootstrapStoreDatabase(tursoDbUrl, storeTursoToken, {
+    tenantId,
+    storeId,
+    planTier,
+    brandProfile,
+    ownerPin: opts.ownerPin
+  });
+
+  const rawBytes = new Uint8Array(24);
+  crypto.getRandomValues(rawBytes);
+  const hex = Array.from(rawBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const ingestPlain = `ack_${storeId.replace(/[^a-z0-9]/gi, '').slice(0, 12)}_${hex}`;
+  const ingestHash = await sha256Hex(ingestPlain);
+  const ingestPrefix = ingestPlain.slice(0, 16);
+  const defaultFlags = buildTierFeatureFlags(planTier);
+  const initialBillingStatus: BillingStatus = opts.startTrial ? 'TRIAL' : 'ACTIVE';
+  const trialEndsAt = opts.startTrial ? new Date(Date.now() + 14 * 86400 * 1000).toISOString() : null;
+  const lastInvoiceAt = opts.startTrial ? null : new Date().toISOString();
+
+  await db.batch(
+    [
+      {
+        sql: `INSERT OR IGNORE INTO ControlTenant (id, name, planTier, status, ownerPhone, ownerEmail)
+              VALUES (?, ?, ?, 'ACTIVE', ?, ?)`,
+        args: [tenantId, opts.tenantName || opts.storeName, planTier, opts.ownerPhone, opts.ownerEmail]
+      },
+      {
+        sql: `INSERT INTO ControlStore (id, tenantId, storeName, region, tursoDbName, tursoDbUrl, tursoAuthToken, rolloutRing, licensed, healthStatus,
+                                        planTier, monthlyPriceBhd, supplierBillLimit, maxCounters, deploymentMode, brandProfileJson,
+                                        billingStatus, trialEndsAt, lastInvoiceAt, provisioningSource, ownerPhone)
+              VALUES (?, ?, ?, ?, ?, ?, ?, 'RING_0_CANARY', 1, 'UNKNOWN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          storeId,
+          tenantId,
+          opts.storeName,
+          opts.region,
+          dbName,
+          tursoDbUrl,
+          storeTursoToken,
+          planTier,
+          monthlyPriceBhd,
+          preset.supplierBillLimit,
+          preset.maxCounters,
+          preset.deploymentMode,
+          JSON.stringify(brandProfile),
+          initialBillingStatus,
+          trialEndsAt,
+          lastInvoiceAt,
+          opts.provisioningSource,
+          opts.ownerPhone || null
+        ]
+      },
+      {
+        sql: `INSERT INTO ControlIngestKey (id, storeId, keyPrefix, keyHash, scopes, isActive)
+              VALUES (?, ?, ?, ?, 'telemetry:write', 1)`,
+        args: [`key_${crypto.randomUUID()}`, storeId, ingestPrefix, ingestHash]
+      },
+      {
+        sql: `INSERT OR REPLACE INTO StoreFeatureFlags (storeId, flagsJson, updatedBy)
+              VALUES (?, ?, ?)`,
+        args: [storeId, JSON.stringify(defaultFlags), opts.actor]
+      },
+      {
+        sql: `INSERT INTO ControlAuditTrail (id, actorEmail, action, targetStoreId, sourceIp, detailsJson)
+              VALUES (?, ?, ?, ?, ?, ?)`,
+        args: [
+          `aud_${crypto.randomUUID()}`,
+          opts.actor,
+          opts.provisioningSource === 'SELF_SERVE' ? 'SELF_SERVE_PROVISION_STORE' : 'PROVISION_ISOLATED_STORE',
+          storeId,
+          clientIp,
+          JSON.stringify({
+            dbName,
+            tursoDbUrl,
+            planTier,
+            monthlyPriceBhd,
+            provisioningSource: opts.provisioningSource,
+            schemaBootstrapped: bootstrapRes.bootstrapped
+          })
+        ]
+      }
+    ],
+    'write'
+  );
+
+  return {
+    ok: true as const,
+    tenantId,
+    storeId,
+    storeName: opts.storeName,
+    dbName,
+    tursoDbUrl,
+    storeTursoToken,
+    ingestPlain,
+    planTier,
+    preset,
+    monthlyPriceBhd,
+    initialBillingStatus,
+    trialEndsAt,
+    brandProfile,
+    defaultFlags,
+    bootstrapRes
+  };
+}
+
+async function runTrialLifecycleSweep(db: Client, env: Env): Promise<{ expiredLocked: number; remindersSent: number }> {
+  await ensureControlTierSchema(db);
+  const now = new Date();
+  const nowIso = now.toISOString();
+  let expiredLocked = 0;
+  let remindersSent = 0;
+
+  const expiredRes = await db.execute({
+    sql: `SELECT id, storeName, planTier, ownerPhone FROM ControlStore
+          WHERE billingStatus = 'TRIAL' AND trialEndsAt IS NOT NULL AND trialEndsAt <= ? AND id != 'store_askar_01'`,
+    args: [nowIso]
+  });
+
+  for (const row of (expiredRes.rows || []) as any[]) {
+    const storeId = String(row.id);
+    const planTier = normalizePlanTier(row.planTier);
+    const flagRes = await db.execute({ sql: `SELECT flagsJson FROM StoreFeatureFlags WHERE storeId = ? LIMIT 1`, args: [storeId] });
+    let currentFlags: Record<string, boolean> = {};
+    try { currentFlags = JSON.parse(String(flagRes.rows?.[0]?.flagsJson || '{}')); } catch {}
+    const lockedFlags = buildTierFeatureFlags(planTier, { ...currentFlags, SubscriptionSuspended: true });
+
+    await db.batch(
+      [
+        {
+          sql: `UPDATE ControlStore SET billingStatus = 'SOFT_LOCKED', licensed = 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+          args: [storeId]
+        },
+        {
+          sql: `INSERT INTO StoreFeatureFlags (storeId, flagsJson, updatedBy, updatedAt)
+                VALUES (?, ?, 'cron-trial-sweep', CURRENT_TIMESTAMP)
+                ON CONFLICT(storeId) DO UPDATE SET flagsJson = excluded.flagsJson, updatedBy = excluded.updatedBy, updatedAt = CURRENT_TIMESTAMP`,
+          args: [storeId, JSON.stringify(lockedFlags)]
+        }
+      ],
+      'write'
+    );
+
+    if (env.CONTROL_ED25519_PRIVATE_KEY_JWK) {
+      await dispatchSignedStoreCommand(env, db, 'system-trial-cron', '127.0.0.1', storeId, 'SET_BILLING_STATUS', {
+        billingStatus: 'SOFT_LOCKED',
+        licensed: true,
+        planTier
+      }).catch(() => {});
+    }
+    expiredLocked++;
+  }
+
+  const threeDaysIso = new Date(now.getTime() + 3 * 86400 * 1000).toISOString();
+  const twoDaysIso = new Date(now.getTime() + 2 * 86400 * 1000).toISOString();
+  const soonRes = await db.execute({
+    sql: `SELECT id, storeName, planTier, monthlyPriceBhd, ownerPhone, trialEndsAt FROM ControlStore
+          WHERE billingStatus = 'TRIAL' AND trialEndsAt IS NOT NULL AND trialEndsAt > ? AND trialEndsAt <= ? AND ownerPhone IS NOT NULL`,
+    args: [twoDaysIso, threeDaysIso]
+  });
+
+  for (const row of (soonRes.rows || []) as any[]) {
+    if (!row.ownerPhone) continue;
+    const msg = `Askar POS Notice: Your 14-day trial for "${row.storeName}" ends on ${String(row.trialEndsAt).slice(0, 10)}. Keep your ${row.planTier} plan active (BD ${row.monthlyPriceBhd}/mo) via BenefitPay or contact +973 33419252.`;
+    const res = await sendWhatsAppMessage(env, String(row.ownerPhone), { fallbackText: msg }).catch(() => null);
+    if (res?.status === 'SENT') remindersSent++;
+  }
+
+  if (expiredLocked > 0) {
+    await sendFounderWhatsAppText(
+      env,
+      `Askar Billing Sweep: ${expiredLocked} trial store(s) moved to SOFT_LOCKED after 14d expiry. ${remindersSent} Day-11 reminder(s) sent.`
+    ).catch(() => {});
+  }
+
+  return { expiredLocked, remindersSent };
 }
 
 async function dispatchSignedStoreCommand(
@@ -1574,7 +2017,8 @@ app.get('/internal/store-runtime', async (c) => {
     sql: `SELECT id, tenantId, storeName, region, tursoDbName, tursoDbUrl, tursoAuthToken,
                  rolloutRing, pinnedVersion, licensed, planTier, monthlyPriceBhd, supplierBillLimit,
                  maxCounters, deploymentMode, brandProfileJson,
-                 billingStatus, trialEndsAt, graceEndsAt, lastInvoiceAt, lastBackupSha256, lastRestoreDrillAt
+                 billingStatus, trialEndsAt, graceEndsAt, lastInvoiceAt, lastBackupSha256, lastRestoreDrillAt,
+                 provisioningSource, ownerPhone
           FROM ControlStore
           WHERE id = ? OR id = ? OR tursoDbName = ?
           LIMIT 1`,
@@ -1585,10 +2029,16 @@ app.get('/internal/store-runtime', async (c) => {
     return c.json({ success: false, error: 'Store not found' }, 404);
   }
 
-  const flagRes = await db.execute({
-    sql: `SELECT flagsJson FROM StoreFeatureFlags WHERE storeId = ? LIMIT 1`,
-    args: [store.id]
-  });
+  const [flagRes, seatRes] = await Promise.all([
+    db.execute({
+      sql: `SELECT flagsJson FROM StoreFeatureFlags WHERE storeId = ? LIMIT 1`,
+      args: [store.id]
+    }),
+    db.execute({
+      sql: `SELECT COUNT(*) as cnt FROM ControlTerminalSeat WHERE storeId = ? AND status = 'ACTIVE'`,
+      args: [store.id]
+    })
+  ]);
   const planTier = normalizePlanTier(store.planTier);
   const preset = getTierPreset(planTier);
   const billingStatus = normalizeBillingStatus(store.billingStatus);
@@ -1621,6 +2071,8 @@ app.get('/internal/store-runtime', async (c) => {
     planTier,
     deploymentMode: String(store.deploymentMode || preset.deploymentMode),
     maxCounters: Number(store.maxCounters ?? preset.maxCounters),
+    activeSeatCount: Number((seatRes.rows?.[0] as any)?.cnt || 0),
+    provisioningSource: String(store.provisioningSource || 'FOUNDER'),
     supplierBillLimit: Number(store.supplierBillLimit ?? preset.supplierBillLimit),
     tursoDbUrl: store.tursoDbUrl ? String(store.tursoDbUrl) : null,
     tursoAuthToken: store.tursoAuthToken ? String(store.tursoAuthToken) : null,
@@ -2265,6 +2717,30 @@ app.post('/public/activate', async (c) => {
     return c.json({ success: false, error: 'Target store record not found.' }, 404);
   }
 
+  const planTier = normalizePlanTier(store.planTier);
+  const preset = getTierPreset(planTier);
+  const maxCounters = Number(store.maxCounters || preset.maxCounters);
+  const clientIp = getClientIp(c);
+  const requestedDeviceId = sanitizeTelemetryText(
+    body?.deviceId || `${deviceName.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${(await sha256Hex(clientIp + deviceName)).slice(0, 8)}`,
+    96
+  );
+
+  const seatCheck = await bindTerminalSeatWithLimit(db, storeId, maxCounters, requestedDeviceId, deviceName);
+  if (!seatCheck.ok) {
+    return c.json(
+      {
+        success: false,
+        code: 'COUNTER_SEAT_LIMIT_REACHED',
+        error: `This store is limited to ${seatCheck.maxCounters} active counter(s) on ${preset.shortName}. Upgrade plan in Control Plane to add another terminal.`,
+        seatCount: seatCheck.seatCount,
+        maxCounters: seatCheck.maxCounters,
+        upgradeTier: planTier === 'PLAN1_STARTER' ? 'PLAN2_LIVE_EYE' : 'PLAN3_AUTOPILOT'
+      },
+      403
+    );
+  }
+
   // Atomically mark redeemed so concurrent replays cannot claim the same code twice
   const redeemRes = await db.execute({
     sql: `UPDATE StoreActivationCode
@@ -2276,8 +2752,6 @@ app.post('/public/activate', async (c) => {
     return c.json({ success: false, error: 'Activation code already redeemed.' }, 409);
   }
 
-  const planTier = normalizePlanTier(store.planTier);
-  const preset = getTierPreset(planTier);
   let flagOverrides: Record<string, boolean> = {};
   try { flagOverrides = JSON.parse(String(flagRes.rows?.[0]?.flagsJson || '{}')); } catch {}
   let brandProfile = sanitizeBrandProfile({}, String(store.storeName || 'Askar POS'));
@@ -2323,7 +2797,9 @@ app.post('/public/activate', async (c) => {
     storeName: String(store.storeName || storeId),
     planTier,
     deploymentMode: store.deploymentMode || preset.deploymentMode,
-    maxCounters: Number(store.maxCounters || preset.maxCounters),
+    maxCounters,
+    seatCount: seatCheck.seatCount,
+    deviceId: requestedDeviceId,
     supplierBillLimit: Number(store.supplierBillLimit ?? preset.supplierBillLimit),
     tursoDbUrl,
     tursoAuthToken,
@@ -2332,6 +2808,346 @@ app.post('/public/activate', async (c) => {
     brandProfile,
     featureFlags: buildTierFeatureFlags(planTier, flagOverrides),
     bootstrapEnv
+  });
+});
+
+// Self-Serve "Gemini-Style" Onboarding: Config -> WhatsApp OTP -> Verify -> Provision
+app.get('/public/onboarding/config', async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  const allowSelfServeOnboarding = await isSelfServeOnboardingEnabled(db);
+  return c.json({
+    success: true,
+    allowSelfServeOnboarding,
+    trialDays: 14,
+    tierPresets: ORDERED_TIER_IDS.filter((tid) => tid !== 'ENTERPRISE').map((tid) => TIER_PRESETS[tid])
+  });
+});
+
+app.post('/public/onboarding/start-otp', async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  if (!(await isSelfServeOnboardingEnabled(db))) {
+    return c.json({ success: false, error: 'Self-serve store signups are temporarily paused. Contact Askar Support.' }, 403);
+  }
+
+  const clientIp = getClientIp(c);
+  const now = Date.now();
+  const lockKey = `otp:${clientIp}`;
+  const lockState = await getGlobalLoginLockout(db, lockKey, now);
+  if (lockState.lockedUntil > now) {
+    const mins = Math.max(1, Math.ceil((lockState.lockedUntil - now) / 60000));
+    return c.json({ success: false, error: `Too many OTP requests. Retry in ${mins} minute(s).` }, 429);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const storeName = sanitizeTelemetryText(body?.storeName || '', 80).trim();
+  const rawPhone = normalizePhoneDigits(body?.phone || '');
+  if (!storeName || storeName.length < 2) {
+    return c.json({ success: false, error: 'Enter a valid Store / Coldstore name.' }, 400);
+  }
+  if (rawPhone.length < 8 || rawPhone.length > 15) {
+    return c.json({ success: false, error: 'Enter a valid WhatsApp phone number with country code (e.g. +973 3XXX XXXX).' }, 400);
+  }
+
+  // Throttle > 5 OTP dispatches to the same phone in 15 minutes
+  const recentRes = await db.execute({
+    sql: `SELECT COUNT(*) as cnt FROM ControlOnboardingOtp WHERE destination = ? AND expiresAt > ?`,
+    args: [rawPhone, now - 10 * 60 * 1000]
+  });
+  if (Number((recentRes.rows?.[0] as any)?.cnt || 0) >= 5) {
+    return c.json({ success: false, error: 'OTP cooldown active for this phone number. Wait a few minutes.' }, 429);
+  }
+
+  const otpId = `otp_${crypto.randomUUID()}`;
+  const otpCode = generate6DigitOtp();
+  const otpHash = await sha256Hex(`otp:${otpId}:${otpCode}`);
+  const expiresAt = now + 10 * 60 * 1000;
+
+  await db.execute({
+    sql: `INSERT INTO ControlOnboardingOtp (id, destination, otpHash, ip, attempts, expiresAt)
+          VALUES (?, ?, ?, ?, 0, ?)`,
+    args: [otpId, rawPhone, otpHash, clientIp, expiresAt]
+  });
+
+  if (lockState.count + 1 >= 10) {
+    await recordGlobalLoginFailure(db, lockKey, lockState.count + 1, now + 15 * 60 * 1000, now);
+  } else {
+    await recordGlobalLoginFailure(db, lockKey, lockState.count + 1, 0, now);
+  }
+
+  const tplName = (c.env.WHATSAPP_OTP_TEMPLATE || 'askar_merchant_otp').trim();
+  const waRes = await sendWhatsAppMessage(c.env, rawPhone, {
+    templateName: tplName,
+    languageCode: 'en',
+    bodyParams: [otpCode],
+    fallbackText: `Askar POS Verification Code: ${otpCode}\nStore: ${storeName}\nValid for 10 minutes. Do not share this code.`
+  });
+
+  // Notify Founder if direct Meta OTP template delivery did not succeed (so onboarding can continue during Meta template review)
+  if (waRes.status !== 'SENT') {
+    await sendFounderWhatsAppText(
+      c.env,
+      `[Askar Onboarding OTP Relay]\nStore: ${storeName}\nPhone: +${rawPhone}\nCode: ${otpCode}\nMeta Status: ${waRes.status} (${waRes.error || 'template pending'})`
+    ).catch(() => {});
+  } else {
+    await sendFounderWhatsAppText(
+      c.env,
+      `[Askar New Signup OTP Sent]\nStore: ${storeName}\nPhone: +${rawPhone} (${waRes.method})`
+    ).catch(() => {});
+  }
+
+  return c.json({
+    success: true,
+    otpId,
+    phone: `+${rawPhone}`,
+    deliveryStatus: waRes.status,
+    deliveryMethod: waRes.status === 'SENT' ? waRes.method : 'FOUNDER_RELAY',
+    expiresInSeconds: 600,
+    deliveryHint:
+      waRes.status === 'SENT'
+        ? `6-digit verification code sent to WhatsApp +${rawPhone}.`
+        : `Verification code queued via Askar Support (+973 33419252) because WhatsApp OTP template is pending Meta approval.`
+  });
+});
+
+app.post('/public/onboarding/verify-otp', async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  const body = await c.req.json().catch(() => ({}));
+  const otpId = sanitizeTelemetryText(body?.otpId || '', 80);
+  const rawCode = String(body?.code || '').replace(/\D/g, '').slice(0, 6);
+  if (!otpId || rawCode.length !== 6) {
+    return c.json({ success: false, error: 'Enter the 6-digit verification code.' }, 400);
+  }
+
+  const now = Date.now();
+  const otpRes = await db.execute({
+    sql: `SELECT id, destination, otpHash, attempts, expiresAt, consumedAt
+          FROM ControlOnboardingOtp WHERE id = ? LIMIT 1`,
+    args: [otpId]
+  });
+  const otpRow = otpRes.rows?.[0] as any;
+  if (!otpRow) {
+    return c.json({ success: false, error: 'Verification session not found. Request a new code.' }, 404);
+  }
+  if (otpRow.consumedAt) {
+    return c.json({ success: false, error: 'Verification code already used.' }, 409);
+  }
+  if (Number(otpRow.expiresAt || 0) < now) {
+    return c.json({ success: false, error: 'Verification code expired. Request a new code.' }, 410);
+  }
+  if (Number(otpRow.attempts || 0) >= 3) {
+    return c.json({ success: false, error: 'Maximum verification attempts exceeded. Request a new code.' }, 429);
+  }
+
+  const submittedHash = await sha256Hex(`otp:${otpId}:${rawCode}`);
+  if (submittedHash !== String(otpRow.otpHash)) {
+    await db.execute({
+      sql: `UPDATE ControlOnboardingOtp SET attempts = attempts + 1 WHERE id = ?`,
+      args: [otpId]
+    });
+    return c.json({ success: false, error: 'Incorrect verification code.' }, 401);
+  }
+
+  const nowIso = new Date(now).toISOString();
+  const consumeRes = await db.execute({
+    sql: `UPDATE ControlOnboardingOtp SET consumedAt = ? WHERE id = ? AND consumedAt IS NULL`,
+    args: [nowIso, otpId]
+  });
+  if ((consumeRes.rowsAffected ?? 0) < 1) {
+    return c.json({ success: false, error: 'Verification code already consumed.' }, 409);
+  }
+
+  const phone = String(otpRow.destination);
+  const existingAccRes = await db.execute({
+    sql: `SELECT id, phone, storeId, trialConsumedAt FROM ControlMerchantAccount WHERE phone = ? LIMIT 1`,
+    args: [phone]
+  });
+  let accountId = '';
+  let existingStoreId: string | null = null;
+  let trialEligible = true;
+
+  if (existingAccRes.rows?.length) {
+    const acc = existingAccRes.rows[0] as any;
+    accountId = String(acc.id);
+    existingStoreId = acc.storeId ? String(acc.storeId) : null;
+    trialEligible = !acc.trialConsumedAt && !existingStoreId;
+  } else {
+    accountId = `mrc_${crypto.randomUUID()}`;
+    await db.execute({
+      sql: `INSERT INTO ControlMerchantAccount (id, phone, status) VALUES (?, ?, 'ACTIVE')`,
+      args: [accountId, phone]
+    });
+  }
+
+  const merchantSecret = await deriveMerchantJwtSecret(c.env);
+  const onboardingToken = await signMerchantJwt(
+    { sub: accountId, role: 'ONBOARDING_APPLICANT', phone },
+    merchantSecret,
+    900
+  );
+
+  return c.json({
+    success: true,
+    onboardingToken,
+    phone: `+${phone}`,
+    trialEligible,
+    existingStoreId
+  });
+});
+
+app.post('/public/onboarding/provision', async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  if (!(await isSelfServeOnboardingEnabled(db))) {
+    return c.json({ success: false, error: 'Self-serve store signups are paused right now.' }, 403);
+  }
+
+  const authHeader = c.req.header('authorization') || '';
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const merchantSecret = await deriveMerchantJwtSecret(c.env);
+  const claims = bearerToken ? await verifyMerchantJwt(bearerToken, merchantSecret) : null;
+  if (!claims) {
+    return c.json({ success: false, error: 'Unauthorized: verify WhatsApp OTP before provisioning a store.' }, 401);
+  }
+
+  const body = await c.req.json().catch(() => ({}));
+  const storeName = sanitizeTelemetryText(body?.storeName || '', 80).trim();
+  const requestedTier = normalizePlanTier(body?.planTier || 'PLAN1_STARTER');
+  if (requestedTier === 'ENTERPRISE') {
+    return c.json({ success: false, error: 'Enterprise plan requires Founder sales activation.' }, 403);
+  }
+  const ownerPin = /^\d{4,6}$/.test(String(body?.ownerPin || '').trim()) ? String(body.ownerPin).trim() : '0000';
+  const email = sanitizeTelemetryText(body?.email || `${claims.phone}@merchant.askar`, 80);
+  const vatTrn = sanitizeTelemetryText(body?.vatTrn || '', 40);
+  const region = sanitizeTelemetryText(body?.region || 'Bahrain', 40);
+  const seedCatalog = body?.seedCatalog !== false;
+  const deviceName = sanitizeTelemetryText(body?.deviceName || 'SelfServe-POS', 80);
+  const clientIp = getClientIp(c);
+  const deviceId = sanitizeTelemetryText(
+    body?.deviceId || `dev_${(await sha256Hex(`${claims.sub}:${deviceName}:${clientIp}`)).slice(0, 16)}`,
+    96
+  );
+
+  if (!storeName || storeName.length < 2) {
+    return c.json({ success: false, error: 'Valid storeName required.' }, 400);
+  }
+
+  const accRes = await db.execute({
+    sql: `SELECT id, phone, storeId, trialConsumedAt FROM ControlMerchantAccount WHERE id = ? LIMIT 1`,
+    args: [claims.sub]
+  });
+  const account = accRes.rows?.[0] as any;
+  if (!account) {
+    return c.json({ success: false, error: 'Verified merchant account not found.' }, 404);
+  }
+  if (account.trialConsumedAt || account.storeId) {
+    return c.json(
+      {
+        success: false,
+        code: 'TRIAL_ALREADY_USED',
+        error: `A trial store (${account.storeId || 'existing'}) was already created for +${account.phone}. Contact Askar Support to add another branch.`,
+        existingStoreId: account.storeId || null
+      },
+      402
+    );
+  }
+
+  // Generate unique slug (append short suffix if store_<slug> already exists)
+  let rawSlug = slugifyStoreName(storeName, claims.phone);
+  const dupCheck = await db.execute({
+    sql: `SELECT id FROM ControlStore WHERE id = ? LIMIT 1`,
+    args: [`store_${rawSlug.replace(/-/g, '_')}`]
+  });
+  if (dupCheck.rows?.length) {
+    rawSlug = `${rawSlug.slice(0, 18)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  const provision = await provisionIsolatedStoreCore(db, c.env, clientIp, {
+    actor: `merchant:+${claims.phone}`,
+    tenantName: storeName,
+    storeName,
+    rawSlug,
+    region,
+    ownerPhone: `+${claims.phone}`,
+    ownerEmail: email,
+    ownerPin,
+    planTierRaw: requestedTier,
+    brandProfileInput: {
+      displayName: storeName,
+      phone: `+${claims.phone}`,
+      vatTrn
+    },
+    startTrial: true,
+    provisioningSource: 'SELF_SERVE'
+  });
+
+  if (!provision.ok) {
+    return c.json({ success: false, error: provision.error }, provision.status as any);
+  }
+
+  let seedSummary: { totalPackSkus: number; insertedCount: number; skippedExistingCount: number } | null = null;
+  if (seedCatalog) {
+    try {
+      const httpUrl = provision.tursoDbUrl.replace(/^libsql:\/\//i, 'https://');
+      const storeDb = createClient({ url: httpUrl, authToken: provision.storeTursoToken });
+      seedSummary = await seedGccCatalogForStore(storeDb, provision.tenantId);
+    } catch {
+      seedSummary = null;
+    }
+  }
+
+  const seat = await bindTerminalSeatWithLimit(
+    db,
+    provision.storeId,
+    provision.preset.maxCounters,
+    deviceId,
+    deviceName
+  );
+  const nowIso = new Date().toISOString();
+  await db.execute({
+    sql: `UPDATE ControlMerchantAccount SET storeId = ?, email = COALESCE(NULLIF(?, ''), email), trialConsumedAt = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+    args: [provision.storeId, email, nowIso, account.id]
+  });
+
+  const ownerSessionToken = await signMerchantJwt(
+    { sub: account.id, role: 'MERCHANT_OWNER', phone: String(account.phone), storeId: provision.storeId },
+    merchantSecret,
+    86400
+  );
+
+  await emitToHub(c.env, {
+    type: 'SELF_SERVE_SIGNUP',
+    storeId: provision.storeId,
+    severity: 'INFO',
+    title: `Self-Serve Trial Started: ${provision.storeName}`,
+    summary: `${provision.planTier} (14d Trial) · +${claims.phone} · ${seedSummary ? `${seedSummary.insertedCount} SKUs` : 'Empty catalog'}`,
+    data: { storeId: provision.storeId, planTier: provision.planTier, ownerPhone: `+${claims.phone}` }
+  }).catch(() => {});
+
+  await sendFounderWhatsAppText(
+    c.env,
+    `🎉 New Self-Serve Store Trial!\nStore: ${provision.storeName} (${provision.storeId})\nPlan: ${provision.preset.shortName} (BD ${provision.monthlyPriceBhd}/mo, 14d Trial)\nOwner: +${claims.phone}\nSeat: ${seat.seatCount}/${seat.maxCounters}`
+  ).catch(() => {});
+
+  return c.json({
+    success: true,
+    storeId: provision.storeId,
+    tenantId: provision.tenantId,
+    storeName: provision.storeName,
+    planTier: provision.planTier,
+    billingStatus: provision.initialBillingStatus,
+    trialEndsAt: provision.trialEndsAt,
+    deploymentMode: provision.preset.deploymentMode,
+    maxCounters: provision.preset.maxCounters,
+    seatCount: seat.seatCount,
+    deviceId,
+    ownerSessionToken,
+    controlIngestKey: provision.ingestPlain,
+    brandProfile: provision.brandProfile,
+    featureFlags: provision.defaultFlags,
+    seedSummary
   });
 });
 
@@ -2810,12 +3626,13 @@ app.get('/control/analytics', requireFounderAuth, async (c) => {
   const where = scope !== 'global' ? `WHERE storeId = ?` : ``;
   const args = scope !== 'global' ? [scope] : [];
 
-  const [tenantsRes, storesRes, rumAppVersionsRes, termVersionsRes, probeStatsRes, proofsRes] = await Promise.all([
+  const [tenantsRes, storesRes, rumAppVersionsRes, termVersionsRes, probeStatsRes, proofsRes, seatsRes] = await Promise.all([
     db.execute(`SELECT * FROM ControlTenant ORDER BY createdAt ASC`),
     db.execute(
       `SELECT id, tenantId, storeName, region, rolloutRing, pinnedVersion, licensed, healthStatus, lastHeartbeatAt,
               planTier, monthlyPriceBhd, supplierBillLimit, maxCounters, deploymentMode, brandProfileJson,
-              billingStatus, trialEndsAt, graceEndsAt, lastInvoiceAt, lastBackupSha256, lastRestoreDrillAt
+              billingStatus, trialEndsAt, graceEndsAt, lastInvoiceAt, lastBackupSha256, lastRestoreDrillAt,
+              provisioningSource, ownerPhone
        FROM ControlStore ${scope !== 'global' ? 'WHERE id = ?' : ''} ORDER BY id ASC`,
       args
     ),
@@ -2841,8 +3658,18 @@ app.get('/control/analytics', requireFounderAuth, async (c) => {
       sql: `SELECT COUNT(*) as totalCheckpoints, SUM(CASE WHEN allInvariantsPass=1 THEN 1 ELSE 0 END) as certifiedCheckpoints
             FROM FinancialProofCheckpoint ${where}`,
       args
+    }),
+    db.execute({
+      sql: `SELECT storeId, COUNT(*) as seatCount FROM ControlTerminalSeat WHERE status = 'ACTIVE' ${scope !== 'global' ? 'AND storeId = ?' : ''} GROUP BY storeId`,
+      args
     })
   ]);
+
+  const seatCountMap = new Map<string, number>();
+  for (const r of (seatsRes.rows || []) as any[]) {
+    seatCountMap.set(String(r.storeId), Number(r.seatCount || 0));
+  }
+  const allowSelfServeOnboarding = await isSelfServeOnboardingEnabled(db);
 
   const rawStores = storesRes.rows || [];
   const tierCounters = new Map<string, { count: number; mrrBhd: number }>();
@@ -2887,6 +3714,9 @@ app.get('/control/analytics', requireFounderAuth, async (c) => {
       monthlyPriceBhd: priceBhd,
       deploymentMode,
       maxCounters: Number(s.maxCounters ?? preset.maxCounters),
+      seatCount: seatCountMap.get(String(s.id)) ?? 0,
+      provisioningSource: String(s.provisioningSource || 'FOUNDER'),
+      ownerPhone: s.ownerPhone ? String(s.ownerPhone) : null,
       supplierBillLimit: Number(s.supplierBillLimit ?? preset.supplierBillLimit),
       brandProfile
     };
@@ -2924,6 +3754,7 @@ app.get('/control/analytics', requireFounderAuth, async (c) => {
     },
     tierBreakdown,
     tierPresets: ORDERED_TIER_IDS.map((tid) => TIER_PRESETS[tid]),
+    allowSelfServeOnboarding,
     stores,
     clientVersionAdoption: rumAppVersionsRes.rows || [],
     terminalVersions: termVersionsRes.rows || [],
@@ -2945,10 +3776,6 @@ app.post('/control/stores/provision', requireFounderAuth, async (c) => {
   const ownerPhone = sanitizeTelemetryText(body?.ownerPhone || '', 32);
   const ownerEmail = sanitizeTelemetryText(body?.ownerEmail || f.sub, 80);
   const planTier = normalizePlanTier(body?.planTier || 'PLAN1_STARTER');
-  const preset = getTierPreset(planTier);
-  const monthlyPriceBhd =
-    Number(body?.monthlyPriceBhd) > 0 ? Number(body.monthlyPriceBhd) : preset.monthlyPriceBhd;
-  const brandProfile = sanitizeBrandProfile(body?.brandProfile || body, storeName, ownerPhone);
 
   if (!storeName || !/^[a-z0-9][a-z0-9-]{2,28}$/.test(rawSlug)) {
     return c.json(
@@ -2957,154 +3784,81 @@ app.post('/control/stores/provision', requireFounderAuth, async (c) => {
     );
   }
 
-  const tursoToken = (c.env.TURSO_PLATFORM_API_TOKEN || '').trim();
-  const tursoOrg = (c.env.TURSO_ORG_NAME || 'muhdans1').trim();
-  if (!tursoToken) {
-    return c.json({ success: false, error: 'TURSO_PLATFORM_API_TOKEN missing on Control API.' }, 500);
-  }
-
-  const dbName = rawSlug.startsWith('store-') ? rawSlug : `store-${rawSlug}-db`;
-  const createRes = await fetch(`https://api.turso.tech/v1/organizations/${tursoOrg}/databases`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${tursoToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: dbName, group: 'default' })
-  });
-  const createText = await createRes.text();
-  if (!createRes.ok) {
-    return c.json({ success: false, error: `Turso create error (${createRes.status}): ${createText}` }, 502);
-  }
-  const dbInfo = JSON.parse(createText).database || {};
-  const hostname = dbInfo.Hostname || dbInfo.hostname;
-  const tursoDbUrl = `libsql://${hostname}`;
-
-  const tokRes = await fetch(
-    `https://api.turso.tech/v1/organizations/${tursoOrg}/databases/${dbName}/auth/tokens`,
-    {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${tursoToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expiration: 'never', authorization: 'full-access' })
-    }
-  );
-  const tokJson = (await tokRes.json().catch(() => ({}))) as any;
-  const storeTursoToken = tokJson.jwt || '';
-  if (!storeTursoToken) {
-    return c.json({ success: false, error: 'Database created, but token minting failed.' }, 502);
-  }
-
-  const tenantId = `tenant_${rawSlug.replace(/-/g, '_')}`;
-  const storeId = `store_${rawSlug.replace(/-/g, '_')}`;
-
-  // Bootstrap full POS/Khata/Edge schema & white-label brand settings inside the isolated Store DB
-  const bootstrapRes = await bootstrapStoreDatabase(tursoDbUrl, storeTursoToken, {
-    tenantId,
-    storeId,
-    planTier,
-    brandProfile
+  const provision = await provisionIsolatedStoreCore(db, c.env, getClientIp(c), {
+    actor: f.sub,
+    tenantName,
+    storeName,
+    rawSlug,
+    region,
+    ownerPhone,
+    ownerEmail,
+    planTierRaw: planTier,
+    monthlyPriceBhdOverride: Number(body?.monthlyPriceBhd) || undefined,
+    brandProfileInput: body?.brandProfile || body,
+    startTrial: Boolean(body?.startTrial),
+    provisioningSource: 'FOUNDER'
   });
 
-  // Mint write-only telemetry ingest key
-  const rawBytes = new Uint8Array(24);
-  crypto.getRandomValues(rawBytes);
-  const hex = Array.from(rawBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
-  const ingestPlain = `ack_${storeId.replace(/[^a-z0-9]/gi, '').slice(0, 12)}_${hex}`;
-  const ingestHash = await sha256Hex(ingestPlain);
-  const ingestPrefix = ingestPlain.slice(0, 16);
-  const defaultFlags = buildTierFeatureFlags(planTier);
-  const startTrial = Boolean(body?.startTrial);
-  const initialBillingStatus: BillingStatus = startTrial ? 'TRIAL' : 'ACTIVE';
-  const trialEndsAt = startTrial ? new Date(Date.now() + 14 * 86400 * 1000).toISOString() : null;
-  const lastInvoiceAt = startTrial ? null : new Date().toISOString();
+  if (!provision.ok) {
+    return c.json({ success: false, error: provision.error }, provision.status as any);
+  }
 
-  await db.batch(
-    [
-      {
-        sql: `INSERT OR IGNORE INTO ControlTenant (id, name, planTier, status, ownerPhone, ownerEmail)
-              VALUES (?, ?, ?, 'ACTIVE', ?, ?)`,
-        args: [tenantId, tenantName || storeName, planTier, ownerPhone, ownerEmail]
-      },
-      {
-        sql: `INSERT INTO ControlStore (id, tenantId, storeName, region, tursoDbName, tursoDbUrl, tursoAuthToken, rolloutRing, licensed, healthStatus,
-                                        planTier, monthlyPriceBhd, supplierBillLimit, maxCounters, deploymentMode, brandProfileJson,
-                                        billingStatus, trialEndsAt, lastInvoiceAt)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 'RING_0_CANARY', 1, 'UNKNOWN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [
-          storeId,
-          tenantId,
-          storeName,
-          region,
-          dbName,
-          tursoDbUrl,
-          storeTursoToken,
-          planTier,
-          monthlyPriceBhd,
-          preset.supplierBillLimit,
-          preset.maxCounters,
-          preset.deploymentMode,
-          JSON.stringify(brandProfile),
-          initialBillingStatus,
-          trialEndsAt,
-          lastInvoiceAt
-        ]
-      },
-      {
-        sql: `INSERT INTO ControlIngestKey (id, storeId, keyPrefix, keyHash, scopes, isActive)
-              VALUES (?, ?, ?, ?, 'telemetry:write', 1)`,
-        args: [`key_${crypto.randomUUID()}`, storeId, ingestPrefix, ingestHash]
-      },
-      {
-        sql: `INSERT OR REPLACE INTO StoreFeatureFlags (storeId, flagsJson, updatedBy)
-              VALUES (?, ?, ?)`,
-        args: [storeId, JSON.stringify(defaultFlags), f.sub]
-      },
-      {
-        sql: `INSERT INTO ControlAuditTrail (id, actorEmail, action, targetStoreId, sourceIp, detailsJson)
-              VALUES (?, ?, 'PROVISION_ISOLATED_STORE', ?, ?, ?)`,
-        args: [
-          `aud_${crypto.randomUUID()}`,
-          f.sub,
-          storeId,
-          getClientIp(c),
-          JSON.stringify({ dbName, tursoDbUrl, planTier, monthlyPriceBhd, schemaBootstrapped: bootstrapRes.bootstrapped })
-        ]
-      }
-    ],
-    'write'
-  );
-
-  const issuedCode = await issueStoreActivationCode(db, storeId, ingestPlain, f.sub);
+  const issuedCode = await issueStoreActivationCode(db, provision.storeId, provision.ingestPlain, f.sub);
 
   const bootstrapEnv = [
     `STORE_ACTIVATED=true`,
-    `TENANT_ID=${tenantId}`,
-    `STORE_ID=${storeId}`,
-    `STORE_NAME=${storeName}`,
-    `PLAN_TIER=${planTier}`,
-    `DEPLOYMENT_MODE=${preset.deploymentMode}`,
-    `TURSO_DATABASE_URL=${tursoDbUrl}`,
-    `TURSO_AUTH_TOKEN=${storeTursoToken}`,
+    `TENANT_ID=${provision.tenantId}`,
+    `STORE_ID=${provision.storeId}`,
+    `STORE_NAME=${provision.storeName}`,
+    `PLAN_TIER=${provision.planTier}`,
+    `DEPLOYMENT_MODE=${provision.preset.deploymentMode}`,
+    `TURSO_DATABASE_URL=${provision.tursoDbUrl}`,
+    `TURSO_AUTH_TOKEN=${provision.storeTursoToken}`,
     `CONTROL_PLANE_URL=https://askar-control-api.layali-askar-pos.workers.dev`,
-    `CONTROL_INGEST_KEY=${ingestPlain}`
+    `CONTROL_INGEST_KEY=${provision.ingestPlain}`
   ].join('\n');
 
   return c.json({
     success: true,
-    tenantId,
-    storeId,
-    planTier,
-    monthlyPriceBhd,
-    deploymentMode: preset.deploymentMode,
-    maxCounters: preset.maxCounters,
-    supplierBillLimit: preset.supplierBillLimit,
-    schemaBootstrapped: bootstrapRes.bootstrapped,
-    statementsExecuted: bootstrapRes.statementsExecuted,
-    schemaError: bootstrapRes.error || null,
-    tursoDbName: dbName,
-    tursoDbUrl,
-    brandProfile,
+    tenantId: provision.tenantId,
+    storeId: provision.storeId,
+    planTier: provision.planTier,
+    monthlyPriceBhd: provision.monthlyPriceBhd,
+    deploymentMode: provision.preset.deploymentMode,
+    maxCounters: provision.preset.maxCounters,
+    supplierBillLimit: provision.preset.supplierBillLimit,
+    schemaBootstrapped: provision.bootstrapRes.bootstrapped,
+    statementsExecuted: provision.bootstrapRes.statementsExecuted,
+    schemaError: provision.bootstrapRes.error || null,
+    tursoDbName: provision.dbName,
+    tursoDbUrl: provision.tursoDbUrl,
+    brandProfile: provision.brandProfile,
     activationCode: issuedCode.code,
     activationExpiresAt: issuedCode.expiresAt,
     bootstrapEnv
   });
+});
+
+app.post('/control/onboarding/settings', requireFounderAuth, async (c) => {
+  const db = getDb(c.env);
+  await ensureControlTierSchema(db);
+  const f = c.get('founder');
+  const body = await c.req.json().catch(() => ({}));
+  const allowSelfServeOnboarding = Boolean(body?.allowSelfServeOnboarding);
+
+  await db.execute({
+    sql: `INSERT INTO ControlStateConfig (key, value) VALUES ('allow_self_serve_onboarding', ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    args: [allowSelfServeOnboarding ? '1' : '0']
+  });
+
+  await db.execute({
+    sql: `INSERT INTO ControlAuditTrail (id, actorEmail, action, targetStoreId, sourceIp, detailsJson)
+          VALUES (?, ?, 'TOGGLE_SELF_SERVE_ONBOARDING', 'GLOBAL', ?, ?)`,
+    args: [`aud_${crypto.randomUUID()}`, f.sub, getClientIp(c), JSON.stringify({ allowSelfServeOnboarding })]
+  });
+
+  return c.json({ success: true, allowSelfServeOnboarding });
 });
 
 // Mint Fresh 24h One-Time Activation Code for Existing Store (All-in-One App Onboarding)
@@ -3242,15 +3996,19 @@ app.get('/control/commands', requireFounderAuth, async (c) => {
   const where = scope !== 'global' ? `WHERE storeId = ?` : ``;
   const args = scope !== 'global' ? [scope] : [];
 
-  const [cmdsRes, flagsRes] = await Promise.all([
+  const [cmdsRes, flagsRes, seatsRes, allowSelfServeOnboarding] = await Promise.all([
     db.execute({ sql: `SELECT id, storeId, commandType, payloadJson, status, issuedBy, resultJson, issuedAt, ackedAt FROM ControlCommandQueue ${where} ORDER BY createdAt DESC LIMIT 30`, args }),
-    db.execute({ sql: `SELECT storeId, flagsJson, updatedBy, updatedAt FROM StoreFeatureFlags ${where}`, args })
+    db.execute({ sql: `SELECT storeId, flagsJson, updatedBy, updatedAt FROM StoreFeatureFlags ${where}`, args }),
+    db.execute({ sql: `SELECT id, storeId, deviceId, deviceName, status, boundAt, lastSeenAt FROM ControlTerminalSeat ${where} ORDER BY boundAt DESC LIMIT 100`, args }),
+    isSelfServeOnboardingEnabled(db)
   ]);
 
   return c.json({
     success: true,
     commands: cmdsRes.rows || [],
     featureFlags: flagsRes.rows || [],
+    terminalSeats: seatsRes.rows || [],
+    allowSelfServeOnboarding,
     tierPresets: ORDERED_TIER_IDS.map((tid) => TIER_PRESETS[tid])
   });
 });
@@ -4365,50 +5123,8 @@ app.post('/control/stores/:id/seed-catalog', requireFounderAuth, async (c) => {
 
   const httpUrl = String(store.tursoDbUrl).replace(/^libsql:\/\//i, 'https://');
   const storeDb = createClient({ url: httpUrl, authToken: String(store.tursoAuthToken) });
-
-  const existingBarcodesRes = await storeDb.execute(
-    `SELECT barcode FROM Product WHERE barcode IS NOT NULL AND barcode != ''`
-  );
-  const existingBarcodes = new Set(
-    (existingBarcodesRes.rows || []).map((r: any) => String(r.barcode).trim())
-  );
-
-  const pendingItems = itemsToSeed.filter((item) => !existingBarcodes.has(item.barcode));
   const tenantId = String(store.tenantId || 'tenant_1');
-  const chunkSize = 40;
-  let inserted = 0;
-
-  for (let i = 0; i < pendingItems.length; i += chunkSize) {
-    const chunk = pendingItems.slice(i, i + chunkSize);
-    await storeDb.batch(
-      chunk.map((item) => ({
-        sql: `INSERT OR IGNORE INTO Product (
-                id, tenantId, name, purchasePrice, unitCost, sellingPrice,
-                stockQuantity, minThreshold, maxThreshold, taxRate, vatRate,
-                barcode, category, is_weighed_item, plu_code, name_ar
-              ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        args: [
-          `seed_bh_${item.barcode}`,
-          tenantId,
-          item.name,
-          item.purchasePrice,
-          item.purchasePrice,
-          item.sellingPrice,
-          item.minThreshold,
-          item.maxThreshold,
-          Number((item.vatRate / 100).toFixed(4)),
-          item.vatRate,
-          item.barcode,
-          item.category,
-          item.isWeighedItem ? 1 : 0,
-          item.pluCode || null,
-          item.name_ar
-        ]
-      })),
-      'write'
-    );
-    inserted += chunk.length;
-  }
+  const seedStats = await seedGccCatalogForStore(storeDb, tenantId, selectedCategories);
 
   await db.execute({
     sql: `INSERT INTO ControlAuditTrail (id, actorEmail, action, targetStoreId, sourceIp, detailsJson)
@@ -4418,16 +5134,18 @@ app.post('/control/stores/:id/seed-catalog', requireFounderAuth, async (c) => {
       f.sub,
       storeId,
       getClientIp(c),
-      JSON.stringify({ totalPack: itemsToSeed.length, inserted, skippedExisting: itemsToSeed.length - pendingItems.length })
+      JSON.stringify({
+        totalPack: seedStats.totalPackSkus,
+        inserted: seedStats.insertedCount,
+        skippedExisting: seedStats.skippedExistingCount
+      })
     ]
   });
 
   return c.json({
     success: true,
     storeId,
-    totalPackSkus: itemsToSeed.length,
-    insertedCount: inserted,
-    skippedExistingCount: itemsToSeed.length - pendingItems.length
+    ...seedStats
   });
 });
 
@@ -4701,7 +5419,12 @@ export default {
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
     const db = getDb(env);
     if (event.cron === '30 5 * * *') {
-      ctx.waitUntil(sendFounderMorningDigest(db, env));
+      ctx.waitUntil(
+        (async () => {
+          await runTrialLifecycleSweep(db, env).catch((err) => console.warn('Trial sweep notice:', err));
+          await sendFounderMorningDigest(db, env);
+        })()
+      );
       return;
     }
     ctx.waitUntil(

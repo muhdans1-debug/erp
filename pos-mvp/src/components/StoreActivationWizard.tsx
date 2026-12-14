@@ -8,11 +8,31 @@ import {
   Loader2,
   X,
   ArrowRight,
-  PackageCheck
+  PackageCheck,
+  ShieldCheck
 } from 'lucide-react';
 import { DEFAULT_EDGE_API_URL, setActiveStoreBinding } from '../utils/apiConfig';
 
 const CONTROL_API_URL = 'https://askar-control-api.layali-askar-pos.workers.dev';
+const DEVICE_ID_STORAGE_KEY = 'askar_pos_device_id';
+
+function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (existing && existing.length >= 6) return existing;
+    const generated = `dev_${crypto.randomUUID ? crypto.randomUUID().slice(0, 12) : Math.random().toString(36).slice(2, 14)}`;
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return `dev_${Date.now().toString(36)}`;
+  }
+}
+
+function getDeviceNameLabel(): string {
+  return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
+    ? 'Sunmi-POS-APK'
+    : 'Web-POS-Terminal';
+}
 
 interface StoreActivationWizardProps {
   apiBase: string;
@@ -26,6 +46,7 @@ interface StoreActivationWizardProps {
 }
 
 type SetupTab = 'code' | 'quick' | 'pair';
+type OnboardingStep = 'identity' | 'otp' | 'plan';
 
 export default function StoreActivationWizard({
   apiBase,
@@ -43,11 +64,18 @@ export default function StoreActivationWizard({
   const [activationCode, setActivationCode] = useState('');
   const [seedCatalogOnActivate, setSeedCatalogOnActivate] = useState(true);
 
-  // Tab 2: Quick Offline Coldstore Start
+  // Tab 2: Gemini-Style Verified Self-Serve Onboarding
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('identity');
   const [storeName, setStoreName] = useState('');
   const [ownerPin, setOwnerPin] = useState('0000');
   const [phone, setPhone] = useState('');
   const [vatTrn, setVatTrn] = useState('');
+  const [otpId, setOtpId] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpDeliveryHint, setOtpDeliveryHint] = useState('');
+  const [onboardingToken, setOnboardingToken] = useState('');
+  const [trialEligible, setTrialEligible] = useState(true);
+  const [existingTrialStoreId, setExistingTrialStoreId] = useState<string | null>(null);
   const [planTier, setPlanTier] = useState<'PLAN1_STARTER' | 'PLAN2_LIVE_EYE' | 'PLAN3_AUTOPILOT'>('PLAN1_STARTER');
   const [seedGccCatalog, setSeedGccCatalog] = useState(true);
 
@@ -116,14 +144,12 @@ export default function StoreActivationWizard({
       }
 
       if (usedServerlessDirect) {
-        const deviceName =
-          typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
-            ? 'Sunmi-POS-APK'
-            : 'Web-POS-Terminal';
+        const deviceName = getDeviceNameLabel();
+        const deviceId = getOrCreateDeviceId();
         res = await fetch(`${CONTROL_API_URL}/public/activate`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, deviceName })
+          body: JSON.stringify({ code, deviceName, deviceId })
         });
         data = await res.json().catch(() => null);
       }
@@ -144,33 +170,101 @@ export default function StoreActivationWizard({
     }
   };
 
-  const handleQuickStart = async (e: React.FormEvent) => {
+  const handleStartOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
     setSuccessMsg('');
     setBusy(true);
     try {
-      const res = await fetch(`${base}/api/setup/quick-start`, {
+      const res = await fetch(`${CONTROL_API_URL}/public/onboarding/start-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           storeName: storeName.trim(),
-          ownerPin: ownerPin.trim(),
-          phone: phone.trim(),
-          vatTrn: vatTrn.trim(),
-          planTier,
-          seedGccCatalog
+          phone: phone.trim()
         })
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Quick-start failed (HTTP ${res.status})`);
+        throw new Error(data?.error || `Could not send verification code (HTTP ${res.status})`);
       }
-      const seeded = data.seedSummary?.inserted ? ` · ${data.seedSummary.inserted} Starter SKUs loaded` : '';
-      setSuccessMsg(`"${data.storeName}" ready${seeded}!`);
-      finishActivation(data.storeId, data.storeName, data.planTier);
+      setOtpId(data.otpId);
+      setOtpCode('');
+      setOtpDeliveryHint(data.deliveryHint || 'Enter the 6-digit verification code sent to your WhatsApp.');
+      setOnboardingStep('otp');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Quick-start setup failed.');
+      setErrorMsg(err?.message || 'Failed to send verification code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    setBusy(true);
+    try {
+      const res = await fetch(`${CONTROL_API_URL}/public/onboarding/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          otpId,
+          code: otpCode.trim()
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Invalid verification code (HTTP ${res.status})`);
+      }
+      setOnboardingToken(data.onboardingToken);
+      setTrialEligible(data.trialEligible !== false);
+      setExistingTrialStoreId(data.existingStoreId || null);
+      setSuccessMsg(`WhatsApp ${data.phone} verified!`);
+      setOnboardingStep('plan');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'OTP verification failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleProvisionSelfServe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+    setBusy(true);
+    try {
+      const deviceId = getOrCreateDeviceId();
+      const deviceName = getDeviceNameLabel();
+      const res = await fetch(`${CONTROL_API_URL}/public/onboarding/provision`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${onboardingToken}`
+        },
+        body: JSON.stringify({
+          storeName: storeName.trim(),
+          ownerPin: ownerPin.trim(),
+          vatTrn: vatTrn.trim(),
+          planTier,
+          seedCatalog: seedGccCatalog,
+          deviceId,
+          deviceName
+        })
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Provisioning failed (HTTP ${res.status})`);
+      }
+      const seeded = data.seedSummary?.insertedCount ? ` · ${data.seedSummary.insertedCount} Starter SKUs loaded` : '';
+      setSuccessMsg(`"${data.storeName}" (${data.planTier}) provisioned${seeded}!`);
+      finishActivation(data.storeId, data.storeName, data.planTier, {
+        serverUrl: DEFAULT_EDGE_API_URL,
+        featureFlags: data.featureFlags || null
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Self-serve provisioning failed.');
     } finally {
       setBusy(false);
     }
@@ -262,9 +356,9 @@ export default function StoreActivationWizard({
           >
             <div className="flex items-center gap-2 text-xs font-black">
               <Store size={15} className="text-indigo-400" />
-              <span>2. Offline Quick-Start</span>
+              <span>2. Create New Store</span>
             </div>
-            <p className="text-[11px] opacity-75 mt-1">Local shop setup + GCC starter SKUs</p>
+            <p className="text-[11px] opacity-75 mt-1">Verify WhatsApp + Pick Plan (14d Trial)</p>
           </button>
 
           <button
@@ -348,100 +442,218 @@ export default function StoreActivationWizard({
           )}
 
           {tab === 'quick' && (
-            <form onSubmit={handleQuickStart} className="space-y-4">
-              <div className="grid sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                    Shop / Coldstore Name *
-                  </label>
-                  <input
-                    type="text"
-                    value={storeName}
-                    onChange={(e) => setStoreName(e.target.value)}
-                    placeholder="e.g. Al Noor Coldstore"
-                    required
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-bold outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                    Owner Manager PIN (4-6 digits) *
-                  </label>
-                  <input
-                    type="password"
-                    inputMode="numeric"
-                    value={ownerPin}
-                    onChange={(e) => setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="0000"
-                    required
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-mono font-bold outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                    WhatsApp / Store Phone
-                  </label>
-                  <input
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+973 3XXX XXXX"
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                    Plan Mode
-                  </label>
-                  <select
-                    value={planTier}
-                    onChange={(e) => setPlanTier(e.target.value as any)}
-                    className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-xs font-bold outline-none"
-                  >
-                    <option value="PLAN1_STARTER">Plan 1 — Starter (All-in-One POS)</option>
-                    <option value="PLAN2_LIVE_EYE">Plan 2 — Live Eye (POS + Owner Hub)</option>
-                    <option value="PLAN3_AUTOPILOT">Plan 3 — Auto-Pilot (Full ERP)</option>
-                  </select>
-                </div>
+            <div className="space-y-4">
+              {/* 3-Step Indicator */}
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121012] border border-[#2b272a] text-[11px] font-bold">
+                <span className={onboardingStep === 'identity' ? 'text-indigo-300' : 'text-emerald-400'}>
+                  1. Owner Identity
+                </span>
+                <span className="text-[#555]">→</span>
+                <span className={onboardingStep === 'otp' ? 'text-indigo-300' : onboardingStep === 'plan' ? 'text-emerald-400' : 'text-[#777]'}>
+                  2. WhatsApp Verify
+                </span>
+                <span className="text-[#555]">→</span>
+                <span className={onboardingStep === 'plan' ? 'text-indigo-300' : 'text-[#777]'}>
+                  3. Choose Plan & Launch
+                </span>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
-                  VAT TRN (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={vatTrn}
-                  onChange={(e) => setVatTrn(e.target.value)}
-                  placeholder="NBR 10% VAT Registration Number"
-                  className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-mono outline-none"
-                />
-              </div>
-
-              <label className="flex items-center gap-3 p-3.5 rounded-2xl bg-[#121012] border border-[#2b272a] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={seedGccCatalog}
-                  onChange={(e) => setSeedGccCatalog(e.target.checked)}
-                  className="w-4 h-4 accent-indigo-500"
-                />
-                <div className="text-xs">
-                  <div className="font-bold text-white">Pre-load Bahrain / GCC Coldstore Starter SKUs</div>
-                  <div className="text-[#adb5bd] text-[11px]">
-                    Start scanning popular drinks, dairy, bread, snacks & produce immediately.
+              {onboardingStep === 'identity' && (
+                <form onSubmit={handleStartOtp} className="space-y-4">
+                  <div className="grid sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                        Shop / Coldstore Name *
+                      </label>
+                      <input
+                        type="text"
+                        value={storeName}
+                        onChange={(e) => setStoreName(e.target.value)}
+                        placeholder="e.g. Al Noor Coldstore"
+                        required
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                        Owner WhatsApp (+973...) *
+                      </label>
+                      <input
+                        type="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="+973 3XXX XXXX"
+                        required
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-mono outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                        Owner Manager PIN (4-6 digits) *
+                      </label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        value={ownerPin}
+                        onChange={(e) => setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="0000"
+                        required
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-mono font-bold outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                        VAT TRN (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={vatTrn}
+                        onChange={(e) => setVatTrn(e.target.value)}
+                        placeholder="NBR 10% VAT Number"
+                        className="w-full h-11 px-3.5 rounded-xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white text-sm font-mono outline-none"
+                      />
+                    </div>
                   </div>
-                </div>
-              </label>
+                  <button
+                    type="submit"
+                    disabled={busy || !storeName.trim() || phone.replace(/\D/g, '').length < 8 || ownerPin.length < 4}
+                    className="w-full h-13 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+                  >
+                    {busy ? <Loader2 size={18} className="animate-spin" /> : <ShieldCheck size={18} />}
+                    <span>{busy ? 'Sending WhatsApp Code...' : 'Verify WhatsApp & Continue'}</span>
+                  </button>
+                </form>
+              )}
 
-              <button
-                type="submit"
-                disabled={busy || !storeName.trim() || ownerPin.length < 4}
-                className="w-full h-13 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
-              >
-                {busy ? <Loader2 size={18} className="animate-spin" /> : <Store size={18} />}
-                <span>{busy ? 'Preparing Local Store...' : 'Create Store & Open POS'}</span>
-              </button>
-            </form>
+              {onboardingStep === 'otp' && (
+                <form onSubmit={handleVerifyOtp} className="space-y-4">
+                  <div className="p-3.5 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 text-xs text-indigo-200">
+                    {otpDeliveryHint}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#adb5bd] mb-1.5">
+                      6-Digit WhatsApp Verification Code
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      autoFocus
+                      required
+                      className="w-full h-14 px-4 rounded-2xl bg-[#0b090a] border border-[#383336] focus:border-indigo-500 text-white font-mono text-2xl font-black tracking-[0.25em] text-center outline-none"
+                    />
+                  </div>
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => { setOnboardingStep('identity'); setErrorMsg(''); }}
+                      className="h-12 px-4 rounded-2xl bg-[#221f21] hover:bg-[#2b272a] text-xs font-bold text-[#adb5bd] cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy || otpCode.length !== 6}
+                      className="flex-1 h-12 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+                    >
+                      {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
+                      <span>{busy ? 'Verifying...' : 'Confirm Code & Pick Plan'}</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {onboardingStep === 'plan' && (
+                <form onSubmit={handleProvisionSelfServe} className="space-y-4">
+                  {!trialEligible ? (
+                    <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-xs text-amber-200 space-y-1">
+                      <div className="font-black">Free Trial Already Claimed</div>
+                      <div>
+                        WhatsApp {phone} already registered store <code>{existingTrialStoreId || 'existing'}</code>. Use Tab 1 with an Activation Code from Askar Support (+973 33419252) to add another branch.
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid sm:grid-cols-3 gap-2.5">
+                        {[
+                          {
+                            id: 'PLAN1_STARTER' as const,
+                            name: 'Starter',
+                            price: 'BD 15/mo',
+                            counters: '1 Counter Serverless',
+                            desc: 'POS, Khata, Produce Scale & Daily Reports'
+                          },
+                          {
+                            id: 'PLAN2_LIVE_EYE' as const,
+                            name: 'Live Eye',
+                            price: 'BD 29/mo',
+                            counters: 'Up to 3 Counters',
+                            desc: 'Register Spy, Shift Audit & Owner WhatsApp'
+                          },
+                          {
+                            id: 'PLAN3_AUTOPILOT' as const,
+                            name: 'Auto-Pilot',
+                            price: 'BD 69/mo',
+                            counters: 'Up to 5 Counters',
+                            desc: 'NBR 10% VAT, Direct PWA & Auto Recovery'
+                          }
+                        ].map((p) => {
+                          const selected = planTier === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => setPlanTier(p.id)}
+                              className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
+                                selected
+                                  ? 'bg-indigo-500/20 border-indigo-400 text-white shadow-lg'
+                                  : 'bg-[#121012] border-[#2b272a] text-[#adb5bd] hover:bg-[#1a1719]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-black text-xs text-white">{p.name}</span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
+                                  14d Free
+                                </span>
+                              </div>
+                              <div className="text-base font-black text-indigo-300 mt-1">{p.price}</div>
+                              <div className="text-[10px] font-mono text-sky-300 mt-0.5">{p.counters}</div>
+                              <div className="text-[11px] opacity-80 mt-1.5 leading-snug">{p.desc}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <label className="flex items-center gap-3 p-3.5 rounded-2xl bg-[#121012] border border-[#2b272a] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={seedGccCatalog}
+                          onChange={(e) => setSeedGccCatalog(e.target.checked)}
+                          className="w-4 h-4 accent-indigo-500"
+                        />
+                        <div className="text-xs">
+                          <div className="font-bold text-white">Pre-load Bahrain / GCC Coldstore Starter SKUs</div>
+                          <div className="text-[#adb5bd] text-[11px]">
+                            Creates your isolated Cloud DB with drinks, dairy, snacks & weighed produce ready to scan.
+                          </div>
+                        </div>
+                      </label>
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full h-13 rounded-2xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-black text-sm flex items-center justify-center gap-2 cursor-pointer transition"
+                      >
+                        {busy ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
+                        <span>{busy ? 'Creating Isolated Cloud DB...' : 'Provision Store & Start 14-Day Trial'}</span>
+                      </button>
+                    </>
+                  )}
+                </form>
+              )}
+            </div>
           )}
 
           {tab === 'pair' && (

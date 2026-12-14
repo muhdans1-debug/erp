@@ -33,6 +33,7 @@ export interface StreamEventFrame {
     | 'BACKUP_DRILL'
     | 'COMMAND_DISPATCHED'
     | 'COMMAND_ACK'
+    | 'SELF_SERVE_SIGNUP'
     | 'STORE_ONLINE'
     | 'PONG';
   storeId: string;

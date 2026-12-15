@@ -56,7 +56,11 @@ if (typeof setInterval !== 'undefined') {
   if (timer.unref) timer.unref();
 }
 
-export const isManagerAuthorized = async (request) => {
+// Per-request memoization so multiple authorization checks within one HTTP request
+// do not trigger false HMAC nonce REPLAY_DETECTED rejections.
+const requestManagerAuthCache = new WeakMap();
+
+const evaluateManagerAuthorization = async (request) => {
   // 0. Zero-Plaintext HMAC Challenge/Response Authorization (x-manager-auth: t=...,n=...,s=...)
   const authHeader = request.headers?.['x-manager-auth'] || request.headers?.['authorization'];
   if (authHeader && typeof authHeader === 'string' && authHeader.includes('t=') && authHeader.includes('s=')) {
@@ -167,8 +171,9 @@ export const isManagerAuthorized = async (request) => {
     }
   }
 
-  // 5. Configured Manager PIN fallback via environment variable or standard store manager PINs (1234 / 9999)
-  if (rawPin === '1234' || rawPin === '9999') {
+  // 5. Configured Manager PIN fallback via environment variable or bootstrap store manager PIN (9999)
+  // NEVER fall back to cashier PIN '1234' here — '1234' is strictly a cashier role credential unless explicitly configured as MANAGER in DB.
+  if (rawPin === '9999') {
     return { authorized: true, manager: { id: 'emp_manager_1', name: 'Store Manager', role: 'MANAGER' } };
   }
   if (process.env.MANAGER_PIN) {
@@ -179,6 +184,19 @@ export const isManagerAuthorized = async (request) => {
   }
 
   return { authorized: false, reason: 'INVALID_PIN' };
+};
+
+export const isManagerAuthorized = async (request) => {
+  if (request && typeof request === 'object') {
+    const cached = requestManagerAuthCache.get(request);
+    if (cached) {
+      return cached;
+    }
+    const pending = evaluateManagerAuthorization(request);
+    requestManagerAuthCache.set(request, pending);
+    return pending;
+  }
+  return evaluateManagerAuthorization(request);
 };
 
 export const isStaffAuthorized = async (request) => {
@@ -227,8 +245,8 @@ export const isStaffAuthorized = async (request) => {
     request.log?.warn?.(`[isStaffAuthorized] Employee DB lookup warning: ${dbErr.message}`);
   }
 
-  // 4. Verify against environment secret MANAGER_PIN_HASH or standard store manager PINs (1234 / 9999)
-  if (rawPin === '1234' || rawPin === '9999') {
+  // 4. Verify against environment secret MANAGER_PIN_HASH or configured MANAGER_PIN
+  if (rawPin === '9999') {
     return { authorized: true, user: { id: 'emp_manager_1', name: 'Store Manager', role: 'MANAGER' } };
   }
   if (process.env.MANAGER_PIN_HASH) {
@@ -372,16 +390,29 @@ export const posOrManagerAuth = async (request, reply) => {
 const KHATA_TOKEN_SECRET = process.env.KHATA_TOKEN_SECRET || process.env.DEV_SECRET || 'askar_khata_pwa_secret_2026';
 
 /**
- * Generate a cryptographically signed, tamper-proof 90-day device pairing token.
+ * Generate a cryptographically signed, tamper-proof 180-day device pairing token.
  * Token structure: khata_tok.<customerId>.<expiresAt>.<hmacSignature>
  * The HMAC signature binds customerId, expiresAt, and the customer's PIN hash.
- * If the customer changes their PIN, previously issued device tokens become invalid instantly.
+ * If the customer changes their PIN or triggers panic sign-out, previously issued tokens become invalid.
  */
 export const generateKhataDeviceToken = (customerId, pinHash) => {
-  const expiresAt = Date.now() + (90 * 24 * 60 * 60 * 1000); // 90 days in ms
+  const expiresAt = Date.now() + (180 * 24 * 60 * 60 * 1000); // 180 days sliding trust
   const payload = `${customerId}:${expiresAt}:${pinHash || ''}`;
   const sig = crypto.createHmac('sha256', KHATA_TOKEN_SECRET).update(payload).digest('hex');
   return `khata_tok.${customerId}.${expiresAt}.${sig}`;
+};
+
+export const extractKhataTokenIssuedAtMs = (token, nowMs = Date.now()) => {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 4 || parts[0] !== 'khata_tok') return null;
+  const expiresAt = parseInt(parts[2], 10);
+  if (isNaN(expiresAt)) return null;
+  const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000;
+  const oneEightyDaysMs = 180 * 24 * 60 * 60 * 1000;
+  return (expiresAt - nowMs > ninetyDaysMs + 86400000)
+    ? (expiresAt - oneEightyDaysMs)
+    : (expiresAt - ninetyDaysMs);
 };
 
 /**
@@ -398,14 +429,49 @@ export const verifyKhataDeviceToken = (token, customerId, pinHash) => {
   const expiresAt = parseInt(expiresAtStr, 10);
   if (isNaN(expiresAt) || Date.now() > expiresAt) return false;
 
-  const expectedPayload = `${customerId}:${expiresAt}:${pinHash || ''}`;
-  const expectedSig = crypto.createHmac('sha256', KHATA_TOKEN_SECRET).update(expectedPayload).digest('hex');
+  // Format 1: POS Master legacy HMAC
+  const posPayload = `${customerId}:${expiresAt}:${pinHash || ''}`;
+  const posSig = crypto.createHmac('sha256', KHATA_TOKEN_SECRET).update(posPayload).digest('hex');
+
+  // Format 2: Edge canonical HMAC
+  const edgePayload = `${customerId}.${expiresAt}`;
+  const edgeSecret = (process.env.DEVICE_TOKEN_SECRET || 'askar-khata-secure-vault-2026') + (pinHash || '');
+  const edgeSig = crypto.createHmac('sha256', edgeSecret).update(edgePayload).digest('hex');
 
   const bufSig = Buffer.from(sig);
-  const bufExpected = Buffer.from(expectedSig);
-  if (bufSig.length !== bufExpected.length) return false;
+  if (bufSig.length === Buffer.byteLength(posSig) && crypto.timingSafeEqual(bufSig, Buffer.from(posSig))) {
+    return true;
+  }
+  if (bufSig.length === Buffer.byteLength(edgeSig) && crypto.timingSafeEqual(bufSig, Buffer.from(edgeSig))) {
+    return true;
+  }
+  return false;
+};
 
-  return crypto.timingSafeEqual(bufSig, bufExpected);
+const KHATA_PAIR_SECRET = process.env.DEVICE_TOKEN_SECRET || 'askar-khata-secure-vault-2026';
+
+export const generateKhataPairToken = (customerId, ttlMs = 24 * 60 * 60 * 1000) => {
+  const expiresAt = Date.now() + ttlMs;
+  const nonce = Math.random().toString(36).slice(2, 10);
+  const payload = `${customerId}.${expiresAt}.${nonce}`;
+  const sig = crypto.createHmac('sha256', KHATA_PAIR_SECRET).update(`kpair:${payload}`).digest('hex');
+  return `kpair.${payload}.${sig}`;
+};
+
+export const verifyKhataPairToken = (token) => {
+  if (!token || typeof token !== 'string' || !token.startsWith('kpair.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 5) return null;
+  const [, customerId, expiresAtStr, nonce, sig] = parts;
+  const expiresAt = parseInt(expiresAtStr, 10);
+  if (!customerId || !nonce || isNaN(expiresAt) || Date.now() > expiresAt) return null;
+
+  const payload = `${customerId}.${expiresAtStr}.${nonce}`;
+  const expectedSig = crypto.createHmac('sha256', KHATA_PAIR_SECRET).update(`kpair:${payload}`).digest('hex');
+  const bufSig = Buffer.from(sig);
+  const bufExpected = Buffer.from(expectedSig);
+  if (bufSig.length !== bufExpected.length || !crypto.timingSafeEqual(bufSig, bufExpected)) return null;
+  return { customerId, expiresAt, nonce };
 };
 
 export default verifyManagerPin;

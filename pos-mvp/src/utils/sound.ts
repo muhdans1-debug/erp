@@ -7,10 +7,13 @@
  */
 
 import {
-  THANK_YOU_SALE_B64,
-  THANK_YOU_KHATA_B64,
-  THANK_YOU_ASKAR_B64,
-} from './audioAssets';
+  speakWelcome,
+  speakThankYou,
+  armAudioKeepWarm,
+  type VoiceCustomerRef
+} from './voiceEngine';
+
+export { armAudioKeepWarm };
 
 let sharedAudioCtx: AudioContext | null = null;
 let lastChimeTime = 0;
@@ -89,45 +92,32 @@ export function playNfcChime(force = false) {
 
     const t0 = ctx.currentTime;
 
-    // Tone 1: 1568 Hz (G6)
+    // Tone 1: 1568 Hz (G6) — crisp 35ms pip
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.type = 'sine';
     osc1.frequency.setValueAtTime(1567.98, t0);
     gain1.gain.setValueAtTime(0.001, t0);
-    gain1.gain.exponentialRampToValueAtTime(0.35, t0 + 0.015);
-    gain1.gain.exponentialRampToValueAtTime(0.05, t0 + 0.08);
+    gain1.gain.exponentialRampToValueAtTime(0.32, t0 + 0.008);
+    gain1.gain.exponentialRampToValueAtTime(0.02, t0 + 0.042);
     osc1.connect(gain1);
     gain1.connect(ctx.destination);
     osc1.start(t0);
-    osc1.stop(t0 + 0.08);
+    osc1.stop(t0 + 0.045);
 
-    // Tone 2: 2093 Hz (C7) - Crystal clear payment card tap chime
+    // Tone 2: 2093 Hz (C7) — rapid 55ms sparkle finish so instant voice begins cleanly at <25ms
     const osc2 = ctx.createOscillator();
     const gain2 = ctx.createGain();
-    const t1 = t0 + 0.07;
+    const t1 = t0 + 0.028;
     osc2.type = 'sine';
     osc2.frequency.setValueAtTime(2093.00, t1);
     gain2.gain.setValueAtTime(0.001, t1);
-    gain2.gain.exponentialRampToValueAtTime(0.40, t1 + 0.02);
-    gain2.gain.exponentialRampToValueAtTime(0.0001, t1 + 0.18);
+    gain2.gain.exponentialRampToValueAtTime(0.36, t1 + 0.01);
+    gain2.gain.exponentialRampToValueAtTime(0.0001, t1 + 0.065);
     osc2.connect(gain2);
     gain2.connect(ctx.destination);
     osc2.start(t1);
-    osc2.stop(t1 + 0.18);
-
-    // Harmonic shimmer overtone: 3136 Hz (adds rich acoustic presence)
-    const osc3 = ctx.createOscillator();
-    const gain3 = ctx.createGain();
-    osc3.type = 'triangle';
-    osc3.frequency.setValueAtTime(3135.96, t1);
-    gain3.gain.setValueAtTime(0.001, t1);
-    gain3.gain.exponentialRampToValueAtTime(0.08, t1 + 0.02);
-    gain3.gain.exponentialRampToValueAtTime(0.0001, t1 + 0.14);
-    osc3.connect(gain3);
-    gain3.connect(ctx.destination);
-    osc3.start(t1);
-    osc3.stop(t1 + 0.14);
+    osc2.stop(t1 + 0.07);
   } catch (err) {
     console.warn('Could not play NFC audio chime:', err);
   }
@@ -227,30 +217,6 @@ export function playPaymentSuccessChime() {
   }
 }
 
-// Pre-cached audio elements for zero-latency studio playback
-let cachedSaleAudio: HTMLAudioElement | null = null;
-let cachedKhataAudio: HTMLAudioElement | null = null;
-let cachedAskarAudio: HTMLAudioElement | null = null;
-
-function getCachedAudio(type: 'SALE' | 'KHATA_PAYMENT' | 'ASKAR'): HTMLAudioElement | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    if (type === 'SALE') {
-      if (!cachedSaleAudio) cachedSaleAudio = new Audio(THANK_YOU_SALE_B64);
-      return cachedSaleAudio;
-    }
-    if (type === 'KHATA_PAYMENT') {
-      if (!cachedKhataAudio) cachedKhataAudio = new Audio(THANK_YOU_KHATA_B64);
-      return cachedKhataAudio;
-    }
-    if (type === 'ASKAR') {
-      if (!cachedAskarAudio) cachedAskarAudio = new Audio(THANK_YOU_ASKAR_B64);
-      return cachedAskarAudio;
-    }
-  } catch (_) {}
-  return null;
-}
-
 /**
  * Select the highest quality natural/human voice from available SpeechSynthesis voices.
  */
@@ -325,9 +291,17 @@ function speakWithTts(phrase: string) {
  * - Layer 2: Broadcast-quality neural studio voice (embedded base64, 100% offline)
  * - Layer 3: Intelligent Web Speech Synthesis fallback (with optimized voice selection)
  */
+export function playWelcomeVoice(
+  customer?: VoiceCustomerRef | null,
+  options?: { delayMs?: number; ignoreCooldown?: boolean }
+) {
+  return speakWelcome(customer, options);
+}
+
 export function playThankYouVoice(
   type: 'SALE' | 'KHATA_PAYMENT' | 'ASKAR' = 'SALE',
-  customPhrase?: string
+  customPhrase?: string,
+  customer?: VoiceCustomerRef | null
 ) {
   const now = Date.now();
   if (now - lastVoiceTime < 1000) {
@@ -338,39 +312,19 @@ export function playThankYouVoice(
   // 1. Instant luxury transaction chime
   playPaymentSuccessChime();
 
-  // 2. If a custom phrase is provided, speak it directly with tuned TTS
+  // 2. If an explicit custom phrase was requested, speak it directly
   if (customPhrase) {
     setTimeout(() => speakWithTts(customPhrase), 140);
     return;
   }
 
-  // 3. Play studio neural voice
-  try {
-    const audio = getCachedAudio(type);
-    if (audio) {
-      audio.currentTime = 0;
-      audio.volume = 1.0;
-      // Stagger slightly (140ms) after chime start for a seamless acoustic finish
-      setTimeout(() => {
-        audio.play().catch((playErr) => {
-          console.warn('Studio audio playback blocked, using TTS fallback:', playErr);
-          const fallback = type === 'KHATA_PAYMENT'
-            ? 'Thank you! Payment received.'
-            : (type === 'ASKAR' ? 'Thank you for shopping at Layali. Have a great day!' : 'Thank you! Have a great day.');
-          speakWithTts(fallback);
-        });
-      }, 140);
-      return;
-    }
-  } catch (err) {
-    console.warn('Error initiating studio audio:', err);
-  }
-
-  // 4. Fallback to Web Speech Synthesis if audio tag unavailable
-  const fallback = type === 'KHATA_PAYMENT'
-    ? 'Thank you! Payment received.'
-    : (type === 'ASKAR' ? 'Thank you for shopping at Layali. Have a great day!' : 'Thank you! Have a great day.');
-  setTimeout(() => speakWithTts(fallback), 140);
+  // 3. Orchestrate Neerja Neural human voice via unified voiceEngine (rush velocity governor selects 45ms/90ms)
+  speakThankYou({ type, customer, ignoreDebounce: true }).catch(() => {
+    const fallback = type === 'KHATA_PAYMENT'
+      ? 'Thank you! Payment received.'
+      : (type === 'ASKAR' ? 'Thank you for shopping at Layali. Have a great day!' : 'Thank you! Have a great day.');
+    speakWithTts(fallback);
+  });
 }
 
 export const playNfcSound = playNfcChime;
@@ -383,4 +337,5 @@ if (typeof window !== 'undefined') {
   (window as any).playBarcodeBeep = playBarcodeBeep;
   (window as any).playPaymentSuccessChime = playPaymentSuccessChime;
   (window as any).playThankYouVoice = playThankYouVoice;
+  (window as any).playWelcomeVoice = playWelcomeVoice;
 }

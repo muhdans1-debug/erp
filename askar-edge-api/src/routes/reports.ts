@@ -349,17 +349,29 @@ reportsRouter.get('/pnl', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILO
 
     const grossProfit = totalRevenue - totalCogs;
 
-    // 3. Fetch Expenses
-    const expensesRes = await db.execute({
-      sql: `SELECT id, amount, type, category, description, createdAt FROM Expense 
-            WHERE (createdAt >= ? OR datetime(createdAt) >= datetime(?))
-            ORDER BY createdAt DESC`,
-      args: [startIso, startIso]
-    });
-    const expenses = expensesRes.rows || [];
+    // 3. Fetch Expenses (including bill photo proof & owner approval state)
+    let expenses: any[] = [];
+    try {
+      const expensesRes = await db.execute({
+        sql: `SELECT id, amount, vatPaid, type, category, description, recordedBy, receiptPhotoUrl, billImageRef, supplierName, approvedBy, approvedAt, createdAt FROM Expense
+              WHERE (createdAt >= ? OR datetime(createdAt) >= datetime(?))
+              ORDER BY createdAt DESC`,
+        args: [startIso, startIso]
+      });
+      expenses = expensesRes.rows || [];
+    } catch {
+      const fallbackRes = await db.execute({
+        sql: `SELECT id, amount, type, category, description, createdAt FROM Expense
+              WHERE (createdAt >= ? OR datetime(createdAt) >= datetime(?))
+              ORDER BY createdAt DESC`,
+        args: [startIso, startIso]
+      });
+      expenses = fallbackRes.rows || [];
+    }
 
     let businessExpenses = 0;
     let personalWithdrawals = 0;
+    let pendingBillsCount = 0;
 
     expenses.forEach((exp: any) => {
       const amt = Number(exp.amount) || 0;
@@ -367,6 +379,9 @@ reportsRouter.get('/pnl', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILO
         personalWithdrawals += amt;
       } else {
         businessExpenses += amt;
+      }
+      if ((exp.receiptPhotoUrl || exp.billImageRef) && !exp.approvedAt) {
+        pendingBillsCount += 1;
       }
     });
 
@@ -385,7 +400,8 @@ reportsRouter.get('/pnl', requirePlanFeature('nbrVatAndLivePnl', 'PLAN3_AUTOPILO
         personalWithdrawals: Number(personalWithdrawals.toFixed(3)),
         netRetainedCash: Number(netRetainedCash.toFixed(3)),
         expensesCount: expenses.length,
-        recentExpenses: expenses.slice(0, 20)
+        pendingBillsCount,
+        recentExpenses: expenses.slice(0, 50)
       }
     });
   } catch (err: any) {

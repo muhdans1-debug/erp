@@ -1,7 +1,33 @@
 import { useState, useRef } from 'react';
-import { MinusCircle, X, Banknote, ShieldAlert, CheckCircle2, Camera, Truck, Trash2 } from 'lucide-react';
+import { MinusCircle, X, Banknote, ShieldAlert, CheckCircle2, Camera, Truck, Trash2, Printer as PrinterIcon, History, Plus } from 'lucide-react';
 import { kickCashDrawer } from '../services/cashDrawerService';
 import { getResilientApiCandidates, DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
+import { printExpenseVoucher, type ExpenseVoucherPrintProps } from '../utils/printer';
+
+const EXPENSE_AUTOPRINT_KEY = 'pos_expense_autoprint';
+const RECENT_VOUCHERS_KEY = 'pos_recent_expense_vouchers';
+
+function loadRecentExpenseVouchers(): ExpenseVoucherPrintProps[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(RECENT_VOUCHERS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.slice(0, 10) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentExpenseVoucher(voucher: ExpenseVoucherPrintProps): ExpenseVoucherPrintProps[] {
+  const existing = loadRecentExpenseVouchers().filter((v) => v.voucherNo !== voucher.voucherNo);
+  const next = [voucher, ...existing].slice(0, 10);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(RECENT_VOUCHERS_KEY, JSON.stringify(next));
+    } catch { }
+  }
+  return next;
+}
 
 interface CashOutModalProps {
   onClose: () => void;
@@ -67,6 +93,53 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
 
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [autoPrint, setAutoPrint] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem(EXPENSE_AUTOPRINT_KEY) !== 'false';
+  });
+  const [recordedVoucher, setRecordedVoucher] = useState<ExpenseVoucherPrintProps | null>(null);
+  const [printStatus, setPrintStatus] = useState<'idle' | 'printing' | 'printed' | 'off' | 'failed'>('idle');
+  const [showRecentList, setShowRecentList] = useState(false);
+  const [recentVouchers, setRecentVouchers] = useState<ExpenseVoucherPrintProps[]>(() => loadRecentExpenseVouchers());
+
+  const handleToggleAutoPrint = () => {
+    const next = !autoPrint;
+    setAutoPrint(next);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(EXPENSE_AUTOPRINT_KEY, next ? 'true' : 'false');
+      } catch { }
+    }
+  };
+
+  const triggerVoucherPrint = async (voucher: ExpenseVoucherPrintProps) => {
+    setPrintStatus('printing');
+    try {
+      const ok = await printExpenseVoucher(voucher);
+      setPrintStatus(ok ? 'printed' : 'failed');
+    } catch {
+      setPrintStatus('failed');
+    }
+  };
+
+  const handleResetForAnother = () => {
+    setRecordedVoucher(null);
+    setPrintStatus('idle');
+    setFeedback(null);
+    setPaidVanDriver(false);
+    setBillPhotoDataUrl('');
+    setBillPhotoName('');
+    setBillPhotoRefText('');
+    if (photoInputRef.current) photoInputRef.current.value = '';
+    setFormData({
+      type: 'BUSINESS',
+      category: 'RENT',
+      amount: '',
+      vatPaid: '',
+      description: '',
+      recordedBy: activeCashier
+    });
+  };
 
   const handleToggleVanDriver = () => {
     const next = !paidVanDriver;
@@ -147,6 +220,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
       ].filter((v, i, a): v is string => Boolean(v && v.trim()) && a.indexOf(v) === i);
 
       let saved = false;
+      let savedExpenseData: any = null;
       let lastError = '';
 
       for (const rawBase of candidates) {
@@ -163,6 +237,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
             const data = await res.json().catch(() => ({}));
             if (data.success || data.expense || data.id) {
               saved = true;
+              savedExpenseData = data.expense || data;
               break;
             }
           } else {
@@ -180,11 +255,35 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
         // ⚡ Pop cash drawer so cashier/manager can physically extract cash
         kickCashDrawer().catch((err) => console.warn('CashOut drawer kick error:', err));
 
-        setFeedback({ type: 'success', message: `Expense of BD ${numAmount.toFixed(3)} recorded! Cash drawer balance adjusted.` });
+        const rawId = String(savedExpenseData?.id || '').trim();
+        const voucherNo = rawId
+          ? `EXP-${rawId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8).toUpperCase()}`
+          : `EXP-${Date.now().toString(36).toUpperCase().slice(-8)}`;
+
+        const voucher: ExpenseVoucherPrintProps = {
+          voucherNo,
+          type: formData.type,
+          category: formData.category,
+          paidVanDriver,
+          amount: numAmount,
+          vatPaid: Number(parsedVat.toFixed(3)),
+          description: payload.description ? String(payload.description).trim() : null,
+          recordedBy: formData.recordedBy,
+          billRef: billPhotoRefText.trim() || null,
+          hasBillPhoto: Boolean(billPhotoDataUrl || billPhotoRefText.trim()),
+          date: savedExpenseData?.createdAt || new Date().toISOString()
+        };
+
+        setRecentVouchers(saveRecentExpenseVoucher(voucher));
+        setRecordedVoucher(voucher);
+        setFeedback({ type: 'success', message: `Expense of BD ${numAmount.toFixed(3)} recorded (${voucherNo})!` });
         if (onExpenseRecorded) onExpenseRecorded();
-        setTimeout(() => {
-          onClose();
-        }, 800);
+
+        if (autoPrint) {
+          void triggerVoucherPrint(voucher);
+        } else {
+          setPrintStatus('off');
+        }
       } else {
         setFeedback({
           type: 'error',
@@ -215,12 +314,28 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
               <p className="text-[11px] text-[#adb5bd]">Register 01 • Instant Till Deduction</p>
             </div>
           </div>
-          <button 
-            onClick={onClose} 
-            className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-          >
-            <X size={18}/>
-          </button>
+          <div className="flex items-center gap-2">
+            {!recordedVoucher && recentVouchers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowRecentList((prev) => !prev)}
+                className={`h-9 px-3 rounded-xl border text-xs font-black flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showRecentList
+                    ? 'bg-[#f8f9fa] text-black border-[#f8f9fa]'
+                    : 'bg-[#221f21] hover:bg-[#2d292c] border-[#383336] text-[#f8f9fa]'
+                }`}
+              >
+                <History size={14} />
+                <span>{showRecentList ? 'New Cash Out' : `Recent (${recentVouchers.length})`}</span>
+              </button>
+            )}
+            <button 
+              onClick={onClose} 
+              className="w-9 h-9 rounded-xl bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X size={18}/>
+            </button>
+          </div>
         </div>
 
         {feedback && (
@@ -230,6 +345,141 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
           </div>
         )}
 
+        {recordedVoucher ? (
+          <div className="p-5 space-y-4 overflow-y-auto">
+            <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="px-2.5 py-1 rounded-lg bg-black/50 border border-emerald-400/30 text-emerald-300 text-xs font-black font-mono">
+                  {recordedVoucher.voucherNo}
+                </span>
+                <span className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase ${
+                  recordedVoucher.type === 'PERSONAL'
+                    ? 'bg-sky-500/20 text-sky-200 border border-sky-400/40'
+                    : recordedVoucher.paidVanDriver
+                      ? 'bg-amber-400 text-black'
+                      : 'bg-[#221f21] text-[#f8f9fa] border border-[#383336]'
+                }`}>
+                  {recordedVoucher.type === 'PERSONAL'
+                    ? 'PERSONAL DRAW'
+                    : recordedVoucher.paidVanDriver
+                      ? 'PAID VAN DRIVER'
+                      : recordedVoucher.category}
+                </span>
+              </div>
+
+              <div className="flex items-baseline justify-between pt-1">
+                <span className="text-xs font-bold text-[#adb5bd] uppercase tracking-wider">Cash Taken From Drawer</span>
+                <span className="text-3xl font-black font-mono text-white">BD {recordedVoucher.amount.toFixed(3)}</span>
+              </div>
+
+              {recordedVoucher.description && (
+                <p className="text-xs text-[#ced4da] bg-black/30 rounded-lg px-3 py-2 border border-[#2b272a]">
+                  {recordedVoucher.description}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between text-xs pt-1 border-t border-emerald-500/20">
+                <span className="text-[#adb5bd]">Voucher Print Status</span>
+                <span className={`font-black ${
+                  printStatus === 'printed'
+                    ? 'text-emerald-300'
+                    : printStatus === 'printing'
+                      ? 'text-amber-300'
+                      : printStatus === 'failed'
+                        ? 'text-rose-300'
+                        : 'text-[#adb5bd]'
+                }`}>
+                  {printStatus === 'printing' && 'Printing Voucher...'}
+                  {printStatus === 'printed' && 'Voucher Sent to Printer'}
+                  {printStatus === 'off' && 'Auto-Print Off'}
+                  {printStatus === 'failed' && 'Printer Unavailable (Tap Print Below)'}
+                  {printStatus === 'idle' && 'Ready'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void triggerVoucherPrint({ ...recordedVoucher, isReprint: printStatus === 'printed' })}
+                disabled={printStatus === 'printing'}
+                className="w-full h-13 bg-[#f8f9fa] hover:bg-white text-black font-black text-sm rounded-xl flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <PrinterIcon size={18} />
+                <span>{printStatus === 'printed' ? 'Print Voucher Again' : 'Print Cash-Out Voucher'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleResetForAnother}
+                  className="h-12 bg-[#161416] hover:bg-[#221f21] border border-[#383336] text-[#f8f9fa] font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={16} />
+                  <span>Record Another</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-12 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 size={16} />
+                  <span>Done</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : showRecentList ? (
+          <div className="p-5 space-y-3 overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-black uppercase tracking-wider text-[#adb5bd]">
+                Recent Cash-Out Vouchers (Last {recentVouchers.length})
+              </h4>
+              <button
+                type="button"
+                onClick={() => setShowRecentList(false)}
+                className="text-xs font-bold text-[#f8f9fa] underline cursor-pointer"
+              >
+                Back to Form
+              </button>
+            </div>
+            <div className="space-y-2">
+              {recentVouchers.map((v) => {
+                const timeStr = v.date ? new Date(v.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                return (
+                  <div
+                    key={v.voucherNo || `${v.date}-${v.amount}`}
+                    className="p-3 rounded-xl bg-[#161416] border border-[#2b272a] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-black font-mono text-white">{v.voucherNo}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-[#221f21] text-[10px] font-black text-[#ced4da]">
+                          {v.paidVanDriver ? `${v.category} • VAN` : v.category}
+                        </span>
+                        {timeStr && <span className="text-[10px] text-[#adb5bd] font-mono">{timeStr}</span>}
+                      </div>
+                      <div className="text-xs text-[#adb5bd] truncate mt-0.5">
+                        {v.description || (v.type === 'PERSONAL' ? 'Owner Draw / Personal' : 'Shop Drawer Payout')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-sm font-black font-mono text-white">BD {Number(v.amount || 0).toFixed(3)}</span>
+                      <button
+                        type="button"
+                        onClick={() => void printExpenseVoucher({ ...v, isReprint: true })}
+                        className="px-3 py-2 rounded-lg bg-[#f8f9fa] hover:bg-white text-black text-xs font-black flex items-center gap-1 cursor-pointer"
+                      >
+                        <PrinterIcon size={13} />
+                        <span>Reprint</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
           {/* Paid Van Driver Quick Mode */}
           <button
@@ -447,6 +697,25 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
             />
           </div>
 
+          {/* Auto-Print Voucher Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleAutoPrint}
+            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+              autoPrint
+                ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                : 'bg-[#161416] border-[#2b272a] text-[#adb5bd]'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <PrinterIcon size={15} />
+              <span className="text-xs font-black">Auto-Print Elder-Bold 58mm Voucher</span>
+            </div>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-black font-mono ${autoPrint ? 'bg-emerald-400 text-black' : 'bg-[#221f21] text-[#adb5bd]'}`}>
+              {autoPrint ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
           {/* Submit Button */}
           <button 
             type="submit" 
@@ -457,6 +726,7 @@ export default function CashOutModal({ onClose, apiBase: propApiBase, onExpenseR
             <span>{loading ? 'Recording...' : 'Take Cash from Drawer'}</span>
           </button>
         </form>
+        )}
       </div>
     </div>
   );

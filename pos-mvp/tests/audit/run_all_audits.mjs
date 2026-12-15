@@ -20,7 +20,7 @@ async function runMasterAudit() {
   console.log('\n========================================================================');
   console.log('🚀 ASKAR POS & ERP ENTERPRISE CONTINUOUS AUDIT & VERIFICATION SUITE');
   console.log('   Timestamp:', new Date().toISOString());
-  console.log('   Target Node: http://127.0.0.1:3000 (Local Sunmi Edge Master)');
+  console.log('   Target Node:', process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000');
   console.log('========================================================================\n');
 
   const testSuites = [

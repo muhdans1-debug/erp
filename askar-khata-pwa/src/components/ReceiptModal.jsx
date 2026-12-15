@@ -15,7 +15,7 @@ export default function ReceiptModal({ isOpen, onClose, invoice, lang = 'en' }) 
   const cashierName = invoice.cashierName || invoice.employeeId || 'Register 01';
   const terminalId = invoice.terminalId || 'T1';
   const customerName = invoice.customerName || invoice.name || 'Valued Customer';
-  const paymentType = invoice.paymentType || invoice.paymentMode || 'STORE CREDIT (KHATA)';
+  const paymentType = invoice.paymentType || invoice.paymentMode || 'STORE MEMBER TAB (KHATA)';
   const dateStr = invoice.createdAt || invoice.timestamp || new Date().toISOString();
 
   let formattedDate = '';

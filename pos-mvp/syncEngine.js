@@ -75,11 +75,14 @@ export const syncNow = async () => {
       });
 
       if (pushRes.ok) {
-        await db.transaction(async (tx) => {
-          for (const sale of payload) {
-            await tx.orm.Sale.where({ id: sale.id }).update({ syncStatus: 'SYNCED' });
-          }
-        });
+        const syncedIds = payload.map((s) => s.id).filter(Boolean);
+        if (syncedIds.length > 0) {
+          const ph = syncedIds.map(() => '?').join(',');
+          await db.execute({
+            sql: `UPDATE Sale SET syncStatus = 'SYNCED' WHERE id IN (${ph})`,
+            args: syncedIds
+          });
+        }
         result.salesPushed = payload.length;
         console.log(`[SyncEngine] Successfully synced ${payload.length} sales to master.`);
       }
@@ -105,14 +108,24 @@ export const syncNow = async () => {
       const incomingProducts = data.products || [];
 
       if (incomingProducts.length > 0) {
+        const incomingIds = [...new Set(incomingProducts.map((p) => p.id).filter(Boolean))];
+        const existingIdSet = new Set();
+        if (incomingIds.length > 0) {
+          const ph = incomingIds.map(() => '?').join(',');
+          const exRes = await db.execute({
+            sql: `SELECT id FROM Product WHERE id IN (${ph})`,
+            args: incomingIds
+          });
+          for (const r of exRes.rows || []) existingIdSet.add(r.id);
+        }
+
         await db.transaction(async (tx) => {
           for (const prod of incomingProducts) {
-            const existing = await tx.orm.Product.where({ id: prod.id }).all().first();
             const record = {
               ...prod,
               updatedAt: prod.updatedAt ? new Date(prod.updatedAt) : new Date()
             };
-            if (existing) {
+            if (existingIdSet.has(prod.id)) {
               await tx.orm.Product.where({ id: prod.id }).update(record);
             } else {
               await tx.orm.Product.create(record);
@@ -143,11 +156,14 @@ export const syncNow = async () => {
       });
 
       if (pushLedgerRes.ok) {
-        await db.transaction(async (tx) => {
-          for (const entry of pendingLedger) {
-            await tx.orm.KhataLedger.where({ id: entry.id }).update({ syncStatus: 'SYNCED' });
-          }
-        });
+        const ledgerIds = pendingLedger.map((e) => e.id).filter(Boolean);
+        if (ledgerIds.length > 0) {
+          const ph = ledgerIds.map(() => '?').join(',');
+          await db.execute({
+            sql: `UPDATE KhataLedger SET syncStatus = 'SYNCED' WHERE id IN (${ph})`,
+            args: ledgerIds
+          });
+        }
         result.ledgerPushed = pendingLedger.length;
         console.log(`[SyncEngine] Successfully pushed ${pendingLedger.length} ledger events to master.`);
       }

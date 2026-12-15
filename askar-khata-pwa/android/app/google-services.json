@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "740185121122",
+    "project_id": "layali-khata",
+    "storage_bucket": "layali-khata.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:740185121122:android:c58889aa6033f129db4c3b",
+        "android_client_info": {
+          "package_name": "bh.layali.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDtGrTcSkZnbIaD_4FUn-oVfaSO8Dda6oM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

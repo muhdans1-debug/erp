@@ -25,10 +25,24 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
 
-                <!-- Kiosk Mode / Default Launcher triggers -->
-                <category android:name="android.intent.category.HOME" />
+            <!-- Deep linking & App Links for Khata Customer Direct Open -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="askar-khata-pwa.vercel.app" android:pathPrefix="/tab" />
+                <data android:scheme="https" android:host="askar-khata-pwa.vercel.app" android:pathPrefix="/statement" />
+                <data android:scheme="https" android:host="askar-khata-pwa.vercel.app" android:pathPrefix="/khata" />
+                <data android:scheme="https" android:host="askar-khata-pwa.vercel.app" android:pathPrefix="/customer" />
+                <data android:scheme="https" android:host="askar-khata-pwa.vercel.app" android:pathPrefix="/pay" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="khata" />
             </intent-filter>
 
         </activity>
@@ -51,6 +65,7 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.VIBRATE" />

@@ -272,6 +272,16 @@ export function isSessionVerified(customerId) {
  */
 export function createReceiptDeviceToken(customerId) {
   if (!customerId) return null;
+  try {
+    const existing =
+      localStorage.getItem(`khata_device_token_${customerId}`) ||
+      localStorage.getItem('khata_device_token') ||
+      '';
+    if (existing.startsWith('khata_tok.')) {
+      markSessionVerified(customerId);
+      return existing;
+    }
+  } catch {}
   const cryptoObj = (typeof window !== 'undefined' && window.crypto) || globalThis.crypto;
   const bytes = new Uint8Array(24);
   if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
@@ -313,11 +323,10 @@ export function isDeviceAuthorized(customerId) {
  */
 export function getDeviceAuthHeaders(customerId) {
   if (!customerId || typeof localStorage === 'undefined') return {};
-  const token = localStorage.getItem(`khata_device_token_${customerId}`) || '';
+  const token = localStorage.getItem(`khata_device_token_${customerId}`);
   const isPhoneLocked = localStorage.getItem(`khata_phone_lock_enabled_${customerId}`) === 'true';
-  return {
-    'x-khata-device-token': token,
-    'x-khata-customer-id': customerId,
-    ...(isPhoneLocked ? { 'x-khata-phone-locked': 'true' } : {})
-  };
+  const headers = {};
+  if (token) headers['x-khata-device-token'] = token;
+  if (isPhoneLocked) headers['x-khata-phone-locked'] = 'true';
+  return headers;
 }

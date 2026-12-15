@@ -73,18 +73,21 @@ async function runE2E() {
     await page.locator('button', { hasText: 'Biscuits .050' }).first().waitFor({ state: 'visible', timeout: 15000 });
     await page.waitForTimeout(400);
 
-    // 2. Multi-Cart + Multi-NFC Auto-Park / Resume & Finger-Scroll Bar
+    // 2. Stay-Put Multi-Cart + Multi-NFC Resolution & Manual Switch Bar
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('sunmi-nfc-scan', { detail: { nfcId: '04D5D532D72A81' } })));
     await page.waitForTimeout(450);
     await page.locator('button', { hasText: 'Biscuits .050' }).first().click();
 
+    // Tapping a second card during active checkout parks/creates Cart 2 WITHOUT stealing focus from Cart 1
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('sunmi-nfc-scan', { detail: { nfcId: '049D8932D72A81' } })));
     await page.waitForTimeout(450);
-    await page.locator('button', { hasText: 'Cake 100' }).first().click();
+    assert.strictEqual((await page.locator('[role="tab"]').count()) >= 2, true, 'Expected >= 2 tabs in multi-cart strip');
+    await page.locator('[role="tab"][aria-selected="true"]', { hasText: /Anees/i }).waitFor({ state: 'visible', timeout: 3000 });
 
-    // Verify Cart 1 & Cart 2 tabs exist and tap Card 1 resumes Cart 1
-    assert.strictEqual((await page.locator('[role="tab"]').count()) >= 2, true, 'Expected 2 tabs in multi-cart strip');
-    await page.evaluate(() => window.dispatchEvent(new CustomEvent('sunmi-nfc-scan', { detail: { nfcId: '04D5D532D72A81' } })));
+    // Cashier switches manually when ready
+    await page.locator('[role="tab"]', { hasText: /RAJEESH NIC/i }).click();
+    await page.locator('button', { hasText: 'Cake 100' }).first().click();
+    await page.locator('[role="tab"]', { hasText: /Anees/i }).click();
     await page.locator('[role="tab"][aria-selected="true"]', { hasText: /Anees/i }).waitFor({ state: 'visible', timeout: 3000 });
 
     // 3. Dynamic Credit Account Allocation Verification

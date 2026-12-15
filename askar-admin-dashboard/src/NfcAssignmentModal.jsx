@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { getApiBaseUrl } from './utils/apiConfig';
 import {
   CreditCard, Users, User, Check, X, Search, Plus,
   Copy, CheckCheck, RefreshCw, AlertCircle, Sparkles, Building2, ShieldCheck
@@ -45,7 +46,7 @@ export default function NfcAssignmentModal({
   // Load Customers & Mess Groups from REST APIs
   const loadData = async () => {
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' ? `http://${window.location.hostname}:3000` : 'http://localhost:3000');
+      const backendUrl = getApiBaseUrl();
       // 1. Fetch all customers from unified Customer endpoint
       const custRes = await fetch(`${backendUrl}/api/customers`);
       if (custRes.ok) {
@@ -147,7 +148,7 @@ export default function NfcAssignmentModal({
 
     setIsSubmitting(true);
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' ? `http://${window.location.hostname}:3000` : 'http://localhost:3000');
+      const backendUrl = getApiBaseUrl();
       
       // If manager created a new customer on-the-fly
       if (showCreateQuickCustomer) {
@@ -236,7 +237,7 @@ export default function NfcAssignmentModal({
 
     setIsSubmitting(true);
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' ? `http://${window.location.hostname}:3000` : 'http://localhost:3000');
+      const backendUrl = getApiBaseUrl();
       let targetGroupId = selectedMessGroupId;
       let targetGroupName = '';
 

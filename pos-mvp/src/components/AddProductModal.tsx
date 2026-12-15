@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Save, X, Barcode, Truck, Percent, Scale, AlertCircle, RotateCcw, Search, RefreshCw } from 'lucide-react';
 import { db } from '../db';
 import { mapDbRowToProduct } from '../services/productMapper';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL } from '../utils/apiConfig';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates } from '../utils/apiConfig';
 import { getManagerPin } from '../utils/authUtils';
 import { safeUUID } from '../utils/idUtils';
 
@@ -112,13 +112,13 @@ export default function AddProductModal({ onClose, onSuccess, apiBase = 'http://
   };
 
   const getCandidateUrls = () => {
-    return [
+    return filterIsolatedApiCandidates([
       apiBase && !apiBase.includes('localhost') ? apiBase : null,
       getApiBaseUrl(),
       CLOUD_GATEWAY_URL,
       DEFAULT_EDGE_API_URL,
       LAN_SERVER_URL
-    ].filter((val, idx, arr): val is string => Boolean(val) && arr.indexOf(val) === idx);
+    ]);
   };
 
   useEffect(() => {

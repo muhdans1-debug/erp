@@ -39,6 +39,36 @@ public class MainActivity extends BridgeActivity {
 
     private long lastNfcScanTime = 0;
     private String lastNfcTag = "";
+    private String pendingDeepLink = null;
+
+    private void handleDeepLinkIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action)) {
+            android.net.Uri data = intent.getData();
+            if (data != null) {
+                pendingDeepLink = data.toString();
+                android.util.Log.i("MainActivity", "🔗 Deep Link Received: " + pendingDeepLink);
+                dispatchDeepLinkToWebView();
+            }
+        }
+    }
+
+    private void dispatchDeepLinkToWebView() {
+        if (pendingDeepLink == null) return;
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView != null) {
+            final String link = pendingDeepLink;
+            webView.post(() -> {
+                String escaped = link.replace("\\", "\\\\").replace("'", "\\'");
+                webView.evaluateJavascript(
+                    "window.__PENDING_DEEP_LINK__ = '" + escaped + "';" +
+                    "window.dispatchEvent(new CustomEvent('deepLinkOpen', { detail: { url: '" + escaped + "' } }));",
+                    null
+                );
+            });
+        }
+    }
 
     private synchronized boolean isDuplicateNfcScan(String tagUid) {
         long now = System.currentTimeMillis();
@@ -190,6 +220,20 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "Scanner receiver registration notice: " + e.getMessage());
         }
+
+        // Request POST_NOTIFICATIONS runtime permission on Android 13+ (API 33+)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 101);
+                }
+            } catch (Throwable e) {
+                android.util.Log.w("MainActivity", "Notification permission request notice: " + e.getMessage());
+            }
+        }
+
+        // Intercept initial Deep Link if opened via URL
+        handleDeepLinkIntent(getIntent());
     }
 
     private void configureSunmiScannerBroadcastMode() {
@@ -246,6 +290,7 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null) return;
+        handleDeepLinkIntent(intent);
         String action = intent.getAction();
         if (NfcAdapter.ACTION_TAG_DISCOVERED.equals(action)
                 || NfcAdapter.ACTION_TECH_DISCOVERED.equals(action)
@@ -310,6 +355,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (pendingDeepLink != null) {
+            dispatchDeepLinkToWebView();
+        }
         try {
             NfcAdapter nfcAdapter = NfcAdapter.getDefaultAdapter(this);
             if (nfcAdapter != null && nfcAdapter.isEnabled()) {

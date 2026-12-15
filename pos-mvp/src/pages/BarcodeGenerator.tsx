@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import RawBarcode from 'react-barcode';
 const Barcode = RawBarcode as any;
-import { Printer, Tag, Sparkles, RefreshCw, CheckCircle2, Scale } from 'lucide-react';
+import { Printer, Tag, Sparkles, RefreshCw, CheckCircle2, Scale, ArrowLeft } from 'lucide-react';
+import { getActiveStoreName } from '../utils/apiConfig';
 
 interface Product {
   id: string;
@@ -16,6 +17,7 @@ interface Product {
 
 interface BarcodeGeneratorProps {
   apiBase?: string;
+  onBackToPos?: () => void;
 }
 
 /**
@@ -60,13 +62,13 @@ export function generateScaleEan13(
   };
 }
 
-export default function BarcodeGenerator({ apiBase = 'http://localhost:3000' }: BarcodeGeneratorProps) {
+export default function BarcodeGenerator({ apiBase = 'http://localhost:3000', onBackToPos }: BarcodeGeneratorProps) {
   const [products, setProducts] = useState<Product[]>([]);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [stickerCount, setStickerCount] = useState<number>(24);
   const [labelFormat, setLabelFormat] = useState<'A4_SHEET' | 'THERMAL_ROLL' | 'SHELF_TALKER' | 'SCALE_STICKER'>('A4_SHEET');
   const [loading, setLoading] = useState<boolean>(true);
-  const [customText, setCustomText] = useState<string>('Layali Supermarket');
+  const [customText, setCustomText] = useState<string>(() => getActiveStoreName());
   const [includeStoreTag, setIncludeStoreTag] = useState<boolean>(true);
 
   // Scale Produce & Butchery Settings
@@ -137,8 +139,18 @@ export default function BarcodeGenerator({ apiBase = 'http://localhost:3000' }: 
     <div className="p-8 bg-slate-50 min-h-screen text-slate-900">
       {/* --- NON-PRINTABLE CONTROLS --- */}
       <div className="print:hidden max-w-4xl mx-auto bg-white p-6 rounded-2xl shadow-sm border border-slate-200 mb-8">
-        <div className="flex items-center justify-between pb-5 border-b border-slate-100 mb-6">
+        <div className="flex items-center justify-between pb-5 border-b border-slate-100 mb-6 gap-3 flex-wrap">
           <div className="flex items-center gap-3">
+            {onBackToPos && (
+              <button
+                type="button"
+                onClick={onBackToPos}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition cursor-pointer shrink-0"
+              >
+                <ArrowLeft size={15} />
+                <span>Back to POS</span>
+              </button>
+            )}
             <div className="w-10 h-10 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-600">
               <Tag size={22} />
             </div>

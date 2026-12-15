@@ -74,13 +74,16 @@ export function updateClockOffsetFromHeartbeat(serverEpoch: number): void {
  * Active SNTP Clock Synchronization across LAN / Cloud endpoints
  */
 export async function syncClockWithMasterServer(candidateUrls?: string[]): Promise<number> {
-  const candidates = candidateUrls || [
+  const { filterIsolatedApiCandidates, getApiBaseUrl } = await import('./apiConfig');
+  const raw = candidateUrls || [
+    getApiBaseUrl(),
     typeof window !== 'undefined' ? localStorage.getItem('master_server_url') : null,
     'http://localhost:3000',
-    'http://192.168.8.7:3000',
+    'http://192.168.8.45:3000',
     'https://askar-edge-api.askar.workers.dev',
     'https://askar-edge-api.layali-askar-pos.workers.dev'
-  ].filter(Boolean) as string[];
+  ];
+  const candidates = filterIsolatedApiCandidates(raw);
 
   for (const base of candidates) {
     try {

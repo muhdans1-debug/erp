@@ -1,6 +1,6 @@
 import assert from 'assert';
 
-const BASE_URL = 'http://127.0.0.1:3000';
+const BASE_URL = (process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const DEV_SECRET = process.env.DEV_SECRET || '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
 
 export async function run() {
@@ -149,6 +149,13 @@ export async function run() {
   // TEST 1.7: Duplicate Active Shift Conflict Defense (409)
   total++;
   try {
+    // Ensure a shift is already active first if starting on an idle snapshot DB
+    await fetch(`${BASE_URL}/api/shifts/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cashierName: 'Seed Shift Cashier', openingCash: 50.000 })
+    });
+
     const duplicateRes = await fetch(`${BASE_URL}/api/shifts/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -416,16 +423,16 @@ export async function run() {
 
     const authUtilsCode = getSrcFile('src/utils/authUtils.ts');
 
-    // Invariant: getManagerPin enforces askar_role === MANAGER
+    // Invariant: getManagerPin enforces isManagerRole(activeRole)
     assert.ok(
-      authUtilsCode.includes("activeRole !== 'MANAGER'"),
-      'getManagerPin must return empty string when active role is not MANAGER'
+      authUtilsCode.includes('!isManagerRole(activeRole)'),
+      'getManagerPin must return empty string when active role is not a manager role'
     );
 
-    // Invariant: verifyManagerPinAsync checks employee role === MANAGER
+    // Invariant: verifyManagerPinAsync checks employee role via isManagerRole
     assert.ok(
-      authUtilsCode.includes("data.employee?.role === 'MANAGER'"),
-      'verifyManagerPinAsync must strictly verify role is MANAGER'
+      authUtilsCode.includes('isManagerRole(data.employee?.role)'),
+      'verifyManagerPinAsync must strictly verify role via isManagerRole'
     );
 
     console.log('  ✅ [1.14] Terminal Role Isolation Invariant (Cashier Credential Non-Leakage): PASSED');

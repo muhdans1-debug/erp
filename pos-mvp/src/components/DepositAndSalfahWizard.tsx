@@ -8,12 +8,18 @@ import { Customer } from '../types/pos';
 import { 
   printCardDepositReceipt, 
   printCardDepositRefundVoucher, 
-  printCashAdvanceReceipt 
+  printCashAdvanceReceipt,
+  printKhataPaymentReceipt
 } from '../utils/printer';
+import { kickCashDrawer } from '../services/cashDrawerService';
+import { getResilientApiCandidates, DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
+
+const POS_API_KEY = '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
 
 export interface DepositAndSalfahWizardProps {
   isOpen: boolean;
   onClose: () => void;
+  apiBase?: string;
   customersList?: Customer[];
   initialCustomer?: Customer | null;
   initialMode?: 'SELECT' | 'DEPOSIT_COLLECT' | 'DEPOSIT_REFUND' | 'SALFAH_DISPENSE' | 'SALFAH_REPAY';
@@ -35,6 +41,7 @@ const PAYDAY_PRESETS = [25, 28, 30, 1];
 export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
   isOpen,
   onClose,
+  apiBase,
   customersList = [],
   initialCustomer = null,
   initialMode = 'SELECT',
@@ -46,18 +53,54 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [dynamicCustomers, setDynamicCustomers] = useState<Customer[]>(customersList || []);
 
+  const resilientFetchJson = async (path: string, init: RequestInit = {}): Promise<any> => {
+    const rawCandidates = getResilientApiCandidates();
+    const primary = apiBase && !apiBase.includes('askar-khata-pwa.vercel.app') ? apiBase : rawCandidates[0];
+    const candidates = [primary, ...rawCandidates, DEFAULT_EDGE_API_URL]
+      .map((u) => (u ? String(u).replace(/\/+$/, '') : ''))
+      .filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+
+    let lastErr: any = null;
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}${path}`, {
+          ...init,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-pos-client': 'store-pos',
+            'x-pos-key': POS_API_KEY,
+            ...(init.headers || {})
+          },
+          signal: AbortSignal.timeout(4500)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return data;
+        // Stop failover on explicit 4xx business logic rejections (400/404/409)
+        if (res.status >= 400 && res.status < 500 && res.status !== 404 && res.status !== 408 && res.status !== 429) {
+          throw new Error(data.error || data.message || `Request rejected (${res.status})`);
+        }
+        lastErr = new Error(data.error || data.message || `HTTP ${res.status}`);
+      } catch (err: any) {
+        if (err?.message && (err.message.includes('Cannot refund') || err.message.includes('Valid '))) {
+          throw err;
+        }
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('Could not reach POS or Cloud Edge server');
+  };
+
   useEffect(() => {
     if (customersList && customersList.length > 0) {
       setDynamicCustomers(customersList);
-    } else {
-      fetch('/api/khata/customers')
-        .then(r => r.json())
+    } else if (isOpen) {
+      resilientFetchJson('/api/khata/customers')
         .then(data => {
           if (data?.customers) setDynamicCustomers(data.customers);
         })
         .catch(() => {});
     }
-  }, [customersList]);
+  }, [customersList, isOpen]);
   
   // Track A: Deposit State
   const [cardType, setCardType] = useState<'PHYSICAL_NFC' | 'DIGITAL_PASS'>('PHYSICAL_NFC');
@@ -154,30 +197,23 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
       (c.cardUid && c.cardUid.toLowerCase().includes(q)) ||
       (c.cpr && c.cpr.includes(q))
     ).slice(0, 6);
-  }, [customersList, searchQuery]);
+  }, [dynamicCustomers, searchQuery]);
 
   if (!isOpen) return null;
 
-  // Helper to kick cash drawer
+  // Helper to kick cash drawer via unified Sunmi / USB service
   const kickDrawer = () => {
-    try {
-      if ((window as any).electronAPI?.kickCashDrawer) {
-        (window as any).electronAPI.kickCashDrawer();
-      } else if ((window as any).Capacitor?.isNativePlatform?.()) {
-        (window as any).SunmiPrinter?.openCashBox?.();
-      }
-    } catch (e) {
-      console.warn("Could not kick drawer automatically:", e);
-    }
+    kickCashDrawer().catch((e) => console.warn("Could not kick drawer automatically:", e));
   };
 
-  // Grocery Debt of selected customer (isolated from advance)
+  // Grocery Debt of selected customer (already isolated from cash_advance_balance on server)
   const groceryDebt = selectedCustomer 
-    ? Math.max(0, Number((selectedCustomer.currentBalance || 0) - (selectedCustomer.cash_advance_balance || 0)))
+    ? Math.max(0, Number((selectedCustomer as any).groceryBalance ?? selectedCustomer.currentBalance ?? 0))
     : 0;
 
   const currentDepositHeld = selectedCustomer ? Number(selectedCustomer.card_deposit_amount || 0) : 0;
   const currentSalfahOwed = selectedCustomer ? Number(selectedCustomer.cash_advance_balance || 0) : 0;
+  const hasAnyDebtBeforeRefund = groceryDebt > 0.001 || currentSalfahOwed > 0.001;
 
   // 1. Submit Collect / Bind Deposit
   const handleCollectDeposit = async () => {
@@ -193,17 +229,15 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/deposit/collect`, {
+      const data = await resilientFetchJson(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/deposit/collect`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
         body: JSON.stringify({
           amount: amountNum,
           cardType,
           cardUid: cardType === 'PHYSICAL_NFC' ? (cardUidInput.trim() || null) : null
         })
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to collect deposit');
       }
 
@@ -242,22 +276,24 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
       showToast?.(`Cannot refund: Customer has BD ${groceryDebt.toFixed(3)} unpaid grocery debt!`, 'error');
       return;
     }
+    if (currentSalfahOwed > 0.001) {
+      showToast?.(`Cannot refund: Customer has BD ${currentSalfahOwed.toFixed(3)} unpaid Salfah cash advance!`, 'error');
+      return;
+    }
 
     const deductionNum = isDamagedCard ? (parseFloat(damageDeduction) || 0) : 0;
     const netRefund = Math.max(0, currentDepositHeld - deductionNum);
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/deposit/refund`, {
+      const data = await resilientFetchJson(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/deposit/refund`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
         body: JSON.stringify({
           damageDeduction: deductionNum,
           damageReason: isDamagedCard ? damageReason : undefined
         })
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to process deposit refund');
       }
 
@@ -302,17 +338,15 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/cash-advance`, {
+      const data = await resilientFetchJson(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/cash-advance`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
         body: JSON.stringify({
           amount: amountNum,
           reason: salfahReason,
           payday_day_of_month: paydayDay
         })
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to dispense cash advance');
       }
 
@@ -353,9 +387,8 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/settle`, {
+      const data = await resilientFetchJson(`/api/customers/${encodeURIComponent(selectedCustomer.id)}/settle`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
         body: JSON.stringify({
           amount: amountNum,
           paymentMethod: repayMethod,
@@ -363,16 +396,28 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
           target: 'CASH_ADVANCE'
         })
       });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      if (!data.success) {
         throw new Error(data.error || 'Failed to settle cash advance');
       }
 
       if (repayMethod === 'CASH') kickDrawer();
 
+      const updatedAdv = Number(data.cash_advance_balance ?? Math.max(0, currentSalfahOwed - amountNum));
+      printKhataPaymentReceipt({
+        receiptNo: data.receiptNo || `SAL-${Date.now().toString().slice(-6)}`,
+        customerName: selectedCustomer.name,
+        customerPhone: selectedCustomer.phone,
+        walletTarget: 'Salfah Cash Advance',
+        previousBalance: currentSalfahOwed,
+        amountPaid: amountNum,
+        newBalance: updatedAdv,
+        paymentMethod: repayMethod,
+        cashierName: 'Cashier 1'
+      }).catch(() => {});
+
       setActionSuccess({
         title: `BD ${amountNum.toFixed(3)} Salfah Repaid via ${repayMethod}!`,
-        subtitle: `Customer advance balance cleared. New advance balance: BD ${Number(data.cash_advance_balance || 0).toFixed(3)}.`
+        subtitle: `Customer advance balance updated & receipt printed. New advance balance: BD ${updatedAdv.toFixed(3)}.`
       });
       onCustomerUpdated?.();
     } catch (err: any) {
@@ -768,27 +813,29 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
               <div className="space-y-2.5">
                 <div className="text-xs font-bold uppercase tracking-wider text-[#adb5bd]">Pre-Refund Audit:</div>
                 
-                {/* Check 1: Grocery Debt Check */}
+                {/* Check 1: Grocery + Salfah Debt Check */}
                 <div className={`p-3.5 rounded-xl border flex items-start gap-3 ${
-                  groceryDebt > 0.001 
+                  hasAnyDebtBeforeRefund 
                     ? 'bg-rose-500/10 border-rose-500/40 text-rose-200' 
                     : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
                 }`}>
-                  {groceryDebt > 0.001 ? (
+                  {hasAnyDebtBeforeRefund ? (
                     <AlertTriangle className="text-rose-400 shrink-0 mt-0.5" size={20} />
                   ) : (
                     <CheckCircle2 className="text-emerald-400 shrink-0 mt-0.5" size={20} />
                   )}
                   <div className="text-xs">
                     <div className="font-black text-[#f8f9fa]">
-                      {groceryDebt > 0.001 
-                        ? `Unsettled Grocery Debt: BD ${groceryDebt.toFixed(3)}` 
-                        : 'All Grocery Debt Cleared (0.000 BD)'}
+                      {groceryDebt > 0.001
+                        ? `Unsettled Grocery Debt: BD ${groceryDebt.toFixed(3)}`
+                        : currentSalfahOwed > 0.001
+                          ? `Unsettled Salfah Cash Advance: BD ${currentSalfahOwed.toFixed(3)}`
+                          : 'All Grocery & Salfah Debt Cleared (0.000 BD)'}
                     </div>
                     <div className="text-[#adb5bd] mt-0.5">
-                      {groceryDebt > 0.001 
-                        ? 'Under store policy, security deposit cannot be refunded while grocery credit is outstanding.'
-                        : 'Customer has zero outstanding grocery credit. 100% eligible for cash refund.'}
+                      {hasAnyDebtBeforeRefund
+                        ? 'Under store policy, security deposit cannot be refunded while grocery credit or Salfah cash advance is outstanding.'
+                        : 'Customer has zero outstanding grocery credit and zero Salfah advance. Eligible for cash refund.'}
                     </div>
                   </div>
                 </div>
@@ -879,7 +926,7 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
               {/* Big Action Button */}
               <button
                 type="button"
-                disabled={isSubmitting || !selectedCustomer || groceryDebt > 0.001 || currentDepositHeld <= 0}
+                disabled={isSubmitting || !selectedCustomer || hasAnyDebtBeforeRefund || currentDepositHeld <= 0}
                 onClick={handleRefundDeposit}
                 className="w-full py-4 px-6 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white rounded-xl font-black text-base flex items-center justify-center gap-3 transition-all cursor-pointer"
               >
@@ -890,8 +937,10 @@ export const DepositAndSalfahWizard: React.FC<DepositAndSalfahWizardProps> = ({
                     <Banknote size={22} />
                     <span>
                       {groceryDebt > 0.001 
-                        ? 'Settle Grocery Debt First' 
-                        : `Refund BD ${Math.max(0, currentDepositHeld - (isDamagedCard ? (parseFloat(damageDeduction) || 0) : 0)).toFixed(3)} Cash & Open Drawer`}
+                        ? 'Settle Grocery Debt First'
+                        : currentSalfahOwed > 0.001
+                          ? 'Repay Salfah Advance First'
+                          : `Refund BD ${Math.max(0, currentDepositHeld - (isDamagedCard ? (parseFloat(damageDeduction) || 0) : 0)).toFixed(3)} Cash & Open Drawer`}
                     </span>
                   </>
                 )}

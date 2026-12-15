@@ -3,9 +3,9 @@ import {
   Users, UserCheck, UserX, Plus, Edit2, Clock, AlertTriangle, 
   RefreshCw, Printer, FileText
 } from 'lucide-react';
-import { DEFAULT_EDGE_API_URL, getApiBaseUrl } from './utils/apiConfig';
+import { DEFAULT_EDGE_API_URL, getApiBaseUrl, getWebSocketUrl } from './utils/apiConfig';
 import { fetchShiftsAndEmployees } from './services/dataService';
-const printShiftCloseout = () => window.print();
+const printShiftCloseout = (_payload?: any) => window.print();
 
 interface Employee {
   id: string;
@@ -43,7 +43,7 @@ interface EmployeeShiftReconciliationProps {
 }
 
 export default function EmployeeShiftReconciliation({ apiBase }: EmployeeShiftReconciliationProps) {
-  // Resilient API base that binds dynamically to current hostname (e.g. 192.168.8.7:3000)
+  // Resilient API base that binds dynamically to current hostname (e.g. 192.168.8.45:3000)
   const resolvedApiBase = apiBase || getApiBaseUrl();
 
   const [activeSubTab, setActiveSubTab] = useState<'reconciliation' | 'employees'>('reconciliation');
@@ -154,14 +154,13 @@ export default function EmployeeShiftReconciliation({ apiBase }: EmployeeShiftRe
     loadData();
 
     // 2. Real-time RJ45 WebSocket Bridge Listener
-    const bridgeHost = typeof window !== 'undefined' ? (window.location.hostname || 'localhost') : 'localhost';
-    const bridgeUrl = `ws://${bridgeHost}:3000/ws`;
+    const bridgeUrl = getWebSocketUrl(resolvedApiBase);
     let ws: WebSocket | null = null;
     let reconnectTimer: any = null;
     let isUnmounted = false;
 
     const connectBridge = () => {
-      if (isUnmounted) return;
+      if (isUnmounted || !bridgeUrl) return;
       try {
         ws = new WebSocket(bridgeUrl);
         ws.onopen = () => {

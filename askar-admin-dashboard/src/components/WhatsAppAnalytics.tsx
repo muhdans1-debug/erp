@@ -272,21 +272,61 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
   };
 
   // Quick Action Template Dispatches
-  const handleSendTemplate = (type: 'ONBOARDING' | 'REMINDER' | 'RECEIPT') => {
+  const handleSendTemplate = async (type: 'ONBOARDING' | 'REMINDER' | 'RECEIPT') => {
     if (!activeChat) return;
-    const name = activeChat.customerName;
-    const bal = Number(activeChat.balance || 0).toFixed(3);
-    const pwaUrl = `https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(activeChat.customerId)}`;
-    const statementUrl = `https://askar-khata-pwa.vercel.app/statement/${encodeURIComponent(activeChat.customerId)}`;
 
-    let msg = '';
     if (type === 'ONBOARDING') {
-      msg = `🛒 *Layali Askar Coldstore*\n\nHello *${name}*,\nYour Khata grocery account is now ready!\n\n📱 *Open your digital card here:*\n${pwaUrl}\n\n• Check your daily purchases\n• Check your balance anytime\n• Pay easily with BenefitPay\n\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
-    } else if (type === 'REMINDER') {
-      msg = `📋 *Layali Askar Coldstore*\n\nHello *${name}*,\nReminder: Tomorrow is salary / payday.\n\n💰 *Total Bill Due:* *BD ${bal}*\n\n📄 *View Bill & Download PDF:*\n${statementUrl}\n\n📱 *Open Digital Card:*\n${pwaUrl}\n\nYou can pay at the counter or via BenefitPay.\nThank you!\n*Layali Askar Coldstore, Bahrain*`;
-    } else if (type === 'RECEIPT') {
-      msg = `✅ *Layali Askar Coldstore*\n\nHello *${name}*,\nWe have received your payment! Thank you for clearing your Khata account.\n\n📱 *View Updated Card:*\n${pwaUrl}\n\n*Layali Askar Coldstore, Bahrain*`;
+      setSendingCustom(true);
+      try {
+        const pin = getPin();
+        const res = await fetch(`${apiBase}/api/whatsapp/send-onboarding/${encodeURIComponent(activeChat.customerId)}?force=true`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+          body: JSON.stringify({ force: true })
+        }).then(r => r.json());
+
+        if (res?.success) {
+          showToast('✅ Official Meta Onboarding Template dispatched!');
+          await loadChatThread(activeChat.customerId);
+          fetchData(true);
+        } else {
+          alert(`Failed to send onboarding template: ${res?.error || 'Unknown error'}`);
+        }
+      } catch (err: any) {
+        alert(`Network error: ${err.message}`);
+      } finally {
+        setSendingCustom(false);
+      }
+      return;
     }
+
+    if (type === 'REMINDER') {
+      setSendingCustom(true);
+      try {
+        const pin = getPin();
+        const res = await fetch(`${apiBase}/api/whatsapp/send-pre-payday/${encodeURIComponent(activeChat.customerId)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin }
+        }).then(r => r.json());
+
+        if (res?.success) {
+          showToast('📋 Official WhatsApp Statement Reminder dispatched!');
+          await loadChatThread(activeChat.customerId);
+          fetchData(true);
+        } else {
+          alert(`Failed to send reminder: ${res?.error || 'Unknown error'}`);
+        }
+      } catch (err: any) {
+        alert(`Network error: ${err.message}`);
+      } finally {
+        setSendingCustom(false);
+      }
+      return;
+    }
+
+    const name = activeChat.customerName;
+    const pwaUrl = `https://askar-khata-pwa.vercel.app/tab/${encodeURIComponent(activeChat.customerId)}`;
+    let msg = `✅ *Layali Askar Coldstore*\n\nHello *${name}*,\nWe have received your payment! Thank you for clearing your Khata account.\n\n📱 *View Updated Card:*\n${pwaUrl}\n\n*Layali Askar Coldstore, Bahrain*`;
 
     handleSendCustomMessage(msg);
   };
@@ -531,11 +571,10 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
           <div className="flex items-center p-1 bg-slate-950 border border-slate-800 rounded-2xl shadow-inner">
             <button
               onClick={() => setViewMode('chat')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
-                viewMode === 'chat'
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${viewMode === 'chat'
                   ? 'bg-emerald-600 text-white shadow-md'
                   : 'text-slate-400 hover:text-white'
-              }`}
+                }`}
             >
               <MessageSquare size={14} />
               <span>WhatsApp Chat View</span>
@@ -546,11 +585,10 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
 
             <button
               onClick={() => setViewMode('table')}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${
-                viewMode === 'table'
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition ${viewMode === 'table'
                   ? 'bg-emerald-600 text-white shadow-md'
                   : 'text-slate-400 hover:text-white'
-              }`}
+                }`}
             >
               <FileText size={14} />
               <span>Analytics & Table</span>
@@ -576,7 +614,7 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
           </button>
 
           <button
-            onClick={handleOpenBatchModal}
+            onClick={() => handleOpenBatchModal()}
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white text-xs font-bold transition shadow-lg shadow-emerald-900/40 cursor-pointer active:scale-95 border border-emerald-400/30"
             title="Broadcast official digital Khata card via WhatsApp to all eligible customers"
           >
@@ -644,11 +682,10 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
                     <div
                       key={c.customerId}
                       onClick={() => setSelectedCustomerId(c.customerId)}
-                      className={`p-3.5 flex items-start gap-3 cursor-pointer transition ${
-                        isSelected
+                      className={`p-3.5 flex items-start gap-3 cursor-pointer transition ${isSelected
                           ? 'bg-[#2a3942]'
                           : 'hover:bg-[#202c33]/70'
-                      }`}
+                        }`}
                     >
                       {/* Avatar */}
                       <div className="relative flex-shrink-0">
@@ -774,11 +811,10 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
                           className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
                         >
                           <div
-                            className={`rounded-2xl px-4 py-2.5 max-w-[85%] md:max-w-[70%] shadow-md text-xs leading-relaxed space-y-1.5 ${
-                              isOutbound
+                            className={`rounded-2xl px-4 py-2.5 max-w-[85%] md:max-w-[70%] shadow-md text-xs leading-relaxed space-y-1.5 ${isOutbound
                                 ? 'bg-[#005c4b] text-white rounded-tr-none'
                                 : 'bg-[#202c33] text-slate-100 rounded-tl-none'
-                            }`}
+                              }`}
                           >
                             {/* Message Header tag */}
                             <div className="flex items-center justify-between text-[10px] opacity-75 font-semibold">
@@ -819,29 +855,57 @@ export function WhatsAppAnalytics({ apiBase, autoOpenBatchModal }: WhatsAppAnaly
                 </div>
 
                 {/* Quick Templates Bar */}
-                <div className="px-4 py-2 bg-[#202c33] border-t border-[#222e35] flex items-center gap-2 overflow-x-auto">
-                  <span className="text-[11px] font-bold text-slate-400 flex-shrink-0">Quick Actions:</span>
-                  <button
-                    onClick={() => handleSendTemplate('ONBOARDING')}
-                    disabled={sendingCustom}
-                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-emerald-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
+                <div className="px-4 py-2 bg-[#202c33] border-t border-[#222e35] flex items-center justify-between gap-2 overflow-x-auto">
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <span className="text-[11px] font-bold text-slate-400 flex-shrink-0">Official Templates:</span>
+                    <button
+                      onClick={() => handleSendTemplate('ONBOARDING')}
+                      disabled={sendingCustom}
+                      className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-emerald-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35] flex items-center gap-1"
+                      title="Sends official Meta template 'layali_onboarding' - reaches customer anytime outside 24h window"
+                    >
+                      <span>⚡ Official Digital Card Link</span>
+                    </button>
+                    <button
+                      onClick={() => handleSendTemplate('REMINDER')}
+                      disabled={sendingCustom}
+                      className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-amber-300 hover:text-white text-[11px] font-semibold transition border border-[#222e35] flex items-center gap-1"
+                      title="Sends pre-payday balance statement reminder"
+                    >
+                      <span>💰 Payday Statement Reminder</span>
+                    </button>
+                    <button
+                      onClick={() => handleSendTemplate('RECEIPT')}
+                      disabled={sendingCustom}
+                      className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-sky-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35] flex items-center gap-1"
+                    >
+                      <span>✅ Payment Thanks</span>
+                    </button>
+                  </div>
+
+                  <a
+                    href={`https://wa.me/${activeChat.phone.replace(/\D/g, '')}?text=${encodeURIComponent(customMessage || 'Hello ' + activeChat.customerName)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white text-[11px] font-semibold transition border border-emerald-500/30 flex items-center gap-1"
+                    title="Direct 1-on-1 chat in WhatsApp App / Web (no 24h Meta restriction)"
                   >
-                    ⚡ Send Digital Card Link
-                  </button>
-                  <button
-                    onClick={() => handleSendTemplate('REMINDER')}
-                    disabled={sendingCustom}
-                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-amber-300 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
+                    <ExternalLink size={11} />
+                    <span>Chat in WhatsApp</span>
+                  </a>
+                </div>
+
+                {/* 24-Hour Policy Notice */}
+                <div className="px-4 py-1.5 bg-[#182229] border-t border-[#222e35] flex items-center justify-between text-[10px] text-slate-400">
+                  <span>ℹ️ Official Templates deliver anytime. Free-text requires the customer to have messaged within 24h.</span>
+                  <a
+                    href={`https://wa.me/${activeChat.phone.replace(/\D/g, '')}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-emerald-400 hover:underline flex items-center gap-0.5 ml-2 font-medium"
                   >
-                    💰 Send Payday Bill Reminder
-                  </button>
-                  <button
-                    onClick={() => handleSendTemplate('RECEIPT')}
-                    disabled={sendingCustom}
-                    className="flex-shrink-0 px-2.5 py-1 rounded-lg bg-[#111b21] hover:bg-slate-700 text-sky-400 hover:text-white text-[11px] font-semibold transition border border-[#222e35]"
-                  >
-                    ✅ Payment Received Thanks
-                  </button>
+                    Open wa.me chat ↗
+                  </a>
                 </div>
 
                 {/* Message Input Bar */}

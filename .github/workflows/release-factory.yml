@@ -1,0 +1,315 @@
+name: Askar Release Factory (Build, Gate, R2 & Ring 0 Canary)
+
+on:
+  push:
+    branches:
+      - canary
+    tags:
+      - 'v*'
+      - 'canary-*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Optional explicit release version (defaults to tag or canary-<sha>)'
+        required: false
+        default: ''
+      skip_android:
+        description: 'Skip Android APK/AAB build'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  resolve-metadata:
+    name: Resolve Release Version & Channel
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      is_prod_tag: ${{ steps.meta.outputs.is_prod_tag }}
+    steps:
+      - name: Compute version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.release_version }}" ]; then
+            VERSION="${{ inputs.release_version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA::7}"
+            VERSION="canary-${SHORT_SHA}"
+          fi
+          IS_PROD="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            IS_PROD="true"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is_prod_tag=${IS_PROD}" >> "$GITHUB_OUTPUT"
+          echo "Resolved VERSION=${VERSION} (is_prod_tag=${IS_PROD})"
+
+  preprod-gate:
+    name: Pre-Production Verification Gate (1, 1b, 1c, 2-7b)
+    needs: resolve-metadata
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Run preprod_gate.ps1 (Math, Parity, Fresh-Schema Smoke, Builds & Packager Dry-Run)
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\preprod_gate.ps1 -SkipE2E -StrictDashboard
+
+  package-windows-bundles:
+    name: Package Windows Starter, Edge Server & Capgo Web Bundle
+    needs: [resolve-metadata, preprod-gate]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.resolve-metadata.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Build askar-admin-dashboard and pos-mvp
+        run: |
+          npm --prefix askar-admin-dashboard run build
+          npm --prefix pos-mvp run build
+
+      - name: Package Windows Starter POS Kit & Lightweight Edge Server Bundles
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-starter-kit.ps1 -SkipBuild
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-lightweight-server.ps1 -SkipBuild
+
+          New-Item -ItemType Directory -Force -Path .\releases\factory | Out-Null
+
+          $starterVersioned = ".\releases\factory\askar-starter-pos-kit-$env:VERSION.zip"
+          Copy-Item -Force .\releases\askar-starter-pos-kit.zip $starterVersioned
+          $starterHash = (Get-FileHash -Path $starterVersioned -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$starterVersioned.sha256" -Value "$starterHash  askar-starter-pos-kit-$env:VERSION.zip" -Encoding ASCII
+
+          $edgeVersioned = ".\releases\factory\askar-server-lightweight-$env:VERSION.zip"
+          Copy-Item -Force .\releases\askar-server-update-latest.zip $edgeVersioned
+          $edgeHash = (Get-FileHash -Path $edgeVersioned -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$edgeVersioned.sha256" -Value "$edgeHash  askar-server-lightweight-$env:VERSION.zip" -Encoding ASCII
+
+          # Package Capgo Capacitor OTA web bundle (pos-mvp/dist)
+          $capgoZip = ".\releases\factory\askar-pos-web-$env:VERSION.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path ".\pos-mvp\dist"), (Join-Path (Resolve-Path ".\releases\factory") "askar-pos-web-$env:VERSION.zip"), [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $capgoHash = (Get-FileHash -Path $capgoZip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$capgoZip.sha256" -Value "$capgoHash  askar-pos-web-$env:VERSION.zip" -Encoding ASCII
+
+      - name: Verify bundles contain zero Store #1 secrets or databases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($zip in Get-ChildItem .\releases\factory\*.zip) {
+            $arch = [System.IO.Compression.ZipFile]::OpenRead($zip.FullName)
+            try {
+              $leaks = $arch.Entries | Where-Object { $_.FullName -match '(^|/)\.env(\.|$)|local\.db|pos.*\.db|backups/' }
+              if ($leaks) {
+                throw "Secret/DB leak detected in $($zip.Name): $($leaks.FullName -join ', ')"
+              }
+            } finally {
+              $arch.Dispose()
+            }
+          }
+          Write-Host "[PASS] All release zips verified secret-free."
+
+      - name: Upload Windows & Capgo release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-and-capgo-bundles
+          path: releases/factory/*
+          retention-days: 30
+
+  build-android-and-capgo:
+    name: Build Signed Android AAB & APK
+    needs: [resolve-metadata, preprod-gate]
+    if: ${{ inputs.skip_android != true }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.resolve-metadata.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & sync Capacitor Android
+        run: |
+          npm ci
+          npm --prefix pos-mvp run build
+          npx --prefix pos-mvp cap sync android
+
+      - name: Build Android AAB & APK (signed if keystore secret configured)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p releases/android
+          cd pos-mvp/android
+          chmod +x ./gradlew
+          ./gradlew bundleRelease assembleRelease assembleDebug
+
+          AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+          APK_REL_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            APK_REL_SRC="app/build/outputs/apk/release/app-release.apk"
+          fi
+          APK_DBG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+
+          AAB_OUT="../../releases/android/askar-pos-${VERSION}.aab"
+          APK_OUT="../../releases/android/askar-pos-${VERSION}.apk"
+          APK_DBG_OUT="../../releases/android/askar-pos-${VERSION}-debug.apk"
+
+          cp "$AAB_SRC" "$AAB_OUT"
+          cp "$APK_REL_SRC" "$APK_OUT"
+          cp "$APK_DBG_SRC" "$APK_DBG_OUT"
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/askar-release.jks
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+
+            jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+              -keystore /tmp/askar-release.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$KEY_PASS" \
+              "$AAB_OUT" "$ANDROID_KEY_ALIAS"
+
+            APKSIGNER_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)
+            ZIPALIGN_BIN=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name zipalign | sort -V | tail -n 1)
+            if [ -n "$ZIPALIGN_BIN" ] && [ -n "$APKSIGNER_BIN" ]; then
+              "$ZIPALIGN_BIN" -p -f 4 "$APK_OUT" "${APK_OUT}.aligned"
+              mv "${APK_OUT}.aligned" "$APK_OUT"
+              "$APKSIGNER_BIN" sign --ks /tmp/askar-release.jks \
+                --ks-key-alias "$ANDROID_KEY_ALIAS" \
+                --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+                --key-pass "pass:$KEY_PASS" \
+                "$APK_OUT"
+            fi
+            rm -f /tmp/askar-release.jks
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 not configured; release AAB/APK built unsigned alongside debug APK."
+          fi
+
+          cd ../../releases/android
+          for f in *; do
+            sha256sum "$f" > "${f}.sha256"
+          done
+
+      - name: Upload Android AAB & APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-bundles
+          path: releases/android/*
+          retention-days: 30
+
+  publish-r2-and-register-canary:
+    name: Publish to Cloudflare R2 & Register Ring 0 Canary
+    needs: [resolve-metadata, preprod-gate, package-windows-bundles, build-android-and-capgo]
+    if: ${{ always() && needs.preprod-gate.result == 'success' && needs.package-windows-bundles.result == 'success' && (needs.build-android-and-capgo.result == 'success' || needs.build-android-and-capgo.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.resolve-metadata.outputs.version }}
+      IS_PROD_TAG: ${{ needs.resolve-metadata.outputs.is_prod_tag }}
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate consolidated SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd dist-release
+          sha256sum *.zip *.apk *.aab 2>/dev/null | tee SHA256SUMS.txt
+
+      - name: Upload immutable artifacts to Cloudflare R2
+        if: ${{ vars.R2_BUCKET != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' && secrets.CF_ACCOUNT_ID != '' }}
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          aws s3 cp dist-release/ "s3://${{ vars.R2_BUCKET }}/releases/${VERSION}/" \
+            --recursive --endpoint-url "$R2_ENDPOINT" --cache-control "public, max-age=31536000, immutable"
+
+      - name: Create GitHub Release on v* tags
+        if: ${{ env.IS_PROD_TAG == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          generate_release_notes: true
+          files: dist-release/*
+
+      - name: Register canaryVersion in askar-control-api ReleaseRingConfig
+        if: ${{ secrets.CONTROL_FOUNDER_TOKEN != '' }}
+        shell: bash
+        env:
+          CONTROL_API_URL: ${{ vars.CONTROL_API_URL || 'https://askar-control-api.layali-askar-pos.workers.dev' }}
+          CONTROL_FOUNDER_TOKEN: ${{ secrets.CONTROL_FOUNDER_TOKEN }}
+          R2_PUBLIC_BASE: ${{ vars.R2_PUBLIC_BASE_URL || 'https://releases.askarpos.app' }}
+        run: |
+          set -euo pipefail
+          CAPGO_URL="${R2_PUBLIC_BASE}/releases/${VERSION}/askar-pos-web-${VERSION}.zip"
+          STARTER_SHA=$(awk '{print $1}' "dist-release/askar-starter-pos-kit-${VERSION}.zip.sha256" || echo "")
+          EDGE_SHA=$(awk '{print $1}' "dist-release/askar-server-lightweight-${VERSION}.zip.sha256" || echo "")
+
+          PAYLOAD=$(jq -n \
+            --arg ver "$VERSION" \
+            --arg notes "Automated release-factory build ${VERSION} (Starter SHA: ${STARTER_SHA}, Edge SHA: ${EDGE_SHA}, Capgo: ${CAPGO_URL})" \
+            '{
+              appTarget: "pos-mvp",
+              canaryVersion: $ver,
+              rolloutStage: "RING_0_CANARY",
+              releaseNotes: $notes
+            }')
+
+          # Registers RING_0_CANARY only; RING_3_PINNED_FLAGSHIP (Store #1) remains pinned & untouched.
+          curl --fail-with-body -sS -X POST "${CONTROL_API_URL}/control/releases" \
+            -H "Authorization: Bearer ${CONTROL_FOUNDER_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"

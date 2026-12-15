@@ -14,13 +14,16 @@ import fastifyWebsocket from '@fastify/websocket';
 import { Bonjour } from 'bonjour-service';
 import salesRoutes from './routes/sales.js';
 import productRoutes from './routes/products.js';
-import khataRoutes, { getAllCustomersWithBalances } from './routes/khata.js';
+import khataRoutes, { getAllCustomersWithBalances, getCustomerWithBalanceById } from './routes/khata.js';
+import { startCounterBridge } from './services/counterBridge.js';
 import hardwareRoutes from './routes/hardware.js';
 import shiftRoutes from './routes/shifts.js';
 import reportRoutes from './routes/reports.js';
 import procurementRoutes from './routes/procurement.js';
 import resilienceRoutes from './routes/resilience.js';
 import whatsappRoutes from './routes/whatsapp.js';
+import voiceRoutes from './routes/voice.js';
+import setupRoutes from './routes/setup.js';
 import { flightRecorder } from './services/flightRecorder.js';
 import { chaosEngine } from './services/chaosEngine.js';
 import { ShadowLedger } from './services/shadowLedger.js';
@@ -32,14 +35,28 @@ import { SaleRepository } from './repositories/SaleRepository.js';
 import { startSyncEngine, syncNow, getSyncStatus, setMasterBaseUrl, getMasterBaseUrl } from './syncEngine.js';
 import { startCloudSyncDaemon, getCloudSyncBackoffStatus } from './services/cloudSync.js';
 import { startReorderCron, runReorderCheck, snoozedDistributors } from './src/automation/reorderJob.js';
-import { startBackupCron, createDatabaseBackup, getLatestBackup } from './src/automation/backupJob.js';
+import { startBackupCron, createDatabaseBackup, getLatestBackup, ARCHIVES_DIR } from './src/automation/backupJob.js';
 import { startPaydayCron } from './src/automation/paydayJob.js';
+import { startOwnerReportCron } from './services/ownerReportService.js';
+import { startAsyncJobWorker } from './services/outboxWorker.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getCurrentInvoiceSequence, setStartingInvoiceSequence, formatInvoiceNumber } from './services/invoiceSequence.js';
 import { getMasterServerTimeInfo, getRegionalIsoString, REGIONAL_TIMEZONE } from './utils/time.js';
-import { initPushNotificationService, registerPushSubscription, unregisterPushSubscription, getActiveSubscriptionsCount, broadcastTransactionEvent, getVapidPublicKey } from './services/pushNotificationService.js';
+import {
+  initPushNotificationService,
+  registerPushSubscription,
+  unregisterPushSubscription,
+  getActiveSubscriptionsCount,
+  broadcastTransactionEvent,
+  getVapidPublicKey,
+  registerDevicePushToken,
+  unregisterDevicePushToken,
+  getCustomerNotificationsHistory,
+  markCustomerNotificationsRead,
+  getPushSystemDiagnostics
+} from './services/pushNotificationService.js';
 import { initAlertService, dispatchAlert } from './services/alertService.js';
 import { startReconcilerCron, runReconciliationPass, getLastAuditReport, forceWalCheckpoint } from './services/auditReconciler.js';
 import { l1ProductCache } from './services/l1ProductCache.js';
@@ -47,43 +64,17 @@ import { IdempotencyService } from './services/idempotency.js';
 import { percentileTracker } from './services/percentileTracker.js';
 import { HotBackupService } from './services/hotBackup.js';
 import { healthAnalyticsService } from './services/healthAnalyticsService.js';
+import { startControlTelemetryShipper, emitSiemToControlPlane } from './services/controlTelemetryShipper.js';
+import { startFinancialProofRunner } from './services/financialProofRunner.js';
+import { startControlCommandReceiver, getActiveStoreEntitlements } from './services/controlCommandExecutor.js';
+import { startControlRealtimeUplink, notifyRealtimeDrawerPop } from './services/controlRealtimeUplink.js';
+
+import { loadAskarEnv } from './utils/envLoader.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Automatic Environment Configuration Loader (.env)
-const envCandidatePaths = [
-  path.resolve(__dirname, '.env'),
-  path.resolve(process.cwd(), '.env'),
-  path.resolve(process.cwd(), 'pos-mvp', '.env')
-];
-for (const envFilePath of envCandidatePaths) {
-  if (fs.existsSync(envFilePath)) {
-    try {
-      const rawEnv = fs.readFileSync(envFilePath, 'utf8');
-      for (const line of rawEnv.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eqIdx = trimmed.indexOf('=');
-        if (eqIdx !== -1) {
-          const k = trimmed.slice(0, eqIdx).trim();
-          let v = trimmed.slice(eqIdx + 1).trim();
-          if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-            v = v.slice(1, -1);
-          }
-          if (!process.env[k]) {
-            process.env[k] = v;
-          }
-        }
-      }
-    } catch { }
-  }
-}
-
-export const dataDir = process.env.ASKAR_DATA_PATH || __dirname;
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
+export const dataDir = loadAskarEnv();
 
 import nodemailer from 'nodemailer';
 import {
@@ -219,14 +210,15 @@ await fastify.register(cors, {
     try {
       const url = new URL(origin);
       const hostname = url.hostname;
-      // Allow localhost, loopback, private store subnets (RFC 1918), and trusted deployment domains
+      // Allow localhost, loopback, private store subnets (RFC 1918), Tailscale CGNAT (100.64.0.0/10), and trusted deployment domains
       const isRfc1918 = (
         hostname === 'localhost' ||
         hostname === '127.0.0.1' ||
         hostname === '::1' ||
         hostname.startsWith('192.168.') ||
         hostname.startsWith('10.') ||
-        (/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname))
+        (/^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname)) ||
+        (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostname))
       );
       const isTrustedOrigin = (
         origin.startsWith('capacitor://') ||
@@ -286,6 +278,38 @@ fastify.post('/api/notifications/subscribe', async (request, reply) => {
   return reply.send({ success: true, count: getActiveSubscriptionsCount() });
 });
 
+fastify.post('/api/notifications/register-device', async (request, reply) => {
+  try {
+    const res = await registerDevicePushToken(request.body || {});
+    if (!res.success) return reply.status(400).send(res);
+    return reply.send(res);
+  } catch (err) {
+    return reply.status(500).send({ success: false, error: err?.message || 'Registration failed' });
+  }
+});
+
+fastify.post('/api/notifications/unregister-device', async (request, reply) => {
+  try {
+    const res = await unregisterDevicePushToken(request.body || {});
+    return reply.send(res);
+  } catch (err) {
+    return reply.status(500).send({ success: false, error: err?.message || 'Unregister failed' });
+  }
+});
+
+fastify.get('/api/notifications/history/:customerId', async (request, reply) => {
+  const { customerId } = request.params;
+  const limit = Number(request.query?.limit || 30);
+  const data = await getCustomerNotificationsHistory(customerId, limit);
+  return reply.send({ success: true, ...data });
+});
+
+fastify.post('/api/notifications/history/:customerId/read', async (request, reply) => {
+  const { customerId } = request.params;
+  await markCustomerNotificationsRead(customerId);
+  return reply.send({ success: true });
+});
+
 fastify.post('/api/notifications/unsubscribe', async (request, reply) => {
   const { endpoint } = request.body || {};
   if (endpoint) {
@@ -295,9 +319,11 @@ fastify.post('/api/notifications/unsubscribe', async (request, reply) => {
 });
 
 fastify.get('/api/notifications/status', async (request, reply) => {
+  const diagnostics = await getPushSystemDiagnostics();
   return reply.send({
     activeSubscriptions: getActiveSubscriptionsCount(),
     wsClients: fastify.websocketServer?.clients?.size || 0,
+    ...diagnostics,
     timestamp: new Date().toISOString()
   });
 });
@@ -340,6 +366,12 @@ fastify.register(reportRoutes);
 fastify.register(procurementRoutes);
 fastify.register(resilienceRoutes);
 fastify.register(whatsappRoutes);
+fastify.register(voiceRoutes);
+fastify.register(setupRoutes, {
+  getSyncStatus,
+  getCloudSyncBackoffStatus,
+  getLatestBackup
+});
 
 // --- FLIGHT RECORDER & CORRELATION ID TRACING HOOKS ---
 fastify.addHook('onRequest', async (request, reply) => {
@@ -694,6 +726,13 @@ fastify.register(async function (fastifyWsInstance) {
                   VALUES (?, NULL, ?, ?, ?, 'NO_SALE_POP', ?, datetime('now'))`,
             args: [popId, event.cashierId || 'CASHIER_01', event.cashierName || 'Cashier', event.terminalId || 'REG-01', event.authorizedBy || 'MANAGER']
           }).catch(() => {});
+          notifyRealtimeDrawerPop({
+            cashierId: event.cashierId || 'CASHIER_01',
+            cashierName: event.cashierName || 'Cashier',
+            terminalId: event.terminalId || 'REG-01',
+            reason: 'NO_SALE_POP',
+            authorizedBy: event.authorizedBy || 'MANAGER'
+          });
         }
       } else if (systemReservedEvents.includes(event.type)) {
         const managerSecret = process.env.MANAGER_SECRET || process.env.DEV_SECRET;
@@ -902,7 +941,7 @@ if (fs.existsSync(distPath)) {
   });
 }
 
-// 2. Serve Admin Desktop Frontend on '/admin/'
+// 2. Serve Separate Executive Admin Dashboard on '/admin/' strictly for Plan 2+ (HYBRID_EDGE / localEdgeServer)
 const adminDistPathCandidates = [
   path.resolve(__dirname, '../askar-admin-dashboard/dist'),
   path.resolve(__dirname, '../desktop/dist'),
@@ -911,7 +950,9 @@ const adminDistPathCandidates = [
   path.resolve(process.cwd(), 'askar-admin-dashboard/dist')
 ];
 const adminDistPath = adminDistPathCandidates.find((p) => fs.existsSync(p)) || path.resolve(__dirname, '../askar-admin-dashboard/dist');
-if (fs.existsSync(adminDistPath)) {
+const isSeparateAdminDashboardEnabled = () => Boolean(getActiveStoreEntitlements()?.flags?.localEdgeServer);
+
+if (fs.existsSync(adminDistPath) && isSeparateAdminDashboardEnabled()) {
   await fastify.register(fastifyStatic, {
     root: adminDistPath,
     prefix: '/admin/',
@@ -919,13 +960,24 @@ if (fs.existsSync(adminDistPath)) {
   });
 }
 
+const sendPlan1NoSeparateAdminNotice = (reply) =>
+  reply.code(402).type('text/html; charset=utf-8').send(`<!doctype html><html><head><meta charset="utf-8"><title>Askar POS — Plan 1 Terminal Mode</title></head><body style="font-family:system-ui,sans-serif;background:#0b090a;color:#f8f9fa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div style="max-width:460px;background:#161416;border:1px solid #383336;border-radius:20px;padding:28px;"><h2 style="margin:0 0 10px;font-size:20px;">All Starter Tools Are Inside Your POS Terminal</h2><p style="color:#adb5bd;font-size:14px;line-height:1.6;margin:0 0 20px;">Plan 1 (Starter) runs everything—Reports, Product Catalog, Stock, 60-Sec Prices, Daily Produce, Barcode &amp; Scale Labels, and Khata—directly inside the POS <strong>&equiv; Menu</strong>. A separate Executive Back-Office suite unlocks on Plan 2 (Live Eye).</p><a href="/" style="display:inline-block;padding:12px 22px;background:#10b981;color:#fff;font-weight:700;border-radius:12px;text-decoration:none;font-size:14px;">Return to Counter POS</a></div></body></html>`);
+
 // 3. Client-Side Routing Fallbacks (Redirect naked path to trailing slash)
 fastify.get('/pos', (req, reply) => reply.redirect('/pos/'));
-fastify.get('/admin', (req, reply) => reply.redirect('/admin/'));
+fastify.get('/admin', (req, reply) => {
+  if (!isSeparateAdminDashboardEnabled()) {
+    return sendPlan1NoSeparateAdminNotice(reply);
+  }
+  return reply.redirect('/admin/');
+});
 
 fastify.setNotFoundHandler((request, reply) => {
   const url = request.raw.url || '';
   if (url.startsWith('/admin')) {
+    if (!isSeparateAdminDashboardEnabled()) {
+      return sendPlan1NoSeparateAdminNotice(reply);
+    }
     if (fs.existsSync(adminDistPath)) {
       return reply.sendFile('index.html', adminDistPath);
     }
@@ -939,7 +991,7 @@ fastify.setNotFoundHandler((request, reply) => {
 });
 
 // Zero-Heap Hardware Photo Uploads Directory (Feitian F100 PIM)
-const uploadsStaticDir = path.join(process.cwd(), 'public', 'uploads');
+const uploadsStaticDir = path.join(dataDir, 'public', 'uploads');
 if (!fs.existsSync(uploadsStaticDir)) {
   fs.mkdirSync(uploadsStaticDir, { recursive: true });
 }
@@ -1056,6 +1108,17 @@ const seedNfcCustomers = async () => {
   }
 };
 
+// Customer Facing HDMI Mirror Display (passively mirrors Sunmi cart over /ws with zero Sunmi overhead)
+const serveCustomerDisplay = async (request, reply) => {
+  const displayHtmlPath = path.join(__dirname, 'public', 'customer-display.html');
+  if (!fs.existsSync(displayHtmlPath)) {
+    return reply.status(404).send({ error: 'Customer display page not found' });
+  }
+  return reply.type('text/html; charset=utf-8').send(fs.readFileSync(displayHtmlPath, 'utf8'));
+};
+fastify.get('/customer-display', serveCustomerDisplay);
+fastify.get('/display', serveCustomerDisplay);
+
 // Root health & landing route
 fastify.get('/', async (request, reply) => {
   const indexFile = path.join(distPath, 'index.html');
@@ -1156,7 +1219,7 @@ fastify.get('/api/health/deep', async (request, reply) => {
 
   // 2. Measure SQLite WAL size & passive checkpoint pages
   try {
-    const walFile = path.resolve(__dirname, 'local.db-wal');
+    const walFile = `${localDbPath}-wal`;
     if (fs.existsSync(walFile)) {
       walSizeBytes = fs.statSync(walFile).size;
     }
@@ -1361,6 +1424,13 @@ fastify.post('/api/system/broadcast-reload', async (request, reply) => {
 fastify.get('/api/system/reconcile-status', async (request, reply) => {
   return reply.send({ success: true, report: getLastAuditReport() });
 });
+
+// Active SaaS Tier & Feature Flag Entitlements (Synced via Control Plane Ed25519 + Release Manifest)
+const handleGetEntitlements = async (_request, reply) => {
+  return reply.send({ success: true, ...getActiveStoreEntitlements() });
+};
+fastify.get('/api/system/entitlements', handleGetEntitlements);
+fastify.get('/api/system/feature-flags', handleGetEntitlements);
 
 // ============================================================================
 // STORE HEALTH & DOWNTIME ANALYTICS REST API
@@ -1689,8 +1759,7 @@ fastify.get('/api/system/download-backup', { preHandler: managerAuth }, async (r
       if (!cleanFilename.startsWith('backup_') || !cleanFilename.endsWith('.db') || cleanFilename.includes('..')) {
         return reply.status(400).send({ error: 'Invalid backup filename format. Must match backup_*.db without directory traversal.' });
       }
-      const archivesDir = path.resolve(process.cwd(), 'archives');
-      const targetPath = path.join(archivesDir, cleanFilename);
+      const targetPath = path.join(ARCHIVES_DIR, cleanFilename);
       if (!fs.existsSync(targetPath)) {
         return reply.status(404).send({ error: 'Requested database backup snapshot not found' });
       }
@@ -1738,14 +1807,13 @@ fastify.post('/api/system/backup', { preHandler: managerAuth }, async (request, 
 // 3. List All Available Backups
 fastify.get('/api/system/backups', { preHandler: managerAuth }, async (request, reply) => {
   try {
-    const archivesDir = path.resolve(process.cwd(), 'archives');
-    if (!fs.existsSync(archivesDir)) return { backups: [] };
+    if (!fs.existsSync(ARCHIVES_DIR)) return { backups: [] };
 
     const files = fs
-      .readdirSync(archivesDir)
+      .readdirSync(ARCHIVES_DIR)
       .filter((f) => f.startsWith('backup_') && f.endsWith('.db'))
       .map((f) => {
-        const fullPath = path.join(archivesDir, f);
+        const fullPath = path.join(ARCHIVES_DIR, f);
         const stat = fs.statSync(fullPath);
         return {
           filename: f,
@@ -1938,7 +2006,16 @@ fastify.route({
           );
           await Promise.race([
             (async () => {
-              await tursoDb.sync();
+              try {
+                if (typeof tursoDb.sync === 'function') {
+                  await tursoDb.sync();
+                }
+              } catch (syncErr) {
+                const msg = syncErr?.message || String(syncErr);
+                if (!/SyncNotSupported/i.test(msg)) {
+                  throw syncErr;
+                }
+              }
               await syncKhataBalancesToTurso();
             })(),
             timeoutPromise
@@ -1969,8 +2046,11 @@ fastify.route({
 // 1. List All Multi-Tenant Client Databases in Organization
 fastify.get('/api/super-admin/tenants', { preHandler: managerAuth }, async (_request, reply) => {
   try {
+    if (process.env.DISABLE_EXTERNAL_SYNC === 'true' || !process.env.TURSO_PLATFORM_API_TOKEN) {
+      return { success: true, configured: false, count: 0, databases: [] };
+    }
     const databases = await listTenantDatabases();
-    return { success: true, count: databases.length, databases };
+    return { success: true, configured: true, count: databases.length, databases };
   } catch (error) {
     fastify.log.error('Failed to list tenant databases: ' + error.message);
     return reply.status(500).send({ success: false, error: error.message });
@@ -2013,12 +2093,14 @@ fastify.post('/api/super-admin/query', { preHandler: verifyManagerPin }, async (
   if (!/^(SELECT|EXPLAIN|WITH)\b/i.test(cleanedLeadingSql)) {
     const remoteIp = request.socket?.remoteAddress || 'unknown';
     request.log.warn(`Blocked non-SELECT query attempt from IP ${remoteIp}: ${sql.substring(0, 80)}`);
+    emitSiemToControlPlane('SQL_EXPLORER_BLOCKED', 'HIGH', remoteIp, `Blocked non-SELECT SQL probe: ${sql.slice(0, 120)}`, { sourceIp: remoteIp }).catch(() => {});
     return reply.code(403).send({ error: 'Forbidden: Only read-only SELECT or EXPLAIN queries are permitted on this route.' });
   }
 
   // 2. Reject multi-statement SQL injection (semicolons with subsequent statements)
   if (/;[\s\S]*\S/.test(sql)) {
     request.log.warn(`Blocked multi-statement SQL attempt: ${sql.substring(0, 80)}`);
+    emitSiemToControlPlane('SQL_EXPLORER_BLOCKED', 'HIGH', request.ip || 'unknown', `Blocked multi-statement SQL probe`, { sql: sql.slice(0, 120) }).catch(() => {});
     return reply.code(403).send({ error: 'Forbidden: Multi-statement SQL execution is not permitted.' });
   }
 
@@ -2028,6 +2110,7 @@ fastify.post('/api/super-admin/query', { preHandler: verifyManagerPin }, async (
   if (destructiveKeywords.test(sql)) {
     const remoteIp = request.socket?.remoteAddress || 'unknown';
     request.log.warn(`Blocked destructive or meta SQL attempt from IP: ${remoteIp}`);
+    emitSiemToControlPlane('SQL_EXPLORER_BLOCKED', 'HIGH', remoteIp, `Blocked destructive keyword in SQL query: ${sql.slice(0, 120)}`, { sourceIp: remoteIp }).catch(() => {});
     return reply.code(403).send({ error: 'Forbidden: Only read-only SELECT queries are permitted on this route.' });
   }
 
@@ -2066,6 +2149,14 @@ fastify.post('/api/super-admin/query', { preHandler: verifyManagerPin }, async (
       return clean;
     });
 
+    emitSiemToControlPlane(
+      'SQL_EXPLORER_EXECUTED',
+      'INFO',
+      request.ip || 'pos_manager',
+      `Read-only SQL (${databaseName || 'local.db'}, rows=${sanitizedRows.length}): ${sql.slice(0, 140)}`,
+      { databaseName: databaseName || 'local.db', rowCount: sanitizedRows.length }
+    ).catch(() => {});
+
     return reply.send({
       success: true,
       count: sanitizedRows.length,
@@ -2089,6 +2180,19 @@ fastify.get('/api/super-admin/fleet', { preHandler: managerAuth }, async (_reque
 });
 
 // 5. Remote Wipe / Subscription Kill Switch
+const posHoneytokenHandler = async (request, reply) => {
+  emitSiemToControlPlane(
+    'HONEYTOKEN_TRIGGERED',
+    'CRITICAL',
+    request.ip || 'unknown',
+    `Canary honeytoken probed on store POS: ${request.url}`,
+    { autoQuarantine: true, sourceIp: request.ip, url: request.url }
+  ).catch(() => {});
+  return reply.status(403).send({ error: 'Forbidden: Security intrusion trap triggered.' });
+};
+fastify.all('/api/internal/db-dump', posHoneytokenHandler);
+fastify.all('/api/admin/export-secrets.sql', posHoneytokenHandler);
+
 fastify.post('/api/super-admin/kill-switch', { preHandler: managerAuth }, async (request, reply) => {
   const { terminalId, licensed } = request.body || {};
   if (!terminalId) {
@@ -2106,10 +2210,17 @@ fastify.post('/api/super-admin/kill-switch', { preHandler: managerAuth }, async 
 // 6. Global Audit Log Stream
 fastify.get('/api/super-admin/audit-logs', { preHandler: managerAuth }, async (_request, reply) => {
   try {
-    const localDb = db.orm;
     let logs = [];
-    if (localDb?.SystemAuditLog?.all) {
-      logs = await localDb.SystemAuditLog.all();
+    try {
+      const res = await db.execute('SELECT * FROM SystemAuditLog ORDER BY createdAt DESC LIMIT 200');
+      logs = res.rows || [];
+    } catch {
+      try {
+        const res = await db.execute('SELECT * FROM CustomerSecurityAuditLog ORDER BY created_at DESC LIMIT 200');
+        logs = res.rows || [];
+      } catch {
+        logs = [];
+      }
     }
     return { success: true, count: logs.length, logs };
   } catch (error) {
@@ -2319,11 +2430,15 @@ const start = async () => {
     await initDatabase();
 
     const listenPort = Number(process.env.PORT) || 3000;
-    await fastify.listen({ port: listenPort, host: '0.0.0.0' });
-    console.log(`POS Backend running on port ${listenPort}`);
+    const listenHost = String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
+    await fastify.listen({ port: listenPort, host: listenHost });
+    console.log(`POS Backend running on ${listenHost}:${listenPort}`);
 
-    // 📡 Initialize Zero-Config mDNS Beacon (disabled in sandbox test mode)
-    if (process.env.DISABLE_MDNS !== 'true') {
+    // 📡 Initialize Zero-Config mDNS Beacon (disabled in sandbox / loopback / Plan 1 unless explicitly enabled)
+    const activePlanTier = String(process.env.PLAN_TIER || '').trim().toUpperCase();
+    const isLoopbackOnly = listenHost === '127.0.0.1' || listenHost === 'localhost';
+    const allowPlan1Mdns = process.env.ALLOW_MDNS === 'true';
+    if (process.env.DISABLE_MDNS !== 'true' && !isLoopbackOnly && (activePlanTier !== 'PLAN1_STARTER' || allowPlan1Mdns)) {
       try {
         const bonjour = new Bonjour();
         bonjour.publish({
@@ -2336,6 +2451,8 @@ const start = async () => {
       } catch (mdnsErr) {
         console.warn('⚠️ mDNS Beacon notice (non-fatal):', mdnsErr?.message || mdnsErr);
       }
+    } else {
+      fastify.log.info(`ℹ️ [mDNS] Beacon disabled on ${listenHost}:${listenPort} (Plan=${activePlanTier || 'DEFAULT'})`);
     }
 
     // Run seeding and background cron in background non-blocking
@@ -2356,11 +2473,18 @@ const start = async () => {
       try {
         startSyncEngine();
         startCloudSyncDaemon(fastify.websocketServer);
+        startCounterBridge(fastify.websocketServer, { enrichCustomer: getCustomerWithBalanceById });
         startReorderCron();
         startBackupCron();
         startPaydayCron();
+        startOwnerReportCron();
+        startAsyncJobWorker();
         startReconcilerCron();
         healthAnalyticsService.init();
+        startControlTelemetryShipper();
+        startFinancialProofRunner();
+        startControlCommandReceiver();
+        startControlRealtimeUplink();
         // Schedule non-blocking hot snapshot every 6 hours
         setInterval(() => {
           HotBackupService.createHotSnapshot('SCHEDULED_6H').catch(() => {});

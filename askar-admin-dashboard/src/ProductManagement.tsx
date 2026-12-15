@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Barcode from 'react-barcode';
+const SafeBarcode = Barcode as unknown as React.FC<any>;
 import { getAdminPin } from './utils/auth';
 import { getApiBaseUrl } from './utils/apiConfig';
 import { fetchCatalogProducts, fetchDistributorsList, saveProductToCatalog, deleteProductFromCatalog } from './services/dataService';
@@ -931,7 +932,7 @@ export default function ProductManagement({ apiBase: propApiBase }: ProductManag
 
               <div className="flex items-center justify-between mt-auto pt-1 border-t border-slate-100">
                 <div className="flex-1 overflow-hidden pr-1">
-                  <Barcode
+                  <SafeBarcode
                     value={tag.barcode || tag.id}
                     width={1.1}
                     height={26}
@@ -2312,7 +2313,7 @@ export default function ProductManagement({ apiBase: propApiBase }: ProductManag
                     </h4>
                   </div>
                   <div className="flex items-center justify-between border-t border-slate-100 pt-1">
-                    <Barcode
+                    <SafeBarcode
                       value={shelfTagsList[0]?.barcode || '123456789012'}
                       width={1.1}
                       height={24}

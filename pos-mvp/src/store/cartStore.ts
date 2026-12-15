@@ -38,6 +38,13 @@ export interface CartTab {
   items: CartItem[];
   customer?: Customer | null;
   lastNfcTapAt?: number;
+  hasUnreadNfcTap?: boolean;
+}
+
+export interface NfcAttachOptions {
+  allowOverwriteIfFull?: boolean;
+  focusOnTap?: boolean;
+  isPaymentOpen?: boolean;
 }
 
 export interface NfcAttachResult {
@@ -45,6 +52,7 @@ export interface NfcAttachResult {
   tabIndex: number;
   cartId: string;
   tabName: string;
+  stayedPut?: boolean;
   previousCustomer?: Customer | null;
 }
 
@@ -83,7 +91,7 @@ export interface CartState {
 
   // Per-Cart Customer & Smart NFC Multi-User Actions
   setCustomer: (updater: Customer | null | ((prev: Customer | null) => Customer | null), targetCartId?: string) => void;
-  attachNfcCustomerSmart: (cust: Customer, options?: { allowOverwriteIfFull?: boolean }) => NfcAttachResult;
+  attachNfcCustomerSmart: (cust: Customer, options?: NfcAttachOptions) => NfcAttachResult;
   refreshCustomerAcrossCarts: (updatedCust: Customer) => void;
   updateCustomersAcrossCarts: (customerId: string, updater: (prev: Customer) => Customer) => void;
 
@@ -96,6 +104,58 @@ export interface CartState {
   getCartTotals: () => CartTotals;
   getCartTotal: () => number;
 }
+
+const pendingStorageWrites = new Map<string, { value: string; timer: ReturnType<typeof setTimeout> }>();
+
+function flushPendingCartStorageWrites() {
+  if (typeof localStorage === 'undefined') return;
+  for (const [k, entry] of pendingStorageWrites.entries()) {
+    clearTimeout(entry.timer);
+    try {
+      localStorage.setItem(k, entry.value);
+    } catch {}
+    pendingStorageWrites.delete(k);
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('pagehide', flushPendingCartStorageWrites);
+  window.addEventListener('beforeunload', flushPendingCartStorageWrites);
+}
+
+// Debounce synchronous localStorage writes (80ms) so rapid POS cart taps never stall Sunmi eMMC flash
+const debouncedCartStorage = {
+  getItem: (name: string): string | null => {
+    if (typeof localStorage === 'undefined') return null;
+    const pending = pendingStorageWrites.get(name);
+    if (pending) return pending.value;
+    return localStorage.getItem(name);
+  },
+  setItem: (name: string, value: string): void => {
+    if (typeof localStorage === 'undefined') return;
+    const prev = pendingStorageWrites.get(name);
+    if (prev) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+      pendingStorageWrites.delete(name);
+      try {
+        localStorage.setItem(name, value);
+      } catch {}
+    }, 80);
+    pendingStorageWrites.set(name, { value, timer });
+  },
+  removeItem: (name: string): void => {
+    const prev = pendingStorageWrites.get(name);
+    if (prev) {
+      clearTimeout(prev.timer);
+      pendingStorageWrites.delete(name);
+    }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem(name);
+      } catch {}
+    }
+  }
+};
 
 export const useCartStore = create<CartState>()(
   persist(
@@ -315,36 +375,53 @@ export const useCartStore = create<CartState>()(
   attachNfcCustomerSmart: (cust, options) => {
     const state = get();
     const now = Date.now();
+    const activeIdx = Math.max(0, state.carts.findIndex((c) => c.id === state.activeCartId));
+    const activeTab = state.carts[activeIdx] || state.carts[0];
+    const isActiveBusy = Boolean(
+      activeTab?.customer || (activeTab?.items?.length ?? 0) > 0 || options?.isPaymentOpen
+    );
+    const shouldFocus = Boolean(options?.focusOnTap || !isActiveBusy);
 
-    // 1. If this NFC customer already owns any open cart tab, resume that tab cleanly
+    // 1. If this NFC customer already owns any open cart tab, refresh it (and stay put if active cart is busy)
     const existingIdx = state.carts.findIndex((c) => c.customer?.id && String(c.customer.id) === String(cust.id));
     if (existingIdx !== -1) {
       const existingTab = state.carts[existingIdx];
+      const isAlreadyActive = existingTab.id === activeTab?.id;
       const mergedCustomer = { ...(existingTab.customer || {}), ...cust };
+      const willSwitch = !isAlreadyActive && shouldFocus;
       const updatedCarts = state.carts.map((c, idx) =>
-        idx === existingIdx ? { ...c, customer: mergedCustomer, lastNfcTapAt: now } : c
+        idx === existingIdx
+          ? {
+              ...c,
+              customer: mergedCustomer,
+              lastNfcTapAt: now,
+              hasUnreadNfcTap: isAlreadyActive || willSwitch ? false : true
+            }
+          : c
       );
-      set({
-        carts: updatedCarts,
-        activeCartId: existingTab.id,
-        items: existingTab.items,
-        customer: mergedCustomer
-      });
+      if (isAlreadyActive || willSwitch) {
+        set({
+          carts: updatedCarts,
+          activeCartId: existingTab.id,
+          items: existingTab.items,
+          customer: mergedCustomer
+        });
+      } else {
+        set({ carts: updatedCarts });
+      }
       return {
         action: 'RESUMED',
         tabIndex: existingIdx,
         cartId: existingTab.id,
-        tabName: existingTab.name
+        tabName: existingTab.name,
+        stayedPut: !willSwitch && !isAlreadyActive
       };
     }
 
-    const activeIdx = Math.max(0, state.carts.findIndex((c) => c.id === state.activeCartId));
-    const activeTab = state.carts[activeIdx] || state.carts[0];
-
-    // 2. Active tab has no customer yet -> attach directly
-    if (!activeTab?.customer) {
+    // 2. Active tab is idle (no customer, no items, payment closed) -> attach directly
+    if (!isActiveBusy && !activeTab?.customer) {
       const updatedCarts = state.carts.map((c) =>
-        c.id === activeTab.id ? { ...c, customer: cust, lastNfcTapAt: now } : c
+        c.id === activeTab.id ? { ...c, customer: cust, lastNfcTapAt: now, hasUnreadNfcTap: false } : c
       );
       set({
         carts: updatedCarts,
@@ -354,33 +431,41 @@ export const useCartStore = create<CartState>()(
         action: 'ATTACHED',
         tabIndex: activeIdx,
         cartId: activeTab.id,
-        tabName: activeTab.name
+        tabName: activeTab.name,
+        stayedPut: false
       };
     }
 
-    // 3. Active tab already belongs to a different customer -> reuse an empty unlinked tab first
+    // 3. Active tab is busy -> reuse an empty unlinked tab in background (or focus if explicitly requested)
     const emptyIdx = state.carts.findIndex((c) => c.id !== activeTab.id && !c.customer && c.items.length === 0);
     if (emptyIdx !== -1) {
       const emptyTab = state.carts[emptyIdx];
       const updatedCarts = state.carts.map((c, idx) =>
-        idx === emptyIdx ? { ...c, customer: cust, lastNfcTapAt: now } : c
+        idx === emptyIdx
+          ? { ...c, customer: cust, lastNfcTapAt: now, hasUnreadNfcTap: !shouldFocus }
+          : c
       );
-      set({
-        carts: updatedCarts,
-        activeCartId: emptyTab.id,
-        items: emptyTab.items,
-        customer: cust
-      });
+      if (shouldFocus) {
+        set({
+          carts: updatedCarts,
+          activeCartId: emptyTab.id,
+          items: emptyTab.items,
+          customer: cust
+        });
+      } else {
+        set({ carts: updatedCarts });
+      }
       return {
         action: 'REUSED_EMPTY',
         tabIndex: emptyIdx,
         cartId: emptyTab.id,
         tabName: emptyTab.name,
+        stayedPut: !shouldFocus,
         previousCustomer: activeTab.customer
       };
     }
 
-    // 4. Open a fresh parked tab automatically if under max 4 carts
+    // 4. Open a fresh parked tab automatically if under max 4 carts (stay put if active cart is busy)
     if (state.carts.length < 4) {
       const newId = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(now);
       const newTab: CartTab = {
@@ -388,19 +473,27 @@ export const useCartStore = create<CartState>()(
         name: `Cart ${state.carts.length + 1}`,
         items: [],
         customer: cust,
-        lastNfcTapAt: now
+        lastNfcTapAt: now,
+        hasUnreadNfcTap: !shouldFocus
       };
-      set({
-        carts: [...state.carts, newTab],
-        activeCartId: newId,
-        items: [],
-        customer: cust
-      });
+      if (shouldFocus) {
+        set({
+          carts: [...state.carts, newTab],
+          activeCartId: newId,
+          items: [],
+          customer: cust
+        });
+      } else {
+        set({
+          carts: [...state.carts, newTab]
+        });
+      }
       return {
         action: 'PARKED_NEW',
         tabIndex: state.carts.length,
         cartId: newId,
         tabName: newTab.name,
+        stayedPut: !shouldFocus,
         previousCustomer: activeTab.customer
       };
     }
@@ -512,7 +605,13 @@ export const useCartStore = create<CartState>()(
     const state = get();
     const targetCart = state.carts.find((c) => c.id === id);
     if (!targetCart) return;
+    const hasUnread = state.carts.some((c) => c.id === id && c.hasUnreadNfcTap);
     set({
+      ...(hasUnread
+        ? {
+            carts: state.carts.map((c) => (c.id === id ? { ...c, hasUnreadNfcTap: false } : c))
+          }
+        : {}),
       activeCartId: id,
       items: targetCart.items,
       customer: targetCart.customer ?? null
@@ -529,7 +628,7 @@ export const useCartStore = create<CartState>()(
 }),
     {
       name: 'layali_multi_cart_v1',
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => debouncedCartStorage),
       partialize: (state) => ({
         activeCartId: state.activeCartId,
         carts: state.carts

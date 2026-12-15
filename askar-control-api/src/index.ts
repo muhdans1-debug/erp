@@ -957,13 +957,17 @@ app.use('*', async (c, next) => {
 
   const isLocalhostOrigin =
     origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:');
+  const isNativeOrLocalOrigin =
+    origin === 'http://localhost' ||
+    origin === 'http://127.0.0.1' ||
+    origin === 'https://localhost' ||
+    origin === 'capacitor://localhost' ||
+    isLocalhostOrigin;
 
   if (path === '/ingest/rum') {
     const allowedRumOrigin =
       origin === 'https://askar-khata-pwa.vercel.app' ||
-      origin === 'https://localhost' ||
-      origin === 'capacitor://localhost' ||
-      isLocalhostOrigin ||
+      isNativeOrLocalOrigin ||
       origin.endsWith('.vercel.app');
     if (allowedRumOrigin) {
       c.header('Access-Control-Allow-Origin', origin);
@@ -976,9 +980,7 @@ app.use('*', async (c, next) => {
 
   if (path.startsWith('/public/')) {
     const allowedPublicOrigin =
-      origin === 'https://localhost' ||
-      origin === 'capacitor://localhost' ||
-      isLocalhostOrigin ||
+      isNativeOrLocalOrigin ||
       allowedControl.includes(origin) ||
       origin.endsWith('.vercel.app');
     if (origin && allowedPublicOrigin) {

@@ -295,7 +295,7 @@ export const LeftCartPane = React.memo<LeftCartPaneProps>(({
             type="button"
             onClick={onClearActiveCart}
             className="w-[40px] h-[40px] rounded-[10px] bg-[#221f21] hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 border border-[#383336] hover:border-rose-500/40 flex items-center justify-center transition-colors duration-75 cursor-pointer shrink-0"
-            title="Void / Clear Cart"
+            title="Clear Cart"
           >
             <Trash2 size={17} />
           </button>

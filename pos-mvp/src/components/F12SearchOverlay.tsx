@@ -160,7 +160,7 @@ export const F12SearchOverlay: React.FC<F12SearchOverlayProps> = ({
 
   return (
     <div
-      className="fixed inset-0 bg-black/75 backdrop-blur-xs z-[9999] flex flex-col items-center justify-start p-3 md:pt-4 animate-in fade-in duration-150 overflow-hidden"
+      className="fixed inset-0 bg-black/82 z-[9999] flex flex-col items-center justify-start p-3 md:pt-4 overflow-hidden"
       onClick={onClose}
     >
       <div

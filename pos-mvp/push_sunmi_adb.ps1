@@ -73,7 +73,8 @@ if ($validDevices.Count -eq 0) {
     exit 1
 }
 
-$targetDevice = $validDevices[0]
+$sunmiDevice = $validDevices | Where-Object { $_ -notlike "emulator-*" } | Select-Object -First 1
+$targetDevice = if ($sunmiDevice) { $sunmiDevice } else { $validDevices[0] }
 Write-Host "`n[+] Target Device selected: $targetDevice" -ForegroundColor Green
 
 # 5. Push and Install

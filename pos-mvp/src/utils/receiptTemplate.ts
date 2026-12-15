@@ -456,7 +456,8 @@ export function generateNBRReceiptHtml(props: ReceiptTemplateProps): string {
 
   ${props.isVoided ? `
   <div class="inverted-stamp">
-    *** FULL BILL VOIDED / فاتورة ملغاة ***
+    *** BILL CANCELLED — DO NOT PAY ***<br />
+    <span style="font-size: 10px;">فاتورة ملغاة — لا يُدفع</span>
   </div>` : ''}
 
   ${props.isReprint ? `

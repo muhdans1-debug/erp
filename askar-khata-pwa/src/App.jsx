@@ -1,11 +1,18 @@
 import { Component, Suspense, useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-router-dom';
-import CustomerTab from './pages/CustomerTab';
-import CustomerTabPreview from './pages/CustomerTabPreview';
 import HomeLookup from './pages/HomeLookup';
-import { KhataStatement } from './KhataStatement';
-import DevPortal from './pages/DevPortal';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 import { resolveCustomerSession } from './utils/persistentVault';
+import { reportClientTelemetry } from './utils/telemetryBeacon';
+
+const CustomerTab = lazyWithRetry(() => import('./pages/CustomerTab'), 'CustomerTab');
+const CustomerTabPreview = lazyWithRetry(() => import('./pages/CustomerTabPreview'), 'CustomerTabPreview');
+const KhataStatement = lazyWithRetry(
+  () => import('./KhataStatement').then((m) => ({ default: m.KhataStatement || m.default })),
+  'KhataStatement'
+);
+const InstallHub = lazyWithRetry(() => import('./pages/InstallHub'), 'InstallHub');
+const PrivacyPolicy = lazyWithRetry(() => import('./pages/PrivacyPolicy'), 'PrivacyPolicy');
 
 /**
  * DeepLinkHandler: Intercepts native Android App Links and Custom Schemes
@@ -64,6 +71,11 @@ class ErrorBoundary extends Component {
   }
   componentDidCatch(error, errorInfo) {
     console.error('PWA Application Crash Prevented:', error, errorInfo);
+    reportClientTelemetry({
+      errorType: 'REACT_CRASH',
+      message: error?.message || String(error || 'React ErrorBoundary crash'),
+      stackTop: error?.stack || errorInfo?.componentStack || ''
+    });
   }
 
   handleRefresh = async () => {
@@ -188,9 +200,14 @@ export default function App() {
         <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-emerald-400 font-bold text-sm tracking-wide">Loading Khata...</div>}>
           <Routes>
             <Route path="/" element={<RootDispatcher />} />
-            {/* Developer Stealth Console (No public links, secured by master password & biometrics) */}
-            <Route path="/dev" element={<DevPortal />} />
-            <Route path="/developer" element={<DevPortal />} />
+            {/* Founder/Dev operations live exclusively in isolated Askar Control Plane */}
+
+            {/* Public Privacy Policy for Play Store & Users */}
+            <Route path="/privacy" element={<PrivacyPolicy />} />
+
+            {/* Trusted Website APK & Cross-Device Install Hub */}
+            <Route path="/install" element={<InstallHub />} />
+            <Route path="/download" element={<InstallHub />} />
 
             {/* Isolated Customer Tab Redesign Preview (Approved Plan Preview Sandbox) */}
             <Route path="/preview" element={<CustomerTabPreview />} />

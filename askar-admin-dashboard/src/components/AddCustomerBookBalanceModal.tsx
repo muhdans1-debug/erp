@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookOpen, X, AlertCircle, CheckCircle2, ShieldCheck, Printer } from 'lucide-react';
-import { getApiBaseUrl } from '../utils/apiConfig';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, LAN_SERVER_URL, TAILSCALE_SERVER_URL } from '../utils/apiConfig';
+import { getAdminPin } from '../utils/auth';
 
 interface AddCustomerBookBalanceModalProps {
   customer: {
@@ -27,7 +28,7 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
 }) => {
   const [amount, setAmount] = useState<string>('');
   const [reference, setReference] = useState<string>('');
-  const [managerPin, setManagerPin] = useState<string>('1234');
+  const [managerPin, setManagerPin] = useState<string>(() => getAdminPin());
   const [printSlip, setPrintSlip] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -62,8 +63,9 @@ export const AddCustomerBookBalanceModal: React.FC<AddCustomerBookBalanceModalPr
       const candidates = [
         apiBase,
         'http://localhost:3000',
-        'http://192.168.8.7:3000',
-        'https://askar-edge-api.layali-askar-pos.workers.dev'
+        LAN_SERVER_URL,
+        TAILSCALE_SERVER_URL,
+        DEFAULT_EDGE_API_URL
       ].filter((val, idx, arr) => Boolean(val && val.trim()) && arr.indexOf(val) === idx);
 
       let success = false;

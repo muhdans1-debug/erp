@@ -13,7 +13,10 @@ import {
   ArrowLeft,
   PackageCheck,
   ShieldCheck,
-  Delete
+  Delete,
+  Eye,
+  EyeOff,
+  AlertTriangle
 } from 'lucide-react';
 import { getManagerPin, verifyManagerPinAsync } from '../utils/authUtils';
 
@@ -65,10 +68,18 @@ export default function ReceivingDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [lastScannedCode, setLastScannedCode] = useState<string | null>(null);
+  const [blindMode, setBlindMode] = useState(true);
+  const [blindRevealed, setBlindRevealed] = useState(false);
 
   // Keep refs to avoid stale closure or effect re-trigger loops
   const auditedItemsRef = useRef<POItem[]>([]);
   auditedItemsRef.current = auditedItems;
+
+  const blindModeRef = useRef(true);
+  blindModeRef.current = blindMode;
+
+  const blindRevealedRef = useRef(false);
+  blindRevealedRef.current = blindRevealed;
 
   const selectedPORef = useRef<PurchaseOrder | null>(null);
   selectedPORef.current = selectedPO;
@@ -143,6 +154,8 @@ export default function ReceivingDrawer({
       setAuditedItems([]);
       setStatusMessage(null);
       setLastScannedCode(null);
+      setBlindMode(true);
+      setBlindRevealed(false);
     }
   }, [isOpen, fetchTransitPOs]);
 
@@ -150,6 +163,7 @@ export default function ReceivingDrawer({
   const handleSelectPO = (po: PurchaseOrder) => {
     setSelectedPO(po);
     setStatusMessage(null);
+    setBlindRevealed(false);
     let rawItems: POItem[] = [];
     try {
       rawItems = typeof po.itemsJson === 'string'
@@ -218,8 +232,11 @@ export default function ReceivingDrawer({
 
       playBeep(true);
       const expected = target.reorderQuantity || target.expected_qty || 0;
+      const isHiddenBlind = blindModeRef.current && !blindRevealedRef.current;
       setStatusMessage({
-        text: `✓ Verified: ${target.name} (${nextQty}/${expected})`,
+        text: isHiddenBlind
+          ? `✓ Counted: ${target.name} (${nextQty} counted)`
+          : `✓ Verified: ${target.name} (${nextQty}/${expected})`,
         type: 'success'
       });
       return true; // Intercepted: Do NOT add to customer checkout cart!
@@ -258,6 +275,37 @@ export default function ReceivingDrawer({
     });
   };
 
+  const handleSetQty = (index: number, value: string) => {
+    const parsed = Math.max(0, parseInt(value, 10) || 0);
+    setAuditedItems((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], received_qty: parsed };
+      return next;
+    });
+  };
+
+  const handleRevealBlindCounts = () => {
+    setBlindRevealed(true);
+    const shortCount = auditedItems.filter((item) => {
+      const exp = Number(item.reorderQuantity || item.expected_qty || 0);
+      const rec = Number(item.received_qty || 0);
+      return rec < exp;
+    }).length;
+    if (shortCount > 0) {
+      playBeep(false);
+      setStatusMessage({
+        text: `⚠️ Short delivery flagged on ${shortCount} item(s). Review variances before ingesting stock.`,
+        type: 'error'
+      });
+    } else {
+      playBeep(true);
+      setStatusMessage({
+        text: '✓ Blind counts match expected quantities with zero shortages.',
+        type: 'success'
+      });
+    }
+  };
+
   // Mark all as verified in 1-tap
   const handleVerifyAll = () => {
     setAuditedItems((prev) =>
@@ -277,36 +325,64 @@ export default function ReceivingDrawer({
   const auditMetrics = useMemo(() => {
     let totalExpected = 0;
     let totalReceived = 0;
+    let shortDeliveryCount = 0;
+    let overDeliveryCount = 0;
     for (const item of auditedItems) {
       const exp = Number(item.reorderQuantity || item.expected_qty || 0);
       const rec = Number(item.received_qty || 0);
       totalExpected += exp;
       totalReceived += rec;
+      if (rec < exp) shortDeliveryCount++;
+      else if (rec > exp) overDeliveryCount++;
     }
     const percent = totalExpected > 0 ? Math.min(100, Math.round((totalReceived / totalExpected) * 100)) : 0;
-    return { totalExpected, totalReceived, percent };
+    return { totalExpected, totalReceived, shortDeliveryCount, overDeliveryCount, percent };
   }, [auditedItems]);
 
   // Finalize Receipt: Commit to SQLite and Update Inventory
   const handleApproveAndReceive = async () => {
     if (!selectedPO) return;
+    if (blindMode && !blindRevealed) {
+      handleRevealBlindCounts();
+      return;
+    }
     setSubmitting(true);
     setStatusMessage(null);
 
     try {
-      // If user hasn't verified individual units, default to receiving full expected quantities
       const itemsToIngest = auditedItems.map((i) => {
         const expected = Number(i.reorderQuantity || i.expected_qty || 1);
-        const received = typeof i.received_qty === 'number' && i.received_qty > 0 ? i.received_qty : expected;
+        const received = blindMode || blindRevealed || auditMetrics.totalReceived > 0
+          ? Number(i.received_qty ?? 0)
+          : expected;
+        const variance = received - expected;
         return {
           id: i.id,
           barcode: i.barcode,
           qty: received,
+          expectedQty: expected,
+          variance,
+          shortDelivery: received < expected,
           name: i.name
         };
       });
 
-      const payload = { receivedItems: itemsToIngest };
+      const shortDeliveries = itemsToIngest
+        .filter((item) => item.shortDelivery)
+        .map((item) => ({
+          id: item.id,
+          name: item.name,
+          expectedQty: item.expectedQty,
+          countedQty: item.qty,
+          shortage: item.expectedQty - item.qty
+        }));
+
+      const payload = {
+        receivedItems: itemsToIngest,
+        blindReceiving: blindMode,
+        hasShortDelivery: shortDeliveries.length > 0,
+        shortDeliveries
+      };
 
       const res = await fetch(`${apiBase}/api/purchase-orders/${selectedPO.id}/receive`, {
         method: 'POST',
@@ -525,7 +601,7 @@ export default function ReceivingDrawer({
           /* VIEW 3: PO ITEM AUDIT & BARCODE SCANNING */
           <div className="flex-1 flex flex-col">
             {/* Top Back & Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-[#2b272a]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#2b272a]">
               <button
                 type="button"
                 onClick={() => setSelectedPO(null)}
@@ -534,13 +610,42 @@ export default function ReceivingDrawer({
                 <ArrowLeft size={14} /> Back to Shipments
               </button>
 
-              <button
-                type="button"
-                onClick={handleVerifyAll}
-                className="text-xs font-extrabold text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/15 px-3 py-1.5 rounded-lg border border-emerald-500/40 active:scale-95 transition-all"
-              >
-                <CheckCircle2 size={13} /> Verify All Expected
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextBlind = !blindMode;
+                    setBlindMode(nextBlind);
+                    if (!nextBlind) setBlindRevealed(true);
+                  }}
+                  className={`text-xs font-extrabold flex items-center gap-1.5 cursor-pointer px-3 py-1.5 rounded-lg border transition-all ${
+                    blindMode
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                      : 'bg-[#221f21] text-[#adb5bd] border-[#383336]'
+                  }`}
+                >
+                  {blindMode && !blindRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                  {blindMode ? 'Blind Mode' : 'Standard Mode'}
+                </button>
+
+                {(!blindMode || blindRevealed) ? (
+                  <button
+                    type="button"
+                    onClick={handleVerifyAll}
+                    className="text-xs font-extrabold text-emerald-300 flex items-center gap-1 cursor-pointer bg-emerald-500/15 px-3 py-1.5 rounded-lg border border-emerald-500/40 active:scale-95 transition-all"
+                  >
+                    <CheckCircle2 size={13} /> Verify All Expected
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRevealBlindCounts}
+                    className="text-xs font-extrabold text-sky-300 flex items-center gap-1 cursor-pointer bg-sky-500/15 px-3 py-1.5 rounded-lg border border-sky-500/40 active:scale-95 transition-all"
+                  >
+                    <Eye size={13} /> Reveal &amp; Check Variance
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Active PO Banner */}
@@ -551,21 +656,46 @@ export default function ReceivingDrawer({
                   <p className="text-[11px] text-[#adb5bd] font-mono">PO #{selectedPO.id.slice(0, 8).toUpperCase()}</p>
                 </div>
                 <div className="text-right">
-                  <span className="text-xs font-black font-mono text-emerald-400">
-                    {auditMetrics.totalReceived} / {auditMetrics.totalExpected} Units
-                  </span>
-                  <div className="text-[10px] text-[#adb5bd]">{auditMetrics.percent}% Verified</div>
+                  {blindMode && !blindRevealed ? (
+                    <>
+                      <span className="text-xs font-black font-mono text-amber-300">
+                        {auditMetrics.totalReceived} Counted
+                      </span>
+                      <div className="text-[10px] text-[#adb5bd]">Expected Qty Hidden (Blind)</div>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-xs font-black font-mono text-emerald-400">
+                        {auditMetrics.totalReceived} / {auditMetrics.totalExpected} Units
+                      </span>
+                      <div className="text-[10px] text-[#adb5bd]">{auditMetrics.percent}% Verified</div>
+                    </>
+                  )}
                 </div>
               </div>
 
               {/* Progress bar */}
               <div className="w-full bg-[#221f21] h-2 rounded-full overflow-hidden">
                 <div
-                  className="bg-[#10b981] h-full transition-all duration-300"
-                  style={{ width: `${auditMetrics.percent}%` }}
+                  className={`${blindMode && !blindRevealed ? 'bg-amber-400' : 'bg-[#10b981]'} h-full transition-all duration-300`}
+                  style={{ width: `${blindMode && !blindRevealed ? (auditMetrics.totalReceived > 0 ? 50 : 0) : auditMetrics.percent}%` }}
                 />
               </div>
             </div>
+
+            {(!blindMode || blindRevealed) && auditMetrics.shortDeliveryCount > 0 && (
+              <div className="bg-rose-500/15 border border-rose-500/45 rounded-xl px-3.5 py-2.5 mb-3 flex items-center justify-between gap-2 text-xs text-rose-200">
+                <div className="flex items-center gap-2 font-bold">
+                  <AlertTriangle size={15} className="text-rose-400 shrink-0" />
+                  <span>
+                    Short Delivery Alert: {auditMetrics.shortDeliveryCount} item(s) below expected quantity!
+                  </span>
+                </div>
+                <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-rose-500/25 border border-rose-400/40 font-black shrink-0">
+                  VARIANCE LOGGED
+                </span>
+              </div>
+            )}
 
             {/* Scanner Active Banner */}
             <div className="bg-[#161416] border border-emerald-500/35 rounded-lg px-3 py-2 mb-3 flex items-center justify-between">
@@ -601,22 +731,37 @@ export default function ReceivingDrawer({
               {auditedItems.map((item, idx) => {
                 const expected = Number(item.reorderQuantity || item.expected_qty || 0);
                 const received = Number(item.received_qty || 0);
-                const isComplete = received >= expected && expected > 0;
+                const showExpected = !blindMode || blindRevealed;
+                const isShort = showExpected && received < expected;
+                const isOver = showExpected && received > expected;
+                const isComplete = showExpected && received === expected && expected > 0;
 
                 return (
                   <div
                     key={item.id || idx}
                     className={`p-3 rounded-xl border transition-all ${
-                      isComplete
+                      isShort
+                        ? 'bg-rose-500/10 border-rose-500/45'
+                        : isComplete || isOver
                         ? 'bg-emerald-500/10 border-emerald-500/45'
                         : 'bg-[#161416] border-[#2b272a]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           {isComplete && <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />}
                           <h4 className="text-xs font-extrabold text-[#f8f9fa] truncate">{item.name}</h4>
+                          {isShort && (
+                            <span className="text-[10px] font-black font-mono px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                              SHORT -{expected - received}
+                            </span>
+                          )}
+                          {isOver && (
+                            <span className="text-[10px] font-black font-mono px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">
+                              OVER +{received - expected}
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <span className="text-[10px] font-mono px-1.5 py-0.5 bg-[#0b090a] rounded text-[#ced4da] border border-[#2b272a]">
@@ -628,7 +773,7 @@ export default function ReceivingDrawer({
                         </div>
                       </div>
 
-                      {/* Quantity Stepper */}
+                      {/* Quantity Stepper + Direct Blind Count Input */}
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
@@ -637,11 +782,20 @@ export default function ReceivingDrawer({
                         >
                           <Minus size={14} />
                         </button>
-                        <div className="w-12 text-center">
-                          <span className={`text-sm font-black font-mono ${isComplete ? 'text-emerald-400' : 'text-[#f8f9fa]'}`}>
-                            {received}
+                        <div className="w-16 text-center">
+                          <input
+                            type="number"
+                            min={0}
+                            value={received}
+                            onChange={(e) => handleSetQty(idx, e.target.value)}
+                            aria-label={`Counted quantity for ${item.name}`}
+                            className={`w-full text-center text-sm font-black font-mono bg-[#0b090a] border border-[#383336] rounded-md py-0.5 outline-none focus:border-emerald-400 ${
+                              isShort ? 'text-rose-300' : isComplete ? 'text-emerald-400' : 'text-[#f8f9fa]'
+                            }`}
+                          />
+                          <span className="text-[10px] text-[#adb5bd] block mt-0.5 font-mono">
+                            {showExpected ? `/ ${expected}` : '/ ?'}
                           </span>
-                          <span className="text-[10px] text-[#adb5bd] block -mt-1 font-mono">/ {expected}</span>
                         </div>
                         <button
                           type="button"
@@ -663,14 +817,18 @@ export default function ReceivingDrawer({
                 type="button"
                 onClick={handleApproveAndReceive}
                 disabled={submitting || auditedItems.length === 0}
-                className="w-full py-4 rounded-xl bg-[#10b981] hover:bg-emerald-500 disabled:bg-[#221f21] disabled:text-[#6c757d] disabled:cursor-not-allowed text-[#052e16] font-black text-sm tracking-wide transition-all active:scale-[0.99] cursor-pointer shadow-lg flex items-center justify-center gap-2"
+                className={`w-full py-4 rounded-xl font-black text-sm tracking-wide transition-all active:scale-[0.99] cursor-pointer shadow-lg flex items-center justify-center gap-2 disabled:bg-[#221f21] disabled:text-[#6c757d] disabled:cursor-not-allowed ${
+                  blindMode && !blindRevealed
+                    ? 'bg-amber-400 hover:bg-amber-300 text-black'
+                    : 'bg-[#10b981] hover:bg-emerald-500 text-[#052e16]'
+                }`}
               >
-                <PackageCheck size={18} />
+                {blindMode && !blindRevealed ? <Eye size={18} /> : <PackageCheck size={18} />}
                 {submitting
                   ? 'Updating SQLite Inventory...'
-                  : auditMetrics.totalReceived > 0
-                  ? `Receive & Ingest Stock (${auditMetrics.totalReceived} units)`
-                  : `Receive All Expected (${auditMetrics.totalExpected} units)`}
+                  : blindMode && !blindRevealed
+                  ? `Submit Blind Count (${auditMetrics.totalReceived} counted) & Reveal`
+                  : `Confirm & Ingest Stock (${auditMetrics.totalReceived} units)`}
               </button>
             </div>
           </div>

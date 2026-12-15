@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { db } from '../db.js';
 import { managerAuth } from '../middleware/auth.js';
+import { requireEntitlement } from '../middleware/entitlements.js';
 import { 
   getRegionalIsoString, 
   ensureRegionalIso, 
@@ -9,6 +10,9 @@ import {
   getRegionalFormattedDate, 
   getRegionalFormattedTime 
 } from '../utils/time.js';
+import { calcExpectedDrawerCash, calcDrawerVariance, roundBhd } from '../utils/posMath.js';
+import { triggerOwnerReportOnShiftClose } from '../services/ownerReportService.js';
+import { emitSiemToControlPlane } from '../services/controlTelemetryShipper.js';
 
 export default async function shiftRoutes(fastify, options) {
   // --- Shift Management, Blind Reconciliation, Cashier Login & Z-Reports ---
@@ -102,7 +106,7 @@ fastify.post('/api/employees/verify-pin', async (request, reply) => {
       if (matchingEmployees.length > 0) {
         // Prefer MANAGER/ADMIN role so back-office manager PIN checks pass seamlessly
         matchedEmployee = matchingEmployees.find(e => e.role === 'MANAGER' || e.role === 'ADMIN') || matchingEmployees[0];
-      } else if (cleanPin === '1234' || cleanPin === '9999') {
+      } else if (cleanPin === '9999') {
         matchedEmployee = {
           id: 'emp_manager_1',
           name: 'Store Manager',
@@ -113,8 +117,8 @@ fastify.post('/api/employees/verify-pin', async (request, reply) => {
     }
   }
 
-  // 3. Ultimate Store Manager Fallback for standard store PINs (1234 / 9999)
-  if (!matchedEmployee && (cleanPin === '1234' || cleanPin === '9999')) {
+  // 3. Ultimate Store Manager Fallback for bootstrap manager PIN (9999) — never escalate cashier PIN 1234
+  if (!matchedEmployee && cleanPin === '9999') {
     matchedEmployee = {
       id: 'emp_manager_1',
       name: 'Store Manager',
@@ -128,6 +132,9 @@ fastify.post('/api/employees/verify-pin', async (request, reply) => {
     attempts.count += 1;
     if (attempts.count >= 5) {
       attempts.lockUntil = now + 60000; // Lock for 60 seconds
+      emitSiemToControlPlane('PIN_BRUTE_FORCE_LOCKOUT', 'CRITICAL', ip || 'pos_client', `POS PIN verification locked for ${ip} after ${attempts.count} failed tries`, { sourceIp: ip, autoQuarantine: true }).catch(() => {});
+    } else {
+      emitSiemToControlPlane('POS_PIN_VERIFY_FAILED', 'MEDIUM', ip || 'pos_client', `Failed employee/manager PIN attempt on POS (${attempts.count}/5)`, { sourceIp: ip }).catch(() => {});
     }
     pinAttempts.set(ip, attempts);
     
@@ -209,65 +216,92 @@ fastify.post('/api/employees', { preHandler: managerAuth }, async (request, repl
   }
 });
 
+const ensureLocalShiftColumns = async () => {
+  try {
+    const info = await db.execute('PRAGMA table_info(Shift)');
+    const cols = new Set((info.rows || []).map(r => r.name));
+    if (!cols.has('employeeId')) await db.execute('ALTER TABLE Shift ADD COLUMN employeeId TEXT');
+    if (!cols.has('storeId')) await db.execute('ALTER TABLE Shift ADD COLUMN storeId TEXT');
+    if (!cols.has('terminalId')) await db.execute("ALTER TABLE Shift ADD COLUMN terminalId TEXT DEFAULT 'R01'");
+  } catch {}
+};
+
 // 1. Start Shift (Opening Float & ShiftSession Creation)
 fastify.post('/api/shifts/start', async (request, reply) => {
-  const { cashierName, openingCash, employeeId } = request.body || {};
-  const floatAmount = parseFloat(openingCash);
-  if (isNaN(floatAmount) || floatAmount < 0) {
-    return reply.status(400).send({ error: 'Valid opening float amount is required' });
-  }
-
-  // Check if there is already an open shift
-  const existingOpen = await db.orm.Shift.where({ status: 'OPEN' }).all().first();
-  if (existingOpen) {
-    return reply.status(409).send({
-      success: false,
-      error: 'An active open shift already exists for this register. Please reconcile and close the current shift first.',
-      shiftId: existingOpen.id,
-      shift: existingOpen
-    });
-  }
-
-  const shiftId = `shift_${crypto.randomUUID().slice(0, 8)}`;
-  const empId = employeeId || 'emp_cashier_1';
-  const nowIso = getRegionalIsoString();
-
-  const newShift = {
-    id: shiftId,
-    cashierName: cashierName ? String(cashierName).trim() : 'Cashier 1',
-    employeeId: empId,
-    openingCash: Number(floatAmount.toFixed(3)),
-    status: 'OPEN',
-    tenantId: 'tenant_1',
-    openedAt: nowIso,
-    closedAt: null,
-    closingCash: null,
-    notes: null
-  };
-
-  await db.orm.Shift.create(newShift);
-
-  // Persist to local LibSQL ShiftSession table
   try {
-    await queryLocalDevDb(`
-      INSERT INTO ShiftSession (id, tenantId, employee_id, starting_cash, status, opened_at)
-      VALUES (?, 'tenant_1', ?, ?, 'OPEN', ?)
-    `, [shiftId, empId, Number(floatAmount.toFixed(3)), nowIso]);
-  } catch (e) {
-    fastify.log.warn(`Local ShiftSession insert error: ${e.message}`);
-  }
+    await ensureLocalShiftColumns();
+    const { cashierName, openingCash, employeeId, terminalId: reqTerminalId } = request.body || {};
+    const floatAmount = parseFloat(openingCash);
+    if (isNaN(floatAmount) || floatAmount < 0) {
+      return reply.status(400).send({ error: 'Valid opening float amount is required' });
+    }
 
-  // Also mirror to Turso cloud
-  try {
+    // Check if there is already an open shift
+    const existingOpen = await db.orm.Shift.where({ status: 'OPEN' }).all().first();
+    if (existingOpen) {
+      return reply.status(409).send({
+        success: false,
+        error: 'An active open shift already exists for this register. Please reconcile and close the current shift first.',
+        shiftId: existingOpen.id,
+        shift: existingOpen
+      });
+    }
+
+    const shiftId = `shift_${crypto.randomUUID().slice(0, 8)}`;
+    const empId = employeeId || 'emp_cashier_1';
+    const rawTenant = (process.env.TENANT_ID || '').trim();
+    const rawStore = (process.env.STORE_ID || '').trim();
+    const tenantId = rawTenant && !rawTenant.includes('=') ? rawTenant : 'tenant_1';
+    const storeId = rawStore && !rawStore.includes('=') ? rawStore : 'store_1';
+    const terminalId = (reqTerminalId || process.env.TERMINAL_ID || 'R01').trim();
+    const nowIso = getRegionalIsoString();
+
+    const newShift = {
+      id: shiftId,
+      cashierName: cashierName ? String(cashierName).trim() : 'Cashier 1',
+      employeeId: empId,
+      storeId,
+      terminalId,
+      openingCash: Number(floatAmount.toFixed(3)),
+      status: 'OPEN',
+      tenantId,
+      openedAt: nowIso,
+      closedAt: null,
+      closingCash: null,
+      notes: null
+    };
+
+    // Ensure Tenant & Store parent rows exist before inserting Shift (avoids FK constraint failure on new Plan 1/2 stores)
     await db.execute({
-      sql: `INSERT INTO ShiftSession (id, tenantId, employee_id, starting_cash, status, opened_at)
-            VALUES (?, 'tenant_1', ?, ?, 'OPEN', ?)`,
-      args: [shiftId, empId, Number(floatAmount.toFixed(3)), nowIso]
-    });
-  } catch { }
+      sql: `INSERT OR IGNORE INTO Tenant (id, name) VALUES (?, ?)`,
+      args: [tenantId, (process.env.STORE_NAME || 'Askar Tenant').trim()]
+    }).catch(() => {});
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO Store (id, tenantId, code, name) VALUES (?, ?, ?, ?)`,
+      args: [storeId, tenantId, storeId, (process.env.STORE_NAME || 'Askar Store').trim()]
+    }).catch(() => {});
 
-  fastify.log.info(`Shift started by ${newShift.cashierName} with Opening Float BD ${newShift.openingCash.toFixed(3)} (ID: ${newShift.id})`);
-  return { success: true, shiftId: newShift.id, shift: newShift };
+    await db.orm.Shift.create(newShift);
+
+    // Persist to local LibSQL ShiftSession table
+    try {
+      await queryLocalDevDb(`
+        INSERT INTO ShiftSession (id, tenantId, employee_id, starting_cash, status, opened_at)
+        VALUES (?, ?, ?, ?, 'OPEN', ?)
+      `, [shiftId, tenantId, empId, Number(floatAmount.toFixed(3)), nowIso]);
+    } catch (e) {
+      fastify.log.warn(`Local ShiftSession insert error: ${e.message}`);
+    }
+
+    fastify.log.info(`Shift started by ${newShift.cashierName} with Opening Float BD ${newShift.openingCash.toFixed(3)} (ID: ${newShift.id})`);
+    return { success: true, shiftId: newShift.id, shift: newShift };
+  } catch (err) {
+    fastify.log.error(err, 'Failed to start shift');
+    return reply.status(500).send({
+      success: false,
+      error: err?.message || 'Failed to open cash register'
+    });
+  }
 });
 
 // 2. Get current active open shift
@@ -398,15 +432,27 @@ const performShiftClose = async (requestedId, body, fastify, reply, request) => 
     await queryLocalDevDb(`UPDATE Sale SET shiftId = ? WHERE (shiftId IS NULL OR shiftId = '') AND createdAt >= ?`, [id, shiftOpenIso]);
   } catch { }
 
-  // Calculate Expected Cash: Starting Float + Shift Cash Sales + Khata Cash Payments - Drawer Payouts - Refunds
+  // Calculate Expected Cash & Variance using posMath
   const zData = await calculateZReport(id);
   const startingFloat = Number(shift.openingCash || 0);
   const cashSales = Number(zData.cashSales || 0);
   const refundsCash = Number(zData.refunds || 0);
   const paidOuts = Number(zData.supplierPayments || 0);
-  const expectedCash = Number((zData.expectedDrawerCash ?? (startingFloat + cashSales - refundsCash - paidOuts)).toFixed(3));
-  const declaredCash = Number((isNaN(countedCash) ? 0 : countedCash).toFixed(3));
-  const variance = Number((declaredCash - expectedCash).toFixed(3));
+  const shiftKhataCash = Number(zData.khataCashCollected || 0);
+
+  const expectedCash = zData.expectedDrawerCash !== undefined
+    ? Number(zData.expectedDrawerCash)
+    : calcExpectedDrawerCash({
+      openingFloat: startingFloat,
+      cashSales,
+      khataCashIn: shiftKhataCash,
+      cashRefunds: refundsCash,
+      cashPayouts: paidOuts
+    });
+
+  const declaredCash = roundBhd(isNaN(countedCash) ? 0 : countedCash);
+  const varResult = calcDrawerVariance(declaredCash, expectedCash);
+  const variance = varResult.variance;
 
   const nowIso = getRegionalIsoString();
   const shiftOpenIso = shift.openedAt ? ensureRegionalIso(shift.openedAt) : nowIso;
@@ -504,6 +550,13 @@ const performShiftClose = async (requestedId, body, fastify, reply, request) => 
     });
   }
 
+  // Trigger automated nightly owner WhatsApp summary on shift close if configured
+  if (process.env.NODE_ENV !== 'test') {
+    triggerOwnerReportOnShiftClose().catch((err) => {
+      fastify.log.warn(`Owner shift-close report notice: ${err?.message || err}`);
+    });
+  }
+
   const closedShift = await db.orm.Shift.where({ id }).all().first();
   fastify.log.info(`Shift ${id} blind-closed: Expected BHD ${expectedCash}, Actual BHD ${declaredCash}, Variance: ${variance} BHD`);
 
@@ -533,7 +586,7 @@ fastify.post('/api/shifts/close', async (request, reply) => {
 });
 
 // 4. List all Shift Sessions with full Reconciliation Statement for Manager Back-Office (Secured to protect blind count)
-fastify.get('/api/shifts/reconciliation', { preHandler: managerAuth }, async (request, reply) => {
+fastify.get('/api/shifts/reconciliation', { preHandler: [managerAuth, requireEntitlement('shiftCashAudit', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
   try {
     let rows = [];
     try {
@@ -634,11 +687,14 @@ fastify.get('/api/shifts/reconciliation', { preHandler: managerAuth }, async (re
   }
 });
 
-// 5. List recent shifts for legacy audit
-fastify.get('/api/shifts', async () => {
-  const allShifts = await db.orm.Shift.all();
-  allShifts.sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
-  return { success: true, shifts: allShifts };
+// 5. List recent shifts (Indexed ORDER BY + LIMIT instead of Shift.all())
+fastify.get('/api/shifts', async (request) => {
+  const limit = Math.min(Math.max(parseInt(request.query?.limit, 10) || 100, 1), 500);
+  const res = await db.execute({
+    sql: `SELECT * FROM Shift ORDER BY openedAt DESC LIMIT ?`,
+    args: [limit]
+  });
+  return { success: true, shifts: res.rows || [] };
 });
 
 // Helper: Calculate Comprehensive Z-Report with Opening Float & Supplier Payments
@@ -650,9 +706,8 @@ const calculateZReport = async (shiftId = null) => {
   if (!shift) {
     shift = await db.orm.Shift.where({ status: 'OPEN' }).all().first();
     if (!shift) {
-      const allShifts = await db.orm.Shift.all();
-      allShifts.sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
-      shift = allShifts[0] || null;
+      const latestRes = await db.execute(`SELECT * FROM Shift ORDER BY openedAt DESC LIMIT 1`);
+      shift = latestRes.rows?.[0] || null;
     }
   }
 
@@ -713,7 +768,7 @@ const calculateZReport = async (shiftId = null) => {
     }
   });
 
-  // 2. Fetch cash drawer payouts during shift (excluding non-cash accounting adjustments like BAD_DEBT)
+  // 2. Fetch cash drawer payouts during shift (expenses + Salfah cash advances + cash deposit refunds)
   let shiftExpenses = [];
   let supplierPayments = 0;
   try {
@@ -730,13 +785,37 @@ const calculateZReport = async (shiftId = null) => {
     shiftExpenses = [];
   }
 
-  // 2b. Fetch Khata customer cash collections deposited into till drawer during this shift
+  // 2a. Include Salfah (Cash Advance) till dispensations and Card Deposit cash refunds in drawer cash out
+  try {
+    const tillOutRes = await db.execute({
+      sql: `SELECT type, amount, reference, subledger_type FROM KhataLedger
+            WHERE (COALESCE(timestamp, created_at) BETWEEN ? AND ?)
+              AND (
+                (subledger_type = 'CASH_ADVANCE' AND type = 'CHARGE' AND amount > 0)
+                OR type = 'CARD_DEPOSIT_REFUND'
+              )`,
+      args: [startIso, endIso]
+    });
+    for (const row of tillOutRes.rows || []) {
+      if (row.subledger_type === 'CASH_ADVANCE' && row.type === 'CHARGE') {
+        supplierPayments += Math.abs(Number(row.amount) || 0);
+      } else if (row.type === 'CARD_DEPOSIT_REFUND') {
+        const m = String(row.reference || '').match(/(?:Refund|Full):\s*BD\s*(\d+(?:\.\d+)?)/i);
+        if (m) supplierPayments += Number(m[1]) || 0;
+      }
+    }
+  } catch {}
+
+  // 2b. Fetch Khata customer cash collections & direct cash Card Deposits deposited into till drawer during this shift
   let shiftKhataCash = 0;
   try {
     const ledgerRes = await db.execute({
-      sql: `SELECT amount, reference FROM KhataLedger 
+      sql: `SELECT type, amount, reference FROM KhataLedger 
             WHERE (COALESCE(timestamp, created_at) BETWEEN ? AND ?) 
-              AND (type = 'PAYMENT' OR type = 'PAYMENT_IN' OR amount < 0)
+              AND (
+                type = 'PAYMENT' OR type = 'PAYMENT_IN' OR amount < 0
+                OR (type = 'CARD_DEPOSIT' AND COALESCE(reference, '') NOT LIKE '%Cleared with%')
+              )
               AND (COALESCE(reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(reference, '') NOT LIKE 'Refund Credit Note%')`,
       args: [startIso, endIso]
     });
@@ -745,15 +824,26 @@ const calculateZReport = async (shiftId = null) => {
         const ref = String(entry.reference || '').toLowerCase();
         return !ref.includes('benefit') && !ref.includes('void') && !ref.includes('refund') && !ref.includes('rebalance');
       })
-      .reduce((sum, entry) => sum + Math.abs(Number(entry.amount) || 0), 0);
+      .reduce((sum, entry) => {
+        if (entry.type === 'CARD_DEPOSIT') {
+          const m = String(entry.reference || '').match(/Custodial Trust:\s*BD\s*(\d+(?:\.\d+)?)/i);
+          return sum + (m ? (Number(m[1]) || 0) : 0);
+        }
+        return sum + Math.abs(Number(entry.amount) || 0);
+      }, 0);
   } catch (err) {
     shiftKhataCash = 0;
   }
 
-  // 3. THE MASTER FORMULA:
+  // 3. THE MASTER FORMULA using Unified posMath:
   // expectedDrawerCash = openingCash + cashSales + shiftKhataCash - refunds - supplierPayments
-  const rawExpected = openingCash + cashSales + shiftKhataCash - refunds - supplierPayments;
-  const expectedDrawerCash = Number(rawExpected.toFixed(3));
+  const expectedDrawerCash = calcExpectedDrawerCash({
+    openingFloat: openingCash,
+    cashSales,
+    khataCashIn: shiftKhataCash,
+    cashRefunds: refunds,
+    cashPayouts: supplierPayments
+  });
 
   return {
     date: getRegionalFormattedDate(),
@@ -781,7 +871,7 @@ const calculateZReport = async (shiftId = null) => {
 };
 
 // Generate End of Day Z-Report by specific Shift ID (Restricted to Authorized Managers)
-fastify.get('/api/reports/z-report/:shiftId', { preHandler: managerAuth }, async (request, reply) => {
+fastify.get('/api/reports/z-report/:shiftId', { preHandler: [managerAuth, requireEntitlement('shiftCashAudit', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
   const { shiftId } = request.params;
   try {
     const report = await calculateZReport(shiftId);
@@ -793,7 +883,7 @@ fastify.get('/api/reports/z-report/:shiftId', { preHandler: managerAuth }, async
 });
 
 // Generate End of Day Z-Report (Current Shift or Active Day - Restricted to Authorized Managers)
-fastify.get('/api/reports/z-report', { preHandler: managerAuth }, async (request, reply) => {
+fastify.get('/api/reports/z-report', { preHandler: [managerAuth, requireEntitlement('shiftCashAudit', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
   try {
     const report = await calculateZReport(null);
     return { success: true, report };

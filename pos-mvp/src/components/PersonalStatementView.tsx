@@ -97,7 +97,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
       apiBase,
       DEFAULT_EDGE_API_URL,
       getApiBaseUrl(),
-      'http://192.168.8.7:3000',
+      'http://192.168.8.45:3000',
       'http://localhost:3000'
     ].filter((val, idx, arr): val is string => Boolean(val && val.trim()) && arr.indexOf(val) === idx);
 
@@ -495,7 +495,7 @@ export const PersonalStatementView: React.FC<PersonalStatementViewProps> = ({
 
       if (res && res.ok) {
         if (payMethod === 'CASH') kickCashDrawer().catch(() => { });
-        playThankYouVoice('KHATA_PAYMENT');
+        playThankYouVoice('KHATA_PAYMENT', undefined, selectedCustomer);
 
         const newBal = willForgiveGoodwill ? 0 : Math.max(0, prevBal - amountNum);
 

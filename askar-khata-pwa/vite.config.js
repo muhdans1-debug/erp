@@ -1,5 +1,6 @@
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import legacy from '@vitejs/plugin-legacy';
 import { defineConfig } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,7 +32,16 @@ const pwaPrecachePlugin = () => ({
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    legacy({
+      targets: ['chrome >= 67', 'android >= 7', 'safari >= 13.4'],
+      modernPolyfills: true,
+      renderLegacyChunks: true
+    }),
+    pwaPrecachePlugin()
+  ],
   server: {
     port: 5174,
     host: '0.0.0.0',
@@ -44,8 +54,9 @@ export default defineConfig({
     }
   },
   build: {
-    target: ['es2020', 'chrome80', 'safari14', 'edge80', 'firefox78'],
-    cssTarget: ['chrome80', 'safari14', 'firefox78'],
+    target: ['es2019', 'chrome72', 'safari13.4', 'edge79', 'firefox78'],
+    cssTarget: ['chrome72', 'safari13.4', 'firefox78'],
+    minify: 'terser',
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -54,6 +65,9 @@ export default defineConfig({
           }
           if (id.includes('node_modules/lucide-react')) {
             return 'icons';
+          }
+          if (id.includes('@capacitor')) {
+            return 'capacitor';
           }
         }
       }

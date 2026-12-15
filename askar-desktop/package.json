@@ -1,0 +1,58 @@
+{
+  "name": "askar-desktop",
+  "version": "1.0.0",
+  "description": "Askar One — All-in-One Enterprise Retail POS & Store Server",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "pack:dir": "electron-builder --win dir",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "dependencies": {
+    "electron-updater": "^6.6.2"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.askarpos.desktop",
+    "productName": "Askar POS",
+    "afterPack": "./afterPack.cjs",
+    "directories": {
+      "output": "../releases/desktop-dist"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "staged-runtime/pos-mvp",
+        "to": "pos-mvp"
+      },
+      {
+        "from": "staged-runtime/askar-admin-dashboard",
+        "to": "askar-admin-dashboard"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Askar POS"
+    }
+  }
+}

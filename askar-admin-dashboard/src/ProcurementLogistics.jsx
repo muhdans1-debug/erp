@@ -48,7 +48,10 @@ const BAHRAIN_DISTRIBUTORS = [
   }
 ];
 
-export default function ProcurementLogistics({ apiBase = 'http://localhost:3000' }) {
+import { getApiBaseUrl } from './utils/apiConfig';
+
+export default function ProcurementLogistics({ apiBase: propApiBase }) {
+  const apiBase = propApiBase || getApiBaseUrl();
   const [activeView, setActiveView] = useState('predictive'); // 'predictive' | 'manual'
   const [drafts, setDrafts] = useState([]);
   const [loading, setLoading] = useState(false);

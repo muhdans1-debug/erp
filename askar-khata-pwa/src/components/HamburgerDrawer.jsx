@@ -1,5 +1,8 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { resilientApiFetch, DEFAULT_STORE_BRAND } from '../utils/apiConfig';
+import { getOrCreateDeviceId } from '../utils/persistentVault';
+import { requestCustomerPushPermission, showNativeAndroidBarNotification } from '../utils/pushNotifications';
 import { 
   X, 
   Search, 
@@ -19,7 +22,6 @@ import {
   ArrowRight,
   ExternalLink,
   ChevronRight,
-  Sparkles,
   RefreshCw,
   Bell,
   BellRing,
@@ -39,7 +41,6 @@ const DRAWER_TEXTS = {
     unfreezeKhata: 'Unlock Khata',
     liveTab: 'Live Balance & Quick Pay',
     fullStatement: 'Itemized Statement (PIN)',
-    payBenefit: 'Settle via BenefitPay',
     privacyMode: 'Camp Privacy Mode',
     privacyHide: 'Hide Balance (Private)',
     privacyShow: 'Show Balance',
@@ -74,7 +75,6 @@ const DRAWER_TEXTS = {
     unfreezeKhata: 'إلغاء التجميد وفتح الحساب',
     liveTab: 'كشف الحساب المباشر والسداد',
     fullStatement: 'كشف الحساب التفصيلي (رقم سري)',
-    payBenefit: 'السداد عبر بنفت بي',
     privacyMode: 'وضع الخصوصية في السكن',
     privacyHide: 'إخفاء الرصيد (خصوصية)',
     privacyShow: 'إظهار الرصيد',
@@ -109,7 +109,6 @@ const DRAWER_TEXTS = {
     unfreezeKhata: 'ലോക്ക് മാറ്റുക',
     liveTab: 'ലൈവ് ബാലൻസും പേയ്‌മെന്റും',
     fullStatement: 'മുഴുവൻ ബിൽ വിവരങ്ങൾ (PIN)',
-    payBenefit: 'ബെനിഫിറ്റ് പേ വഴി നൽകുക',
     privacyMode: 'ക്യാമ്പ് പ്രൈവസി മോഡ്',
     privacyHide: 'ബാലൻസ് മറയ്ക്കുക',
     privacyShow: 'ബാലൻസ് കാണിക്കുക',
@@ -144,7 +143,6 @@ const DRAWER_TEXTS = {
     unfreezeKhata: 'খাতা আনলক করুন',
     liveTab: 'লাইভ ব্যালেন্স ও পেমেন্ট',
     fullStatement: 'সম্পূর্ণ হিসাব (PIN সুরক্ষিত)',
-    payBenefit: 'বেনিফিট পে পেমেন্ট',
     privacyMode: 'গোপনীয়তা মোড',
     privacyHide: 'ব্যালেন্স লুকান',
     privacyShow: 'ব্যালেন্স দেখান',
@@ -179,7 +177,6 @@ const DRAWER_TEXTS = {
     unfreezeKhata: 'खाता अनलॉक करें',
     liveTab: 'लाइव बैलेंस और भुगतान',
     fullStatement: 'विस्तृत स्टेटमेंट (PIN)',
-    payBenefit: 'बेनिफिट पे से भुगतान',
     privacyMode: 'प्राइवेसी मोड',
     privacyHide: 'बैलेंस छुपाएं',
     privacyShow: 'बैलेंस दिखाएं',
@@ -225,10 +222,13 @@ export default function HamburgerDrawer({
   onToggleVoice,
   onToggleFreeze,
   isFrozen = false,
-  freezeLoading = false,
-  onOpenBenefitPay
+  freezeLoading = false
 }) {
   const navigate = useNavigate();
+  const [devicesOpen, setDevicesOpen] = React.useState(false);
+  const [devicesList, setDevicesList] = React.useState([]);
+  const [devicesLoading, setDevicesLoading] = React.useState(false);
+  const [deviceNotice, setDeviceNotice] = React.useState('');
   const [isNotifEnabled, setIsNotifEnabled] = React.useState(() => {
     try {
       const saved = localStorage.getItem('khata_live_notifications');
@@ -248,6 +248,70 @@ export default function HamburgerDrawer({
   const isDebt = balanceNum > 0.0005;
   const isCredit = balanceNum < -0.0005;
 
+  const getDeviceHeaders = () => {
+    const tok = (customerId && localStorage.getItem(`khata_device_token_${customerId}`)) || localStorage.getItem('khata_device_token') || '';
+    return {
+      'Content-Type': 'application/json',
+      ...(tok ? { 'x-khata-token': tok } : {})
+    };
+  };
+
+  const loadMyDevices = async () => {
+    if (!customerId) return;
+    setDevicesLoading(true);
+    setDeviceNotice('');
+    try {
+      const res = await resilientApiFetch(`/api/khata/${encodeURIComponent(customerId)}/my-devices`, {
+        headers: getDeviceHeaders()
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setDevicesList(Array.isArray(data.devices) ? data.devices : []);
+      } else {
+        setDeviceNotice(data.error || 'Could not load connected phones.');
+      }
+    } catch {
+      setDeviceNotice('Network offline. Reconnect to manage devices.');
+    } finally {
+      setDevicesLoading(false);
+    }
+  };
+
+  const handleToggleDevicesPanel = () => {
+    const next = !devicesOpen;
+    setDevicesOpen(next);
+    if (next) loadMyDevices();
+  };
+
+  const handleRevokeDevice = async (deviceId = '') => {
+    if (!customerId) return;
+    setDevicesLoading(true);
+    setDeviceNotice('');
+    try {
+      const currentId = getOrCreateDeviceId();
+      const res = await resilientApiFetch(`/api/khata/${encodeURIComponent(customerId)}/my-devices/revoke`, {
+        method: 'POST',
+        headers: getDeviceHeaders(),
+        body: JSON.stringify(deviceId ? { deviceId } : { keepDeviceId: currentId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.deviceToken) {
+          localStorage.setItem('khata_device_token', data.deviceToken);
+          localStorage.setItem(`khata_device_token_${customerId}`, data.deviceToken);
+        }
+        setDeviceNotice(deviceId ? 'Phone removed cleanly.' : 'All other phones signed out immediately.');
+        await loadMyDevices();
+      } else {
+        setDeviceNotice(data.error || 'Could not update devices.');
+      }
+    } catch {
+      setDeviceNotice('Could not reach server.');
+    } finally {
+      setDevicesLoading(false);
+    }
+  };
+
   const handleToggleNotifications = async () => {
     const nextState = !isNotifEnabled;
     setIsNotifEnabled(nextState);
@@ -256,11 +320,7 @@ export default function HamburgerDrawer({
     } catch {}
 
     if (nextState) {
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-        try {
-          await Notification.requestPermission();
-        } catch {}
-      }
+      await requestCustomerPushPermission();
       try {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           navigator.vibrate(60);
@@ -299,12 +359,26 @@ export default function HamburgerDrawer({
       if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
         navigator.vibrate([120, 60, 120]);
       }
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification('Layali Khata: Test Alert', {
-          body: 'Live transaction notifications are working properly.',
-          icon: '/icons/icon-192x192.png'
-        });
-      }
+      const title = 'Layali Khata: Test Alert';
+      const body = 'Live transaction notifications are working properly.';
+      showNativeAndroidBarNotification({
+        eventId: `DRAWER_TEST_${Date.now()}`,
+        title,
+        body,
+        channelId: 'transactions_high'
+      }).then((nativeShown) => {
+        if (nativeShown) return;
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+          const opts = { body, icon: '/pwa-192x192.png' };
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.ready
+              .then((reg) => reg.showNotification(title, opts))
+              .catch(() => { try { new Notification(title, opts); } catch {} });
+          } else {
+            try { new Notification(title, opts); } catch {}
+          }
+        }
+      }).catch(() => {});
     } catch {}
   };
 
@@ -494,24 +568,66 @@ export default function HamburgerDrawer({
                   <ChevronRight className={`w-3.5 h-3.5 text-slate-500 group-hover:text-white ${isRtl ? 'rotate-180' : ''}`} />
                 </Link>
 
-                {onOpenBenefitPay && (
+                {/* Self-Service Connected Phones Security Control */}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 overflow-hidden mt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenBenefitPay();
-                    }}
-                    className="w-full flex items-center justify-between p-2.5 rounded-xl hover:bg-slate-800 text-slate-200 hover:text-white transition group cursor-pointer text-left"
+                    onClick={handleToggleDevicesPanel}
+                    className="w-full flex items-center justify-between p-2.5 hover:bg-slate-800/70 text-slate-200 transition cursor-pointer text-left"
                   >
                     <div className="flex items-center gap-2.5">
-                      <div className="w-7 h-7 rounded-lg bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                        <Sparkles className="w-3.5 h-3.5" />
+                      <div className="w-7 h-7 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
+                        <ShieldCheck className="w-3.5 h-3.5" />
                       </div>
-                      <span className="font-semibold text-xs">{t.payBenefit}</span>
+                      <div>
+                        <span className="font-semibold text-xs block">Connected Phones (Auto-5)</span>
+                        <span className="text-[10px] text-slate-400 block">Remove old phones / sign out everywhere</span>
+                      </div>
                     </div>
-                    <ChevronRight className={`w-3.5 h-3.5 text-slate-500 group-hover:text-white ${isRtl ? 'rotate-180' : ''}`} />
+                    <ChevronRight className={`w-3.5 h-3.5 text-slate-500 transition-transform ${devicesOpen ? 'rotate-90' : ''}`} />
                   </button>
-                )}
+
+                  {devicesOpen && (
+                    <div className="p-2.5 pt-1 border-t border-slate-800 space-y-2 text-[11px]">
+                      {deviceNotice && (
+                        <div className="p-2 rounded-lg bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 font-semibold">
+                          {deviceNotice}
+                        </div>
+                      )}
+                      {devicesLoading ? (
+                        <p className="text-slate-400 py-1">Checking connected sessions...</p>
+                      ) : devicesList.length === 0 ? (
+                        <p className="text-slate-400 py-1">No extra sessions listed.</p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {devicesList.map((dev) => (
+                            <div key={dev.id} className="flex items-center justify-between gap-2 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800">
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-200 truncate">{dev.deviceLabel || 'Customer Phone'}</p>
+                                <p className="text-[10px] text-slate-400">{dev.boundVia || 'Verified'}</p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeDevice(dev.id)}
+                                className="px-2 py-1 rounded bg-rose-950/60 hover:bg-rose-900/80 text-rose-300 border border-rose-800/50 text-[10px] font-bold shrink-0 cursor-pointer"
+                              >
+                                Remove
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={devicesLoading}
+                        onClick={() => handleRevokeDevice('')}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                      >
+                        Sign Out All Other Phones Now
+                      </button>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
@@ -630,7 +746,7 @@ export default function HamburgerDrawer({
                 <span>{t.callStore}</span>
               </a>
               <a
-                href="https://wa.me/97339999999?text=Hello%20Layali%20Supermarket%2C%20I%20have%20an%20inquiry%20regarding%20my%20Khata."
+                href={`https://wa.me/${DEFAULT_STORE_BRAND.whatsapp}?text=Hello%20Layali%20Supermarket%2C%20I%20have%20an%20inquiry%20regarding%20my%20Khata.`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="min-h-[42px] py-2 px-2.5 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/60 rounded-xl text-[11px] font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition"

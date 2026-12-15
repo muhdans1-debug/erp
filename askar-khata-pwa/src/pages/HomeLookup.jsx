@@ -23,6 +23,9 @@ import HamburgerDrawer from '../components/HamburgerDrawer';
 import CustomerLoginView from '../components/CustomerLoginView';
 import { persistCustomerSession, resolveCustomerSession } from '../utils/persistentVault';
 import { isApk } from '../utils/platform';
+import { useStoreBrand } from '../utils/useStoreBrand';
+import { EDGE_API_URL, LAN_SERVER_URL } from '../utils/apiConfig';
+import { Link } from 'react-router-dom';
 
 const TRANSLATIONS = {
   en: {
@@ -40,7 +43,7 @@ const TRANSLATIONS = {
     needHelp: 'Need help opening your account?',
     callStore: 'Call Store Hotline',
     whatsappHelp: 'WhatsApp Support',
-    secureNote: '100% Protected by BenefitPay & Fawri+',
+    secureNote: '100% Protected by Sovereign Khata Vault',
     notFound: 'No private account found matching this key. Please scan your receipt QR code or ask the cashier.',
     networkErr: 'No internet connection detected. Please check your mobile data or Wi-Fi.',
     offlineNotice: 'Offline Mode Active.',
@@ -64,7 +67,7 @@ const TRANSLATIONS = {
     needHelp: 'هل تحتاج مساعدة في فتح حسابك؟',
     callStore: 'الاتصال بالفرع مباشرة',
     whatsappHelp: 'دعم واتساب الفوري',
-    secureNote: 'محمي بالكامل عبر بنفت بي وفوري+',
+    secureNote: 'محمي بالكامل عبر خزنة الحساب الآمنة',
     notFound: 'لم يتم العثور على حساب مطابق. يرجى مسح رمز QR من الإيصال أو مراجعة الكاشير.',
     networkErr: 'لا يوجد اتصال بالإنترنت. يرجى التحقق من بيانات الهاتف أو الواي فاي.',
     offlineNotice: 'وضع عدم الاتصال مفعل.',
@@ -88,7 +91,7 @@ const TRANSLATIONS = {
     needHelp: 'സഹായം ആവശ്യമുണ്ടോ?',
     callStore: 'കടയിലേക്ക് വിളിക്കുക',
     whatsappHelp: 'വാട്ട്സ്ആപ്പ് സഹായം',
-    secureNote: 'ബെനിഫിറ്റ് പേ വഴി സുരക്ഷിതമായ പേയ്‌മെന്റ്',
+    secureNote: '100% സുരക്ഷിതമായ ഡിജിറ്റൽ ഖാത്ത',
     notFound: 'അക്കൗണ്ട് കണ്ടെത്താൻ കഴിഞ്ഞില്ല. ദയവായി ബില്ലിലെ QR കോഡ് സ്കാൻ ചെയ്യുക.',
     networkErr: 'ഇന്റർനെറ്റ് കണക്ഷൻ ലഭ്യമല്ല. ദയവായി പരിശോധിക്കുക.',
     offlineNotice: 'ഓഫ്‌ലൈൻ മോഡ്.',
@@ -112,7 +115,7 @@ const TRANSLATIONS = {
     needHelp: 'কোনো সাহায্য প্রয়োজন?',
     callStore: 'দোকানে সরাসরি কল করুন',
     whatsappHelp: 'হোয়াটসঅ্যাপ সহায়তা',
-    secureNote: 'বেনিফিট পে দ্বারা ১০০% সুরক্ষিত',
+    secureNote: 'সুরক্ষিত ডিজিটাল খাতা পোর্টাল',
     notFound: 'কোনো খাতা অ্যাকাউন্ট পাওয়া যায়নি। অনুগ্রহ করে রসিদের QR স্ক্যান করুন।',
     networkErr: 'ইন্টারনেট সংযোগ নেই। দয়া করে সংযোগ পরীক্ষা করুন।',
     offlineNotice: 'অফলাইন মোড।',
@@ -136,7 +139,7 @@ const TRANSLATIONS = {
     needHelp: 'क्या आपको सहायता चाहिए?',
     callStore: 'दुकान पर कॉल करें',
     whatsappHelp: 'व्हाट्सएप सहायता',
-    secureNote: 'बेनिफिट पे और फॉरी+ द्वारा सुरक्षित',
+    secureNote: 'सुरक्षित डिजिटल खाता पोर्टल',
     notFound: 'कोई खाता नहीं मिला। कृपया रसीद का QR कोड स्कैन करें।',
     networkErr: 'इंटरनेट कनेक्शन नहीं है। कृपया मोबाइल डेटा या वाई-फाई जांचें।',
     offlineNotice: 'ऑफलाइन मोड।',
@@ -159,6 +162,9 @@ function normalizeArabicNumerals(str) {
 export default function HomeLookup() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { storeId, brand, isFlagship } = useStoreBrand();
+  const activePhone = brand.phone || STORE_PHONE;
+  const activeWhatsapp = brand.whatsapp || STORE_WHATSAPP;
 
   const [viewMode, setViewMode] = useState(() => {
     const qView = searchParams.get('view');
@@ -219,30 +225,39 @@ export default function HomeLookup() {
 
   const unlockManagerDirectory = async (e) => {
     e?.preventDefault();
-    if (managerPinInput.trim() !== '9999') {
-      setManagerError('Invalid Manager PIN. Access Denied.');
+    const enteredPin = managerPinInput.trim();
+    if (!enteredPin) {
+      setManagerError('Please enter your Manager PIN.');
       return;
     }
     setManagerError('');
-    setIsManagerUnlocked(true);
     setManagerLoading(true);
 
     try {
       const candidates = [
-        'https://askar-edge-api.layali-askar-pos.workers.dev/khata/ledger',
+        `${EDGE_API_URL}/khata/ledger`,
         '/api/customers',
-        'http://192.168.8.7:3000/khata/ledger'
+        ...(isFlagship ? [`${LAN_SERVER_URL}/khata/ledger`] : [])
       ];
       let loaded = false;
+      let rejectedAuth = false;
       for (const url of candidates) {
         try {
           const res = await fetch(url, {
-            headers: { 'x-pos-client': 'store-pos', 'x-manager-pin': '9999' }
+            headers: {
+              'x-manager-pin': enteredPin,
+              ...(isFlagship ? {} : { 'x-store-id': storeId })
+            }
           });
+          if (res.status === 401 || res.status === 403) {
+            rejectedAuth = true;
+            continue;
+          }
           if (res.ok) {
             const data = await res.json();
             const list = data?.customers || (Array.isArray(data) ? data : []);
             if (Array.isArray(list) && list.length > 0) {
+              setIsManagerUnlocked(true);
               setManagerCustomers(list);
               loaded = true;
               break;
@@ -251,7 +266,12 @@ export default function HomeLookup() {
         } catch {}
       }
       if (!loaded) {
-        setManagerError('Failed to load Khata Directory. Please check store network.');
+        setIsManagerUnlocked(false);
+        setManagerError(
+          rejectedAuth
+            ? 'Invalid Manager PIN. Access Denied.'
+            : 'Failed to load Khata Directory. Please check store network.'
+        );
       }
     } catch (err) {
       setManagerError(err.message);
@@ -658,7 +678,7 @@ export default function HomeLookup() {
           </button>
 
           <div>
-            <span className="font-black text-sm tracking-tight text-white uppercase block leading-none">Layali Khata</span>
+            <span className="font-black text-sm tracking-tight text-white uppercase block leading-none">{brand.khataHeader}</span>
             <span className="text-[10px] text-slate-400 font-mono">Bahrain • NBR Tax</span>
           </div>
         </div>
@@ -778,6 +798,18 @@ export default function HomeLookup() {
             </div>
           )}
 
+          {!isApk() && (
+            <div className="mt-3 no-print text-center">
+              <Link
+                to="/install"
+                className="inline-flex items-center justify-center gap-1.5 text-[11px] font-bold text-emerald-300/90 hover:text-emerald-200 underline underline-offset-4"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Official App Download &amp; Trusted APK Guide (Android / iPhone)</span>
+              </Link>
+            </div>
+          )}
+
           {/* Error Notice */}
           {error && (
             <div className="mt-4 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-center">
@@ -799,14 +831,14 @@ export default function HomeLookup() {
           <p className="text-xs text-slate-400 font-medium mb-3">{t.needHelp}</p>
           <div className="grid grid-cols-2 gap-2">
             <a
-              href={`tel:${STORE_PHONE}`}
+              href={`tel:${activePhone}`}
               className="min-h-[44px] py-2 px-3 bg-slate-950 hover:bg-slate-800 border border-slate-700 rounded-xl text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5 transition"
             >
               <PhoneCall className="w-3.5 h-3.5 text-emerald-400" />
               <span>{t.callStore}</span>
             </a>
             <a
-              href={`https://wa.me/${STORE_WHATSAPP}?text=Hello%20Layali%2C%20I%20need%20assistance%20with%20my%20Khata%20account.`}
+              href={`https://wa.me/${activeWhatsapp}?text=${encodeURIComponent(`Hello ${brand.displayName}, I need assistance with my Khata account.`)}`}
               target="_blank"
               rel="noopener noreferrer"
               className="min-h-[44px] py-2 px-3 bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-800/60 rounded-xl text-xs font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition"

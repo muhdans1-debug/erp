@@ -39,6 +39,8 @@ app.use('*', cors({
     'x-terminal-id',
     'x-register-id',
     'x-manager-pin',
+    'x-manager-auth',
+    'x-pos-key',
     'x-dr-secret',
     'x-khata-pin',
     'x-khata-token',
@@ -1660,9 +1662,53 @@ app.get('/api/expenses', requireManagerAuth, async (c) => {
     const res = await db.execute({
       sql: `SELECT * FROM Expense ORDER BY datetime(createdAt) DESC LIMIT 100`
     });
-    return c.json({ success: true, expenses: res.rows });
+    const expenses = res.rows || [];
+    const pendingBillsCount = expenses.filter((e: any) => (e.receiptPhotoUrl || e.billImageRef) && !e.approvedAt).length;
+    return c.json({ success: true, expenses, pendingBillsCount });
   } catch (err: any) {
     return c.json({ error: 'Failed to fetch expenses', details: err?.message }, 500);
+  }
+});
+
+app.post('/api/expenses/:id/approve', requireManagerAuth, async (c) => {
+  const db = getRequestDb(c);
+  const expenseId = String(c.req.param('id') || '').trim();
+  if (!expenseId) return c.json({ error: 'Expense ID is required' }, 400);
+
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const approvedBy = String(body.approvedBy || 'Owner').trim() || 'Owner';
+    const approvedAt = getRegionalIsoString();
+
+    const existing = await db.execute({
+      sql: `SELECT id FROM Expense WHERE id = ? LIMIT 1`,
+      args: [expenseId]
+    });
+    if (!existing.rows || existing.rows.length === 0) {
+      return c.json({ error: 'Expense record not found' }, 404);
+    }
+
+    try {
+      await db.execute({
+        sql: `UPDATE Expense SET approvedBy = ?, approvedAt = ? WHERE id = ?`,
+        args: [approvedBy, approvedAt, expenseId]
+      });
+    } catch {
+      await db.execute('ALTER TABLE Expense ADD COLUMN approvedBy TEXT').catch(() => {});
+      await db.execute('ALTER TABLE Expense ADD COLUMN approvedAt TEXT').catch(() => {});
+      await db.execute({
+        sql: `UPDATE Expense SET approvedBy = ?, approvedAt = ? WHERE id = ?`,
+        args: [approvedBy, approvedAt, expenseId]
+      });
+    }
+
+    const updated = await db.execute({
+      sql: `SELECT * FROM Expense WHERE id = ? LIMIT 1`,
+      args: [expenseId]
+    });
+    return c.json({ success: true, expense: updated.rows?.[0] || { id: expenseId, approvedBy, approvedAt } });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to approve expense bill', details: err?.message }, 500);
   }
 });
 

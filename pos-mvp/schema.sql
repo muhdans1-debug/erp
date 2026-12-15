@@ -34,6 +34,10 @@ CREATE TABLE IF NOT EXISTS "Product" (
   "barcode" TEXT,
   "category" TEXT DEFAULT 'GROCERY',
   "is_weighed_item" INTEGER DEFAULT 0,
+  "image_url" TEXT,
+  "image_url_thumb" TEXT,
+  "plu_code" TEXT,
+  "name_ar" TEXT,
   "updatedAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   FOREIGN KEY ("distributorId") REFERENCES "Distributor" ("id")
 );
@@ -101,6 +105,9 @@ CREATE TABLE IF NOT EXISTS "KhataLedger" (
   "sale_id" TEXT,
   "group_total" REAL,
   "member_count" INTEGER,
+  "storeId" TEXT,
+  "subledger_type" TEXT DEFAULT 'PERSONAL',
+  "notes" TEXT,
   FOREIGN KEY ("customerId") REFERENCES "Customer" ("id"),
   FOREIGN KEY ("mess_id") REFERENCES "MessGroup" ("id")
 );
@@ -114,6 +121,7 @@ CREATE TABLE IF NOT EXISTS "MessGroup" (
   "id" TEXT PRIMARY KEY,
   "tenantId" TEXT NOT NULL DEFAULT 'tenant_1',
   "group_name" TEXT NOT NULL,
+  "roster_updated_ms" INTEGER DEFAULT 0,
   "createdAt" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
@@ -125,6 +133,7 @@ CREATE TABLE IF NOT EXISTS "MessMember" (
   "role" TEXT NOT NULL DEFAULT 'MEMBER',
   "is_active" INTEGER NOT NULL DEFAULT 1,
   "joined_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  "updated_at_ms" INTEGER DEFAULT 0,
   FOREIGN KEY ("mess_id") REFERENCES "MessGroup" ("id") ON DELETE CASCADE,
   FOREIGN KEY ("customer_id") REFERENCES "Customer" ("id") ON DELETE CASCADE,
   UNIQUE("mess_id", "customer_id")
@@ -173,7 +182,10 @@ CREATE TABLE IF NOT EXISTS "ShiftSession" (
 CREATE TABLE IF NOT EXISTS "Shift" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "tenantId" TEXT NOT NULL DEFAULT 'tenant_1',
+  "storeId" TEXT,
+  "terminalId" TEXT DEFAULT 'R01',
   "cashierName" TEXT NOT NULL,
+  "employeeId" TEXT,
   "openingCash" REAL NOT NULL DEFAULT 50.0,
   "status" TEXT NOT NULL DEFAULT 'OPEN',
   "openedAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -204,6 +216,8 @@ CREATE TABLE IF NOT EXISTS "Sale" (
   "paymentType" TEXT NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'COMPLETED',
   "syncStatus" TEXT NOT NULL DEFAULT 'PENDING',
+  "storeId" TEXT,
+  "terminalId" TEXT DEFAULT 'R01',
   "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   FOREIGN KEY ("customerId") REFERENCES "Customer" ("id")
 );
@@ -271,6 +285,12 @@ CREATE TABLE IF NOT EXISTS "PurchaseOrder" (
   "estimatedCost" REAL NOT NULL,
   "vatPaid" REAL NOT NULL DEFAULT 0.0,
   "itemsJson" TEXT NOT NULL,
+  "receivedAt" TEXT,
+  "blindReceiving" INTEGER NOT NULL DEFAULT 0,
+  "varianceJson" TEXT,
+  "hasShortDelivery" INTEGER NOT NULL DEFAULT 0,
+  "receiptPhotoUrl" TEXT,
+  "billImageRef" TEXT,
   "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   FOREIGN KEY ("distributorId") REFERENCES "Distributor" ("id")
 );
@@ -285,6 +305,11 @@ CREATE TABLE IF NOT EXISTS "Expense" (
   "vatPaid" REAL NOT NULL DEFAULT 0.0,
   "description" TEXT,
   "recordedBy" TEXT NOT NULL DEFAULT 'Admin',
+  "receiptPhotoUrl" TEXT,
+  "billImageRef" TEXT,
+  "supplierName" TEXT,
+  "poId" TEXT,
+  "shiftId" TEXT,
   "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
@@ -380,5 +405,78 @@ CREATE TABLE IF NOT EXISTS "WhatsAppMessageLog" (
 CREATE INDEX IF NOT EXISTS "idx_wa_log_customer" ON "WhatsAppMessageLog"("customerId");
 CREATE INDEX IF NOT EXISTS "idx_wa_log_status" ON "WhatsAppMessageLog"("status");
 CREATE INDEX IF NOT EXISTS "idx_wa_log_created" ON "WhatsAppMessageLog"("createdAt" DESC);
+
+CREATE TABLE IF NOT EXISTS "QuickProduct" (
+  "id" TEXT PRIMARY KEY,
+  "productId" TEXT NOT NULL UNIQUE,
+  "category" TEXT DEFAULT 'ESSENTIALS',
+  "sortOrder" INTEGER DEFAULT 0,
+  "quickColor" TEXT,
+  "createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS "KhataSettlementClaim" (
+  "id" TEXT PRIMARY KEY,
+  "customerId" TEXT NOT NULL,
+  "customerName" TEXT,
+  "amount" REAL NOT NULL,
+  "reference" TEXT NOT NULL,
+  "channel" TEXT DEFAULT 'FAWRI_PLUS',
+  "status" TEXT DEFAULT 'PENDING',
+  "notes" TEXT,
+  "tenantId" TEXT DEFAULT 'tenant_1',
+  "createdAt" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  "reviewedAt" TEXT,
+  "reviewedBy" TEXT,
+  FOREIGN KEY ("customerId") REFERENCES "Customer"("id")
+);
+
+CREATE TABLE IF NOT EXISTS "StoreSetting" (
+  "key" TEXT PRIMARY KEY,
+  "value" TEXT,
+  "updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 12. IMMUTABLE INVENTORY LEDGER & ASYNC CATALOG IMPORT JOBS
+CREATE TABLE IF NOT EXISTS "StockMovement" (
+  "id" TEXT NOT NULL PRIMARY KEY,
+  "tenantId" TEXT NOT NULL DEFAULT 'tenant_1',
+  "storeId" TEXT,
+  "productId" TEXT NOT NULL,
+  "deltaQty" REAL NOT NULL,
+  "balanceBefore" REAL NOT NULL DEFAULT 0.0,
+  "balanceAfter" REAL NOT NULL DEFAULT 0.0,
+  "reasonCode" TEXT NOT NULL CHECK ("reasonCode" IN ('SALE', 'REFUND', 'RECEIVE', 'WASTAGE', 'ADJUSTMENT', 'RTV_CREDIT', 'TRANSFER_IN', 'TRANSFER_OUT')),
+  "refType" TEXT,
+  "refId" TEXT,
+  "actorId" TEXT,
+  "terminalId" TEXT DEFAULT 'R01',
+  "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE INDEX IF NOT EXISTS "idx_stock_movement_product" ON "StockMovement" ("productId", "createdAt" DESC);
+CREATE INDEX IF NOT EXISTS "idx_stock_movement_ref" ON "StockMovement" ("refType", "refId");
+
+CREATE TABLE IF NOT EXISTS "ImportJob" (
+  "id" TEXT NOT NULL PRIMARY KEY,
+  "tenantId" TEXT NOT NULL DEFAULT 'tenant_1',
+  "storeId" TEXT,
+  "filename" TEXT,
+  "status" TEXT NOT NULL DEFAULT 'PENDING',
+  "totalRows" INTEGER NOT NULL DEFAULT 0,
+  "insertedRows" INTEGER NOT NULL DEFAULT 0,
+  "updatedRows" INTEGER NOT NULL DEFAULT 0,
+  "errorRows" INTEGER NOT NULL DEFAULT 0,
+  "errorCsv" TEXT,
+  "errorsJson" TEXT,
+  "createdBy" TEXT,
+  "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  "completedAt" TEXT
+);
+
+CREATE INDEX IF NOT EXISTS "idx_import_job_store_time" ON "ImportJob" ("storeId", "createdAt" DESC);
+
+
 
 

@@ -7,8 +7,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { db } from '../db.js';
+import { db, dataDir } from '../db.js';
 import { FifoEngine } from './fifoEngine.js';
+import { generateKhataPairToken } from '../middleware/auth.js';
 
 const GRAPH_API_VERSION = 'v21.0';
 const DEFAULT_PWA_URL = 'https://askar-khata-pwa.vercel.app';
@@ -75,24 +76,100 @@ export function normalizeBahrainPhone(rawPhone) {
   return cleaned;
 }
 
+export const DEFAULT_CENTRAL_WHATSAPP_PHONE = '+97333419252';
+
 /**
  * Gets active WhatsApp configuration from process environment
  */
 export function getWhatsAppConfig() {
   loadEnvFallback();
+  const senderDigits = normalizeBahrainPhone(process.env.WHATSAPP_SENDER_PHONE || DEFAULT_CENTRAL_WHATSAPP_PHONE) || '97333419252';
+  const senderPhone = `+${senderDigits}`;
+  const whatsappUrl = `https://wa.me/${senderDigits}`;
+  const pwaBaseUrl = (process.env.WHATSAPP_PWA_BASE_URL || DEFAULT_PWA_URL).trim().replace(/\/+$/, '');
+
+  if (process.env.DISABLE_EXTERNAL_SYNC === 'true' && process.env.ALLOW_LIVE_WHATSAPP !== 'true') {
+    return { token: '', phoneNumberId: '', wabaId: '', senderPhone, senderDigits, whatsappUrl, pwaBaseUrl, isConfigured: false };
+  }
   const token = (process.env.WHATSAPP_TOKEN || '').trim();
   const phoneNumberId = (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
   const wabaId = (process.env.WHATSAPP_WABA_ID || '').trim();
-  const pwaBaseUrl = (process.env.WHATSAPP_PWA_BASE_URL || DEFAULT_PWA_URL).trim().replace(/\/+$/, '');
 
   const isConfigured = Boolean(token && phoneNumberId);
   return {
     token,
     phoneNumberId,
     wabaId,
+    senderPhone,
+    senderDigits,
+    whatsappUrl,
     pwaBaseUrl,
     isConfigured
   };
+}
+
+export function resolveStoreWhatsAppContext(options = {}) {
+  const storeId = String(options.storeId || process.env.STORE_ID || 'store_askar_01').trim() || 'store_askar_01';
+  const isFlagship = storeId === 'store_askar_01';
+  let savedBrand = options.brandProfile || null;
+  if (!savedBrand) {
+    try {
+      const flagsPath = path.join(dataDir, 'control_feature_flags.json');
+      if (fs.existsSync(flagsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(flagsPath, 'utf8'));
+        if (parsed?.brandProfile) savedBrand = parsed.brandProfile;
+      }
+    } catch {}
+  }
+
+  const customName = String(savedBrand?.displayName || process.env.STORE_NAME || '').trim();
+  const displayName = isFlagship
+    ? (customName && !/layali/i.test(customName) ? customName : 'Layali Askar Supermarket')
+    : (customName || storeId);
+  const storeTitleHeader = isFlagship
+    ? 'Layali Askar Supermarket | أسواق ليالي عسكر'
+    : (savedBrand?.displayNameAr ? `${displayName} | ${savedBrand.displayNameAr}` : displayName);
+  const storeColdstoreHeader = isFlagship ? 'Layali Askar Coldstore' : displayName;
+  const storeFooterEn = isFlagship ? 'Layali Askar Supermarket, Bahrain' : `${displayName}, Bahrain`;
+  const storeColdstoreFooter = isFlagship ? 'Layali Askar Coldstore, Bahrain' : `${displayName}, Bahrain`;
+  const storeAccountsDept = isFlagship ? 'Layali Askar Supermarket - Accounts Dept' : `${displayName} - Accounts Dept`;
+  const storeShortEn = isFlagship ? 'Layali Askar' : displayName;
+
+  const benefitPay = {
+    mobile: isFlagship ? BENEFIT_PAY_INFO.mobile : (savedBrand?.benefitPayMobile || savedBrand?.phone || process.env.STORE_PHONE || 'Ask counter'),
+    accountName: isFlagship ? BENEFIT_PAY_INFO.accountName : (savedBrand?.benefitPayAccountName || displayName),
+    iban: isFlagship ? BENEFIT_PAY_INFO.iban : (savedBrand?.benefitPayIban || 'Ask cashier')
+  };
+
+  const appendStoreQuery = (rawUrl) => {
+    if (!rawUrl || isFlagship) return rawUrl;
+    const sep = rawUrl.includes('?') ? '&' : '?';
+    return `${rawUrl}${sep}store=${encodeURIComponent(storeId)}`;
+  };
+
+  return {
+    storeId,
+    isFlagship,
+    displayName,
+    storeTitleHeader,
+    storeColdstoreHeader,
+    storeFooterEn,
+    storeColdstoreFooter,
+    storeAccountsDept,
+    storeShortEn,
+    benefitPay,
+    appendStoreQuery
+  };
+}
+
+/**
+ * Builds a unified wa.me link targeting the store's central WhatsApp number
+ */
+export function buildCentralWhatsAppLink(prefillText = '') {
+  const { senderDigits } = getWhatsAppConfig();
+  return prefillText
+    ? `https://wa.me/${senderDigits}?text=${encodeURIComponent(prefillText)}`
+    : `https://wa.me/${senderDigits}`;
 }
 
 /**
@@ -173,6 +250,54 @@ export async function sendWhatsAppMessage(toPhone, messageBody) {
       error: errorMsg,
       to: normalizedTo
     };
+  }
+}
+
+/**
+ * Sends an interactive 1-tap button prompt via Meta WhatsApp Cloud API (inside 24h window)
+ */
+export async function sendWhatsAppInteractiveButtons(toPhone, bodyText, buttons = []) {
+  const config = getWhatsAppConfig();
+  const normalizedTo = normalizeBahrainPhone(toPhone);
+  if (!normalizedTo) return { success: false, error: 'Invalid phone', to: '' };
+  if (!config.isConfigured) {
+    return {
+      success: true,
+      simulated: true,
+      messageId: `wamid.sim_btn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      to: normalizedTo
+    };
+  }
+  const endpoint = `https://graph.facebook.com/${GRAPH_API_VERSION}/${config.phoneNumberId}/messages`;
+  const payload = {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: normalizedTo,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: bodyText },
+      action: {
+        buttons: buttons.slice(0, 3).map(b => ({
+          type: 'reply',
+          reply: { id: b.id, title: String(b.title).slice(0, 20) }
+        }))
+      }
+    }
+  };
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, simulated: false, error: data?.error?.message || `HTTP ${res.status}`, to: normalizedTo };
+    }
+    return { success: true, simulated: false, messageId: data?.messages?.[0]?.id || `wamid.${Date.now()}`, to: normalizedTo };
+  } catch (err) {
+    return { success: false, simulated: false, error: err.message, to: normalizedTo };
   }
 }
 
@@ -369,7 +494,9 @@ export async function sendOnboardingMessage(customer, options = {}) {
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig();
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const storeCtx = resolveStoreWhatsAppContext(options);
+  const pairToken = generateKhataPairToken(customerId, 7 * 24 * 60 * 60 * 1000);
+  const pwaTabLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairToken)}`);
   const apkDownloadLink = `${config.pwaBaseUrl}/layali-khata.apk`;
   const balance = Number(customer.balance || 0);
   const force = Boolean(options.force);
@@ -416,15 +543,15 @@ export async function sendOnboardingMessage(customer, options = {}) {
   const tabWithAppLink = `${pwaTabLink}${formattedBal} | App: ${apkDownloadLink}`;
 
   const messageText =
-    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
+    `🛒 *${storeCtx.storeTitleHeader}*\n\n` +
     `Hello *${custName}*,\n` +
     `Your Khata grocery ledger is ready!\n\n` +
     (balance > 0 ? `💰 *Current Balance:* *BD ${balance.toFixed(3)}*\n\n` : '') +
     `📱 *Open Digital Khata Tab:*\n${pwaTabLink}\n\n` +
-    `📲 *Download Layali Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
+    `📲 *Download ${storeCtx.isFlagship ? 'Layali' : storeCtx.displayName} Android App (Never logs out):*\n${apkDownloadLink}\n\n` +
     `✨ *No passwords or PINs required — 1 tap access.*\n\n` +
     `Thank you for shopping with us!\n` +
-    `*Layali Askar Supermarket, Bahrain*`;
+    `*${storeCtx.storeFooterEn}*`;
 
   // 1. Attempt sending approved official Utility template "layali_onboarding" (reaches users outside 24h window)
   let sendRes = await sendWhatsAppTemplateMessage(phone, 'layali_onboarding', [custName, tabWithAppLink], 'en');
@@ -465,15 +592,16 @@ export async function sendOnboardingMessage(customer, options = {}) {
  * Sent once per month on the day before the customer's payday.
  * Delivers current balance due, printable/PDF statement link, and PWA app link.
  */
-export async function sendPrePaydayStatementMessage(customer, balanceAmount) {
+export async function sendPrePaydayStatementMessage(customer, balanceAmount, options = {}) {
   if (!customer) return { success: false, error: 'No customer provided' };
 
   const phone = customer.phone || customer.mobile;
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id || customer.access_token;
   const config = getWhatsAppConfig();
-  const pwaTabLink = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
-  const pwaStatementLink = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
+  const storeCtx = resolveStoreWhatsAppContext(options);
+  const pwaTabLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`);
+  const pwaStatementLink = storeCtx.appendStoreQuery(`${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`);
   const balNum = Number(balanceAmount !== undefined ? balanceAmount : (customer.balance || 0));
   const formattedBal = balNum.toFixed(3);
 
@@ -494,7 +622,7 @@ export async function sendPrePaydayStatementMessage(customer, balanceAmount) {
   }
 
   const messageText =
-    `📋 *Layali Askar Coldstore*
+    `📋 *${storeCtx.storeColdstoreHeader}*
 
 Hello *${custName}*,
 Reminder: Tomorrow is salary / payday.
@@ -507,12 +635,12 @@ ${pwaStatementLink}
 📱 *Open Digital Card:*
 ${pwaTabLink}
 
-📲 *Download Layali Android App:*
+📲 *Download ${storeCtx.isFlagship ? 'Layali' : storeCtx.displayName} Android App:*
 ${config.pwaBaseUrl}/layali-khata.apk
 
 You can pay at the counter or via BenefitPay.
 Thank you!
-*Layali Askar Coldstore, Bahrain*`;
+*${storeCtx.storeColdstoreFooter}*`;
 
   const sendRes = await sendWhatsAppMessage(phone, messageText);
   const logId = sendRes.messageId || `wa_err_${customerId}_${Date.now()}`;
@@ -863,9 +991,10 @@ export function buildTieredAgingReminderMessage(customer, fifoAging, options = {
   const custName = (customer.name || 'Valued Customer').trim();
   const customerId = customer.id;
   const config = getWhatsAppConfig();
+  const storeCtx = resolveStoreWhatsAppContext(options);
   const pwaBaseUrl = options.pwaBaseUrl || config.pwaBaseUrl || DEFAULT_PWA_URL;
-  const statementUrl = `${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
-  const pwaTabLink = `${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+  const statementUrl = storeCtx.appendStoreQuery(`${pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`);
+  const pwaTabLink = storeCtx.appendStoreQuery(`${pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`);
 
   const balNum = Number(customer.balance ?? customer.currentBalance ?? 0);
   const formattedBal = balNum.toFixed(3);
@@ -883,7 +1012,7 @@ export function buildTieredAgingReminderMessage(customer, fifoAging, options = {
   if (isDelinquent) {
     // 🔴 TIER 3: DELINQUENT DEBT (61+ DAYS) - URGENT NOTICE & FREEZE WARNING
     const message =
-      `🚨 *Layali Askar Supermarket | أسواق ليالي عسكر*
+      `🚨 *${storeCtx.storeTitleHeader}*
 *إشعار رسمي: مستحقات متأخرة السداد | URGENT PAYMENT NOTICE*
 
 عناية السيد/السيدة: *${custName}*،
@@ -895,9 +1024,9 @@ export function buildTieredAgingReminderMessage(customer, fifoAging, options = {
 ⚠️ *الإجراء الاحترازي:* بطاقة NFC والآجل معلقة مؤقتاً حتى تمام السداد.
 
 يرجى سداد المبلغ بالكامل فوراً عبر تطبيق بنفت بي (BenefitPay Fawri+):
-📱 *رقم بنفت بي:* ${BENEFIT_PAY_INFO.mobile}
-🏢 *اسم المستفيد:* ${BENEFIT_PAY_INFO.accountName}
-🏦 *الآيبان الدولي:* ${BENEFIT_PAY_INFO.iban}
+📱 *رقم بنفت بي:* ${storeCtx.benefitPay.mobile}
+🏢 *اسم المستفيد:* ${storeCtx.benefitPay.accountName}
+🏦 *الآيبان الدولي:* ${storeCtx.benefitPay.iban}
 📋 *المرجع:* PAY-${customerRef}
 
 🔗 *كشف الحساب وتفاصيل الفواتير:*
@@ -914,16 +1043,16 @@ Your grocery credit balance of *BD ${formattedBal}* is overdue by *${maxDebtAgeD
 ⚠️ *Action Taken:* Credit line & NFC card temporarily frozen pending full settlement.
 
 Please settle immediately via BenefitPay Fawri+:
-📱 *BenefitPay Mobile:* ${BENEFIT_PAY_INFO.mobile}
-🏢 *Account Name:* ${BENEFIT_PAY_INFO.accountName}
-🏦 *IBAN:* ${BENEFIT_PAY_INFO.iban}
+📱 *BenefitPay Mobile:* ${storeCtx.benefitPay.mobile}
+🏢 *Account Name:* ${storeCtx.benefitPay.accountName}
+🏦 *IBAN:* ${storeCtx.benefitPay.iban}
 📋 *Reference:* PAY-${customerRef}
 
 🔗 *Live Account & Statement Link:*
 ${statementUrl}
 
 If already paid, please reply with the transfer screenshot to unfreeze your account.
-*Layali Askar Supermarket - Accounts Dept*`;
+*${storeCtx.storeAccountsDept}*`;
 
     return { tier: 'DELINQUENT', message, statementUrl, maxDebtAgeDays, agingRisk };
   }
@@ -931,7 +1060,7 @@ If already paid, please reply with the transfer screenshot to unfreeze your acco
   if (isWarning) {
     // 🟡 TIER 2: WARNING DEBT (31–60 DAYS) - APPROACHING DUE DATE NOTICE
     const message =
-      `⚠️ *Layali Askar Supermarket | أسواق ليالي عسكر*
+      `⚠️ *${storeCtx.storeTitleHeader}*
 *تذكير بالسداد قبل دورة الرواتب | Due Date Notice*
 
 مرحباً *${custName}*،
@@ -944,9 +1073,9 @@ If already paid, please reply with the transfer screenshot to unfreeze your acco
 يرجى التكرم بسداد المبلغ خلال دورة الرواتب الحالية لتجنب أي تعليق لتسهيلات الشراء بالآجل أو بطاقة NFC.
 
 📱 *الدفع السريع عبر بنفت بي (BenefitPay Fawri+):*
-• رقم الهاتف: ${BENEFIT_PAY_INFO.mobile}
-• اسم المستفيد: ${BENEFIT_PAY_INFO.accountName}
-• الآيبان (IBAN): ${BENEFIT_PAY_INFO.iban}
+• رقم الهاتف: ${storeCtx.benefitPay.mobile}
+• اسم المستفيد: ${storeCtx.benefitPay.accountName}
+• الآيبان (IBAN): ${storeCtx.benefitPay.iban}
 • المرجع: PAY-${customerRef}
 
 📄 *كشف الحساب وتفاصيل المشتريات:*
@@ -955,7 +1084,7 @@ ${statementUrl}
 شاكرين لكم حسن تعاونكم الدائم 🙏
 -----------------------------------------
 Dear *${custName}*,
-Friendly reminder from Layali Askar Supermarket:
+Friendly reminder from ${storeCtx.displayName}:
 Your grocery account has purchases pending for *${maxDebtAgeDays} days* (oldest: ${oldestDate}).
 
 💰 *Total Amount Due:* *BD ${formattedBal}*
@@ -964,22 +1093,22 @@ Your grocery account has purchases pending for *${maxDebtAgeDays} days* (oldest:
 Please arrange settlement during this salary cycle to ensure continuous credit and active card access.
 
 📱 *Direct Settlement via BenefitPay Fawri+:*
-• Mobile: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• IBAN: ${BENEFIT_PAY_INFO.iban}
+• Mobile: ${storeCtx.benefitPay.mobile} (${storeCtx.benefitPay.accountName})
+• IBAN: ${storeCtx.benefitPay.iban}
 • Reference: PAY-${customerRef}
 
 📄 *Live Statement & Invoice PDF:*
 ${statementUrl}
 
 Thank you for your cooperation!
-*Layali Askar Supermarket, Bahrain*`;
+*${storeCtx.storeFooterEn}*`;
 
     return { tier: 'WARNING', message, statementUrl, maxDebtAgeDays, agingRisk };
   }
 
   // 🟢 TIER 1: CURRENT DEBT (0–30 DAYS) - HEALTHY MONTHLY ACCOUNT SUMMARY
   const message =
-    `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*
+    `🛒 *${storeCtx.storeTitleHeader}*
 *كشف حساب البقالة الدوري | Monthly Khata Statement*
 
 مرحباً *${custName}*،
@@ -996,13 +1125,13 @@ ${pwaTabLink}
 
 💳 *طرق الدفع المتاحة:*
 • نقداً أو بطاقة في المتجر
-• عبر بنفت بي (BenefitPay Fawri+): ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• الآيبان: ${BENEFIT_PAY_INFO.iban}
+• عبر بنفت بي (BenefitPay Fawri+): ${storeCtx.benefitPay.mobile} (${storeCtx.benefitPay.accountName})
+• الآيبان: ${storeCtx.benefitPay.iban}
 
 شاكرين لكم تسوقكم معنا دائماً 🙏
 -----------------------------------------
 Hello *${custName}*,
-Here is your current grocery account statement from Layali Askar:
+Here is your current grocery account statement from ${storeCtx.storeShortEn}:
 
 💰 *Current Balance:* *BD ${formattedBal}*
 🟢 *Account Status:* Healthy (Current 0–30 Days)
@@ -1015,11 +1144,11 @@ ${pwaTabLink}
 
 💳 *Payment Methods:*
 • Cash or Card at cashier counter
-• BenefitPay Fawri+: ${BENEFIT_PAY_INFO.mobile} (${BENEFIT_PAY_INFO.accountName})
-• IBAN: ${BENEFIT_PAY_INFO.iban}
+• BenefitPay Fawri+: ${storeCtx.benefitPay.mobile} (${storeCtx.benefitPay.accountName})
+• IBAN: ${storeCtx.benefitPay.iban}
 
 Thank you for being a valued customer!
-*Layali Askar Supermarket, Bahrain*`;
+*${storeCtx.storeFooterEn}*`;
 
   return { tier: 'CURRENT', message, statementUrl, maxDebtAgeDays, agingRisk };
 }

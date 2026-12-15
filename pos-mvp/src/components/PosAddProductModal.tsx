@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { PackagePlus, X, ScanBarcode, Truck, Percent, Scale, Tag, Layers, CheckCircle2, AlertCircle, RotateCcw, ShoppingCart, Search, RefreshCw } from 'lucide-react';
 import { db } from '../db';
 import { mapDbRowToProduct } from '../services/productMapper';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL } from '../utils/apiConfig';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates, getStoreScopedCacheKey } from '../utils/apiConfig';
 import { getManagerPin } from '../utils/authUtils';
 import { safeUUID } from '../utils/idUtils';
 
@@ -171,13 +171,13 @@ export default function PosAddProductModal({
 
   // Network candidates resolution (defaults to Cloud Gateway & Edge)
   const getCandidateUrls = () => {
-    return [
+    return filterIsolatedApiCandidates([
       apiBase && !apiBase.includes('localhost') ? apiBase : null,
       getApiBaseUrl(),
       CLOUD_GATEWAY_URL,
       DEFAULT_EDGE_API_URL,
       LAN_SERVER_URL
-    ].filter((val, idx, arr): val is string => Boolean(val) && arr.indexOf(val) === idx);
+    ]);
   };
 
   // Fetch official distributors asynchronously in background without blocking modal UI
@@ -302,16 +302,16 @@ export default function PosAddProductModal({
 
     // Direct localStorage cache update for 0ms lookup
     try {
-      const raw = localStorage.getItem('askar_local_db_cache_Product');
+      const raw = localStorage.getItem(getStoreScopedCacheKey('askar_local_db_cache_Product'));
       const cachedList = raw ? JSON.parse(raw) : [];
       const updated = [
         { ...payload, price: salePrice, sellingPrice: salePrice },
         ...cachedList.filter((p: any) => p && p.id !== payload.id && (!payload.barcode || p.barcode !== payload.barcode))
       ];
-      localStorage.setItem('askar_local_db_cache_Product', JSON.stringify(updated));
+      localStorage.setItem(getStoreScopedCacheKey('askar_local_db_cache_Product'), JSON.stringify(updated));
 
       // Also update general catalog cache
-      const catRaw = localStorage.getItem('askar_catalog_cache');
+      const catRaw = localStorage.getItem(getStoreScopedCacheKey('askar_catalog_cache'));
       if (catRaw) {
         const catParsed = JSON.parse(catRaw);
         const list = Array.isArray(catParsed) ? catParsed : (catParsed?.data || []);
@@ -319,7 +319,7 @@ export default function PosAddProductModal({
           { ...payload, price: salePrice, sellingPrice: salePrice },
           ...list.filter((p: any) => p && p.id !== payload.id && (!payload.barcode || p.barcode !== payload.barcode))
         ];
-        localStorage.setItem('askar_catalog_cache', JSON.stringify({ data: nextList, ts: Date.now() }));
+        localStorage.setItem(getStoreScopedCacheKey('askar_catalog_cache'), JSON.stringify({ data: nextList, ts: Date.now() }));
       }
     } catch { }
 

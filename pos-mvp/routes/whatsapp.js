@@ -1,5 +1,5 @@
-import { db } from '../db.js';
-import { managerAuth } from '../middleware/auth.js';
+import { db, tursoCloudClient } from '../db.js';
+import { managerAuth, generateKhataDeviceToken, generateKhataPairToken } from '../middleware/auth.js';
 import { getCustomerWithBalanceById } from './khata.js';
 import {
   sendOnboardingMessage,
@@ -31,6 +31,9 @@ export default async function whatsappRoutes(fastify, options) {
       isConfigured: config.isConfigured,
       phoneNumberId: config.phoneNumberId ? `...${config.phoneNumberId.slice(-4)}` : null,
       wabaId: config.wabaId ? `...${config.wabaId.slice(-4)}` : null,
+      senderPhone: config.senderPhone,
+      senderDigits: config.senderDigits,
+      whatsappUrl: config.whatsappUrl,
       pwaBaseUrl: config.pwaBaseUrl,
       mode: config.isConfigured ? 'LIVE_META' : 'SIMULATION'
     };
@@ -88,19 +91,25 @@ export default async function whatsappRoutes(fastify, options) {
             }
           }
 
-          // Process inbound messages: auto-reply with permanent Meta template + balance/APK details
+          // Process inbound messages: bind confirmations OR auto-reply with signed 1-tap pairing link
           if (val.messages && Array.isArray(val.messages)) {
             for (const msg of val.messages) {
               const fromPhone = normalizeBahrainPhone(msg.from);
-              const msgText = msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
-              console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText);
+              const buttonReplyId = msg.interactive?.button_reply?.id || '';
+              const buttonReplyTitle = msg.interactive?.button_reply?.title || '';
+              const msgText = buttonReplyTitle || msg.text?.body || (msg.type ? `[${msg.type.toUpperCase()}]` : 'Message');
+              console.log(`💬 [WhatsApp Inbound from +${fromPhone}]:`, msgText, buttonReplyId || '');
 
               try {
                 const nationalDigits = fromPhone.replace(/^973/, '');
                 const custRes = await db.execute({
-                  sql: `SELECT id, name, COALESCE(balance, 0) as balance FROM Customer 
+                  sql: `SELECT id, name, COALESCE(balance, 0) as balance, COALESCE(khataPin, khata_pin, pin) as pinCode FROM Customer 
                         WHERE REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
                            OR REPLACE(REPLACE(REPLACE(REPLACE(phone, '+', ''), ' ', ''), '-', ''), '(', '') LIKE ?
+                        ORDER BY
+                          CASE WHEN LOWER(COALESCE(name, '')) LIKE '%verification%' THEN 1 ELSE 0 END ASC,
+                          ABS(COALESCE(balance, 0)) DESC,
+                          updatedAt DESC
                         LIMIT 1`,
                   args: [`%${fromPhone}%`, `%${nationalDigits}%`]
                 });
@@ -109,8 +118,87 @@ export default async function whatsappRoutes(fastify, options) {
                 const customerName = cust?.name || `Customer (+${fromPhone})`;
                 const balance = Number(cust?.balance || 0);
 
+                // Handle interactive or APPROVE <CODE> bind confirmation
+                const approveMatch = String(msg.text?.body || '').trim().match(/^APPROVE\s+([A-Z0-9]{4,8})$/i);
+                const denyMatch = String(msg.text?.body || '').trim().match(/^DENY\s+([A-Z0-9]{4,8})$/i);
+                const isBtnApprove = buttonReplyId.startsWith('BIND_APPROVE:');
+                const isBtnDeny = buttonReplyId.startsWith('BIND_DENY:');
+
+                if (isBtnApprove || isBtnDeny || approveMatch || denyMatch) {
+                  const targetDb = tursoCloudClient || db;
+                  const reqId = isBtnApprove
+                    ? buttonReplyId.slice('BIND_APPROVE:'.length)
+                    : isBtnDeny
+                      ? buttonReplyId.slice('BIND_DENY:'.length)
+                      : null;
+                  const shortCode = approveMatch?.[1]?.toUpperCase() || denyMatch?.[1]?.toUpperCase() || null;
+                  const isApprove = isBtnApprove || Boolean(approveMatch);
+
+                  const pRes = reqId
+                    ? await targetDb.execute({ sql: `SELECT * FROM KhataDeviceBindRequest WHERE id = ? AND status = 'PENDING' LIMIT 1`, args: [reqId] })
+                    : await targetDb.execute({ sql: `SELECT * FROM KhataDeviceBindRequest WHERE shortCode = ? AND status = 'PENDING' ORDER BY createdAt DESC LIMIT 1`, args: [shortCode] });
+
+                  const bindReq = pRes.rows?.[0];
+                  if (bindReq) {
+                    const reqDigits = normalizeBahrainPhone(bindReq.phone || '');
+                    const phoneMatches = !reqDigits || reqDigits === fromPhone || reqDigits.endsWith(nationalDigits);
+                    if (phoneMatches) {
+                      const reqCustId = String(bindReq.customerId);
+                      if (isApprove) {
+                        const pinCode = String(cust?.pinCode || '1234').trim();
+                        const deviceToken = generateKhataDeviceToken(reqCustId, pinCode);
+                        await targetDb.execute({
+                          sql: `UPDATE KhataDeviceBindRequest SET status = 'APPROVED', approvedBy = ?, deviceToken = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+                          args: [isBtnApprove ? 'WA_BUTTON' : 'WA_TEXT', deviceToken, bindReq.id]
+                        });
+                        const config = getWhatsAppConfig();
+                        const pairTok = generateKhataPairToken(reqCustId, 24 * 60 * 60 * 1000);
+                        const pairUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(reqCustId)}?pair=${encodeURIComponent(pairTok)}`;
+                        await sendWhatsAppMessage(fromPhone, `✅ *Verified!*\n\nHello *${bindReq.customerName || customerName}*,\nYour Layali Khata app is now connected to *${bindReq.deviceLabel || 'this phone'}*.\n\nReturn to the Layali app, or tap below:\n${pairUrl}\n\n_Not you? Reply FREEZE anytime to sign out all devices._`);
+                      } else {
+                        await targetDb.execute({
+                          sql: `UPDATE KhataDeviceBindRequest SET status = 'DENIED', approvedBy = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+                          args: [isBtnDeny ? 'WA_BUTTON' : 'WA_TEXT', bindReq.id]
+                        });
+                        await sendWhatsAppMessage(fromPhone, `🛡️ *Blocked for Your Safety*\nLogin request denied. Your Khata account remains protected.`);
+                      }
+                      continue;
+                    }
+                  }
+                }
+
+                // Self-Service Panic Kill ("FREEZE" / "LOCK" / "LOGOUT ALL"): revokes sessions AND locks NFC card
+                const freezeCmd = String(msg.text?.body || '').trim().match(/^(FREEZE|LOCK|LOGOUT ALL)$/i);
+                if (freezeCmd && cust?.id) {
+                  const targetDb = tursoCloudClient || db;
+                  const nowMs = Date.now();
+                  const nowIso = new Date(nowMs).toISOString();
+                  await targetDb.execute({
+                    sql: `CREATE TABLE IF NOT EXISTS CustomerSecurityState (customerId TEXT PRIMARY KEY, revokedBeforeMs INTEGER NOT NULL DEFAULT 0, updatedAt TEXT NOT NULL)`
+                  }).catch(() => {});
+                  await targetDb.execute({
+                    sql: `UPDATE CustomerDevice SET isRevoked = 1 WHERE customerId = ?`,
+                    args: [String(cust.id)]
+                  }).catch(() => {});
+                  await targetDb.execute({
+                    sql: `INSERT INTO CustomerSecurityState (customerId, revokedBeforeMs, updatedAt) VALUES (?, ?, ?) ON CONFLICT(customerId) DO UPDATE SET revokedBeforeMs = excluded.revokedBeforeMs, updatedAt = excluded.updatedAt`,
+                    args: [String(cust.id), nowMs, nowIso]
+                  }).catch(() => {});
+                  for (const dbConn of [db, ...(tursoCloudClient ? [tursoCloudClient] : [])]) {
+                    await dbConn.execute({
+                      sql: `UPDATE Customer SET is_frozen = 1, is_active = 0, isActive = 0, freeze_reason = 'WHATSAPP_PANIC', frozen_at = ?, freeze_updated_ms = ?, updatedAt = datetime('now') WHERE id = ?`,
+                      args: [nowIso, nowMs, String(cust.id)]
+                    }).catch(() => {});
+                  }
+                  await sendWhatsAppMessage(fromPhone, `🛡️ *Full Panic Lock Activated*\n\nHello *${customerName}*,\n1. All signed-in phones & browsers have been signed out.\n2. Your Khata & NFC card are now *FROZEN* against in-store purchases.`);
+                  continue;
+                }
+
                 const config = getWhatsAppConfig();
-                const tabUrl = `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
+                const pairTok = cust?.id ? generateKhataPairToken(customerId, 7 * 24 * 60 * 60 * 1000) : '';
+                const tabUrl = pairTok
+                  ? `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}?pair=${encodeURIComponent(pairTok)}`
+                  : `${config.pwaBaseUrl}/tab/${encodeURIComponent(customerId)}`;
                 const statementUrl = `${config.pwaBaseUrl}/statement/${encodeURIComponent(customerId)}`;
                 const apkUrl = `${config.pwaBaseUrl}/layali-khata.apk`;
                 const formattedBal = balance.toFixed(3);
@@ -122,9 +210,9 @@ export default async function whatsappRoutes(fastify, options) {
                 const replyText =
                   `🛒 *Layali Askar Supermarket | أسواق ليالي عسكر*\n\n` +
                   `Hello *${customerName}*,\n` +
-                  `Here is your private Khata grocery ledger access:\n\n` +
+                  `Here is your private verified Khata access link:\n\n` +
                   `💰 *Current Balance:* *BD ${formattedBal}*\n\n` +
-                  `📱 *Open Your Digital Khata Tab Directly:*\n${tabUrl}\n\n` +
+                  `📱 *Tap to Open & Connect Your Card (1 Tap):*\n${tabUrl}\n\n` +
                   `📄 *View Itemized Bill & Download PDF:*\n${statementUrl}\n\n` +
                   `📲 *Download Layali Android App (Never logs out):*\n${apkUrl}\n\n` +
                   `✨ *No passwords or PINs required.*\n\n` +
@@ -155,9 +243,17 @@ export default async function whatsappRoutes(fastify, options) {
     return analytics;
   });
 
+  const isSandboxLiveWhatsApp = process.env.DISABLE_EXTERNAL_SYNC === 'true' && process.env.ALLOW_LIVE_WHATSAPP === 'true';
+
   // 5. Batch Onboarding for Existing Customers (Preview & Run)
   fastify.post('/api/whatsapp/batch-onboard-existing', { preHandler: managerAuth }, async (request, reply) => {
-    const { dryRun = false, limit = 200, offset = 0, delayMs = 200, force = false } = request.body || {};
+    const { dryRun = false, limit = 200, offset = 0, delayMs = 200, force = false, confirmSandboxBatch = false } = request.body || {};
+    if (isSandboxLiveWhatsApp && !Boolean(dryRun) && !Boolean(confirmSandboxBatch)) {
+      return reply.code(403).send({
+        success: false,
+        error: 'Sandbox Guard: Bulk batch WhatsApp sends are blocked on isolated sandbox stores to protect copied Store #1 customers. Use single-customer WhatsApp buttons instead.'
+      });
+    }
     const result = await batchOnboardExistingCustomers({
       dryRun: Boolean(dryRun),
       limit: Number(limit) || 200,
@@ -200,6 +296,12 @@ export default async function whatsappRoutes(fastify, options) {
 
   // 9. Batch Trigger: Run Pre-Payday Check for all customers whose payday is tomorrow
   fastify.post('/api/whatsapp/send-pre-payday-reminders', { preHandler: managerAuth }, async (request, reply) => {
+    if (isSandboxLiveWhatsApp && !Boolean(request.body?.confirmSandboxBatch)) {
+      return reply.code(403).send({
+        success: false,
+        error: 'Sandbox Guard: Bulk pre-payday WhatsApp batch sends are blocked on isolated sandbox stores to protect copied Store #1 customers.'
+      });
+    }
     const result = await runPrePaydayBatch(db);
     return result;
   });
@@ -262,8 +364,16 @@ export default async function whatsappRoutes(fastify, options) {
         targetTier = 'ALL',
         dryRun = false,
         limit = 50,
-        delayMs = 200
+        delayMs = 200,
+        confirmSandboxBatch = false
       } = request.body || {};
+
+      if (isSandboxLiveWhatsApp && !Boolean(dryRun) && !Boolean(confirmSandboxBatch)) {
+        return reply.code(403).send({
+          success: false,
+          error: 'Sandbox Guard: Bulk aging reminder batch sends are blocked on isolated sandbox stores to protect copied Store #1 customers.'
+        });
+      }
 
       const result = await batchSendAgingReminders({
         targetTier,

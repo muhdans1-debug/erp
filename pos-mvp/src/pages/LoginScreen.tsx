@@ -1,6 +1,18 @@
 import { useState, useEffect } from 'react';
-import { Lock, Delete, Settings, Wifi, CheckCircle2, AlertCircle } from 'lucide-react';
-import { getServerIp, setServerIp, getApiBaseUrl, DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
+import { Lock, Delete, Settings, Wifi, CheckCircle2, AlertCircle, Store } from 'lucide-react';
+import {
+  getServerIp,
+  setServerIp,
+  getApiBaseUrl,
+  DEFAULT_EDGE_API_URL,
+  DEFAULT_STORE_ID,
+  getActiveStoreId,
+  getActiveStoreName,
+  getActiveTerminalId,
+  verifyAndConnectStore,
+  clearActiveStoreBinding,
+  filterIsolatedApiCandidates
+} from '../utils/apiConfig';
 import { setManagerSessionPin, hashPinSha256 } from '../utils/authUtils';
 
 function mergeCachedEmployees(newEmployees: any[]) {
@@ -30,10 +42,66 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [_isVerifying, setIsVerifying] = useState(false);
-  const [showServerModal, setShowServerModal] = useState(false);
+  const [showServerModal, setShowServerModal] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('setup') === '1' || p.get('onboard') === '1';
+    }
+    return false;
+  });
   const [inputIp, setInputIp] = useState(() => getServerIp());
+  const [storeSlugInput, setStoreSlugInput] = useState(() => {
+    const id = getActiveStoreId();
+    return id === DEFAULT_STORE_ID ? '' : id;
+  });
+  const [terminalInput, setTerminalInput] = useState(() => getActiveTerminalId());
+  const [onboardingMode, setOnboardingMode] = useState<'serverless' | 'local'>(() =>
+    typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ? 'local'
+      : 'serverless'
+  );
+  const [activeStoreLabel, setActiveStoreLabel] = useState(() => getActiveStoreName());
+  const [bindingStore, setBindingStore] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
+
+  const handleBindStarterStore = async () => {
+    setBindingStore(true);
+    setTestResult(null);
+    try {
+      let parsedSlug = storeSlugInput.trim();
+      const envMatch = parsedSlug.match(/STORE_ID=([^\s\r\n]+)/i);
+      if (envMatch && envMatch[1]) {
+        parsedSlug = envMatch[1].trim();
+        setStoreSlugInput(parsedSlug);
+      }
+      const res = await verifyAndConnectStore(parsedSlug, {
+        terminalId: terminalInput || 'R01',
+        mode: onboardingMode,
+        customUrl: inputIp
+      });
+      setActiveStoreLabel(res.storeName);
+      setInputIp(res.gatewayUrl);
+      setTestResult({
+        success: true,
+        message: `Connected "${res.storeName}" (${res.planTier} · ${onboardingMode === 'serverless' ? 'Android Serverless' : 'Windows Counter'}). Use Admin PIN 0000 on first login.`
+      });
+      fetch(`${res.gatewayUrl}/api/employees?t=${Date.now()}`, {
+        headers: { 'x-store-id': res.storeId }
+      })
+        .then((r) => r.json())
+        .then((d) => {
+          if (d?.success && Array.isArray(d.employees)) {
+            mergeCachedEmployees(d.employees);
+          }
+        })
+        .catch(() => {});
+    } catch (err: any) {
+      setTestResult({ success: false, message: err?.message || 'Store onboarding failed' });
+    } finally {
+      setBindingStore(false);
+    }
+  };
 
   const handleTestConnection = async () => {
     setTesting(true);
@@ -88,10 +156,10 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
   };
 
   const getCandidateBases = () => {
-    return [
+    return filterIsolatedApiCandidates([
       getApiBaseUrl(),
       DEFAULT_EDGE_API_URL
-    ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i) as string[];
+    ]);
   };
 
   // Pre-sync employee directory in background so any cashier can log in offline
@@ -341,18 +409,43 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
             letterSpacing: '-0.5px'
           }}
         >
-          Layali Supermarket
+          {activeStoreLabel}
         </h1>
         <p
           style={{
             fontSize: '13px',
             fontWeight: '600',
             color: '#64748b',
-            margin: '0 0 20px 0'
+            margin: '0 0 10px 0'
           }}
         >
           Enter your 4-digit PIN to unlock
         </p>
+        <button
+          type="button"
+          onClick={() => {
+            setInputIp(getServerIp());
+            setTestResult(null);
+            setShowServerModal(true);
+          }}
+          style={{
+            marginBottom: '16px',
+            padding: '5px 12px',
+            borderRadius: '999px',
+            border: '1px solid #cbd5e1',
+            backgroundColor: '#f8fafc',
+            color: '#334155',
+            fontSize: '11px',
+            fontWeight: 700,
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '5px'
+          }}
+        >
+          <Store size={12} color="#0284c7" />
+          <span>{getActiveStoreId() === DEFAULT_STORE_ID ? 'Starter Store Onboarding / Setup' : `Store: ${getActiveStoreId()} (Change)`}</span>
+        </button>
 
         {/* PIN Indicators */}
         <div
@@ -606,9 +699,138 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
               </button>
             </div>
 
-            <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#64748b', lineHeight: '1.4' }}>
-              Connect directly to <strong>Sovereign Cloud</strong> (runs 24/7 without laptop) or enter your Store Laptop IP.
+            <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: '#64748b', lineHeight: '1.4' }}>
+              <strong>New Starter Store Onboarding:</strong> Enter your Store Slug/ID (or paste Control Plane <code>STORE_ID=...</code>) to link this Android APK or Windows POS cleanly.
             </p>
+
+            {/* Starter Plan Multi-Tenant Onboarding Box */}
+            <div
+              style={{
+                padding: '12px',
+                borderRadius: '12px',
+                border: '1.5px solid #cbd5e1',
+                backgroundColor: '#f8fafc',
+                marginBottom: '14px'
+              }}
+            >
+              <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnboardingMode('serverless');
+                    setInputIp(DEFAULT_EDGE_API_URL);
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '6px 8px',
+                    borderRadius: '8px',
+                    border: onboardingMode === 'serverless' ? '1.5px solid #0284c7' : '1px solid #cbd5e1',
+                    backgroundColor: onboardingMode === 'serverless' ? '#e0f2fe' : '#ffffff',
+                    color: onboardingMode === 'serverless' ? '#0369a1' : '#475569',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  📱 Android / Serverless
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnboardingMode('local');
+                    setInputIp('http://localhost:3000');
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '6px 8px',
+                    borderRadius: '8px',
+                    border: onboardingMode === 'local' ? '1.5px solid #059669' : '1px solid #cbd5e1',
+                    backgroundColor: onboardingMode === 'local' ? '#d1fae5' : '#ffffff',
+                    color: onboardingMode === 'local' ? '#065f46' : '#475569',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  💻 Windows PC (:3000)
+                </button>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                <input
+                  type="text"
+                  value={storeSlugInput}
+                  onChange={(e) => setStoreSlugInput(e.target.value)}
+                  placeholder="Store slug (e.g. alnoor-riffa)"
+                  style={{
+                    flex: 1,
+                    padding: '9px 10px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '12px',
+                    fontFamily: 'monospace'
+                  }}
+                />
+                <input
+                  type="text"
+                  value={terminalInput}
+                  onChange={(e) => setTerminalInput(e.target.value)}
+                  placeholder="R01"
+                  style={{
+                    width: '58px',
+                    padding: '9px 8px',
+                    borderRadius: '8px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '12px',
+                    fontFamily: 'monospace',
+                    textAlign: 'center'
+                  }}
+                  title="Counter Terminal ID (R01)"
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  disabled={bindingStore || !storeSlugInput.trim()}
+                  onClick={handleBindStarterStore}
+                  style={{
+                    flex: 1,
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: '#0f172a',
+                    color: '#ffffff',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  {bindingStore ? 'Verifying Store...' : 'Connect & Onboard Store'}
+                </button>
+                {getActiveStoreId() !== DEFAULT_STORE_ID && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearActiveStoreBinding();
+                      setStoreSlugInput('');
+                      setActiveStoreLabel('Layali Supermarket');
+                      setTestResult({ success: true, message: 'Reset to default flagship store.' });
+                    }}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #fecaca',
+                      backgroundColor: '#fef2f2',
+                      color: '#991b1b',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Unlink
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Quick 1-Tap Presets */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '16px' }}>
@@ -640,7 +862,7 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
               <button
                 type="button"
                 onClick={() => {
-                  setInputIp('http://192.168.8.7:3000');
+                  setInputIp('http://192.168.8.45:3000');
                   setTestResult(null);
                 }}
                 style={{
@@ -658,7 +880,7 @@ export default function LoginScreen({ onLogin, apiBase = 'http://localhost:3000'
                 }}
               >
                 <span>💻 Store Laptop Wi-Fi LAN (:3000)</span>
-                <span style={{ fontSize: '10px', color: '#94a3b8' }}>192.168.8.7</span>
+                <span style={{ fontSize: '10px', color: '#94a3b8' }}>192.168.8.45</span>
               </button>
             </div>
 

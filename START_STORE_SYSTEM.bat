@@ -46,8 +46,8 @@ echo ====================================================================
 echo   SYSTEM READY & OPERATIONAL!
 echo   ------------------------------------------------------------
 echo   Local Terminal (Main Counter):  http://localhost:3000
-echo   Handhelds / Sunmi Terminals:    http://192.168.8.7:3000
-echo   Manager Back-Office:            http://192.168.8.7:3000/admin/
+echo   Handhelds / Sunmi Terminals:    http://192.168.8.45:3000
+echo   Manager Back-Office:            http://192.168.8.45:3000/admin/
 echo   Cloudflare Failover Edge:       https://askar-edge-api.layali-askar-pos.workers.dev
 echo ====================================================================
 echo.

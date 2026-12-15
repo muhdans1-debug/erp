@@ -1,8 +1,8 @@
 {
   "id": "/?source=twa",
-  "name": "Layali — Supermarket & Khata",
+  "name": "Layali",
   "short_name": "Layali",
-  "description": "Official digital grocery credit ledger, loyalty card, and BenefitPay portal for Layali patrons in Askar, Bahrain.",
+  "description": "Official digital grocery tab, itemized receipts, and loyalty card portal for Layali patrons in Askar, Bahrain.",
   "start_url": "/?source=twa",
   "scope": "/",
   "display": "standalone",

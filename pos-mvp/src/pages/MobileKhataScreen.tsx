@@ -26,7 +26,9 @@ import { printFullReceipt } from '../utils/printer';
 import { safeUUID } from '../utils/idUtils';
 import { saveSaleOffline, getOfflineSales, markOfflineSalesSynced, saveOfflineKhataSettlement, markOfflineKhataSettlementSynced } from '../utils/nativeDb';
 import { lookupProductFast, fetchProductByBarcode, getCachedCatalog, reindexCatalog } from '../services/localDb';
-import { playThankYouVoice, playNfcChime } from '../utils/sound';
+import { playThankYouVoice, playWelcomeVoice, playNfcChime, armAudioKeepWarm } from '../utils/sound';
+import { findCustomerFast } from '../utils/customerFastIndex';
+import { syncVoicePackInBackground } from '../utils/voiceEngine';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { getManagerPin, verifyManagerPin } from '../utils/authUtils';
 import { BarcodeScanner, BarcodeFormat } from '@capacitor-mlkit/barcode-scanning';
@@ -47,16 +49,21 @@ interface Customer {
   mess_id?: string;
   hasMessGroup?: boolean;
   isDual?: boolean;
+  isMultiMess?: boolean;
   creditLimit?: number;
   credit_limit?: number;
   cardUid?: string | null;
   nfcCardId?: string | null;
+  nfcCardIds?: string[];
   isMess?: boolean;
   group_name?: string;
+  messes?: any[];
   messGroup?: {
     id: string;
     group_name: string;
     members?: any[];
+    memberCount?: number;
+    totalBalance?: number;
   };
   members?: any[];
 }
@@ -192,6 +199,8 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
   const [customerSearch, setCustomerSearch] = useState('');
   const [isSearchingCustomer, setIsSearchingCustomer] = useState(false);
   const [isMessCheckout, setIsMessCheckout] = useState(false);
+  const [selectedMessGroup, setSelectedMessGroup] = useState<any | null>(null);
+  const [pendingOverLimitMethod, setPendingOverLimitMethod] = useState<'CREDIT' | 'MESS_KHATA'>('CREDIT');
 
   // Scanner & Payment Modals
   const [isCashModalOpen, setIsCashModalOpen] = useState(false);
@@ -512,6 +521,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
   // 2b. Background Sales Queue Drainer: Synchronizes offline sales to Cloudflare Edge / Turso
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [isSyncingSales, setIsSyncingSales] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const isSyncingSalesRef = useRef(false);
 
   const drainOfflineSales = useCallback(async (isManual = false) => {
@@ -523,6 +533,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
       const pending = await getOfflineSales();
       setPendingSyncCount(pending.length);
       if (!pending || pending.length === 0) {
+        setSyncError(null);
         if (isManual) showBanner('All sales synced with central dashboard', 'info');
         return;
       }
@@ -543,15 +554,19 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
         await markOfflineSalesSynced(syncedIds);
         const remaining = await getOfflineSales();
         setPendingSyncCount(remaining.length);
+        setSyncError(null);
         if (isManual) {
           showBanner(`Synced ${syncedIds.length} sales to Dashboard!`, 'success');
         }
         console.log(`✅ [F100 Mobile POS] Successfully synced ${syncedIds.length} sales to central database!`);
       } else {
+        const errTxt = await res.text().catch(() => '');
+        setSyncError(`HTTP ${res.status}${errTxt ? `: ${errTxt.slice(0, 60)}` : ''}`);
         console.warn(`⚠️ [F100 Mobile POS] Sales sync HTTP ${res.status}`);
         if (isManual) showBanner(`Sync error HTTP ${res.status}`, 'error');
       }
     } catch (err: any) {
+      setSyncError(err?.message || 'Network unreachable');
       console.warn('⚠️ [F100 Mobile POS] Sales sync deferred (network unreachable):', err);
       if (isManual) showBanner('Offline: Sales stored safely in local database', 'info');
     } finally {
@@ -606,7 +621,25 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
       }
     };
     window.addEventListener('CATALOG_UPDATED', handleCatalogUpdate);
-    return () => window.removeEventListener('CATALOG_UPDATED', handleCatalogUpdate);
+    const voiceWarmTimer = setTimeout(() => { void syncVoicePackInBackground(); }, 1500);
+    return () => {
+      window.removeEventListener('CATALOG_UPDATED', handleCatalogUpdate);
+      clearTimeout(voiceWarmTimer);
+    };
+  }, []);
+
+  const applySelectedCustomer = useCallback((cust: Customer | null) => {
+    setSelectedCustomer(cust);
+    if (!cust) {
+      setIsMessCheckout(false);
+      setSelectedMessGroup(null);
+      return;
+    }
+    const messes = Array.isArray(cust.messes) && cust.messes.length > 0
+      ? cust.messes
+      : (cust.messGroup ? [cust.messGroup] : (cust.mess_id ? [{ id: cust.mess_id, group_name: cust.group_name || 'Mess Group', members: cust.members }] : []));
+    setSelectedMessGroup(messes[0] || null);
+    setIsMessCheckout(Boolean(cust.isMess || cust.messGroup || messes.length > 0));
   }, []);
 
   // 3. Hardware NFC Card Scanner Hook
@@ -616,14 +649,12 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
     console.log(`📡 [F100 NFC] Customer Card Tapped: ${cleanUid}`);
     playNfcChime();
 
-    const matched = customers.find(
-      (c) => (c.cardUid && c.cardUid.toUpperCase() === cleanUid) ||
-             (c.nfcCardId && c.nfcCardId.toUpperCase() === cleanUid)
-    );
+    const matched = findCustomerFast(cleanUid, customers);
 
     if (matched) {
-      setSelectedCustomer(matched);
-      setIsMessCheckout(Boolean(matched.isMess || matched.messGroup));
+      armAudioKeepWarm();
+      applySelectedCustomer(matched);
+      void playWelcomeVoice(matched, { delayMs: 0 });
 
       // Immediate background re-fetch from primary server so if the customer just settled/paid their debt,
       // their personalBalance and balance are guaranteed fresh (eliminating stale previous debt on receipts)
@@ -635,6 +666,12 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
         if (fresh && (fresh.id || fresh.name)) {
           const activeCust = fresh.customer || fresh.data || fresh;
           setSelectedCustomer(activeCust);
+          const freshMesses = Array.isArray(activeCust.messes) && activeCust.messes.length > 0
+            ? activeCust.messes
+            : (activeCust.messGroup ? [activeCust.messGroup] : []);
+          if (freshMesses.length > 0) {
+            setSelectedMessGroup((prev: any) => freshMesses.find((m: any) => m.id === prev?.id) || freshMesses[0]);
+          }
           setCustomers(prev => prev.map(c => c.id === activeCust.id ? { ...c, ...activeCust } : c));
         }
       }).catch(() => {});
@@ -644,7 +681,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
     } else {
       showBanner(`Card UID [${cleanUid}] not linked to any Khata account`, 'error');
     }
-  }, [customers]);
+  }, [apiBase, applySelectedCustomer, customers]);
 
   useNfcReader(handleNfcCardScanned);
 
@@ -676,7 +713,8 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
         (c.name && c.name.toLowerCase().includes(q)) ||
         (c.phone && c.phone.includes(q)) ||
         (c.cpr && c.cpr.includes(q)) ||
-        (c.cardUid && c.cardUid.toLowerCase().includes(q))
+        (c.cardUid && c.cardUid.toLowerCase().includes(q)) ||
+        (c.nfcCardId && c.nfcCardId.toLowerCase().includes(q))
     ).slice(0, 10);
   }, [customers, customerSearch]);
 
@@ -762,7 +800,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
       }
     })();
 
-    playThankYouVoice();
+    playThankYouVoice('KHATA_PAYMENT', undefined, selectedCustomer);
     showBanner(`✅ Payment received: BD ${amountNum.toFixed(3)} from ${selectedCustomer.name}`, 'success');
     setIsSettling(false);
     setIsSettleModalOpen(false);
@@ -917,20 +955,41 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
 
     const isMess = isMessCheckout || paymentType === 'MESS_KHATA';
     const isCredit = paymentType === 'CREDIT' || paymentType === 'MESS_KHATA';
+    const availableMesses = selectedCustomer
+      ? (Array.isArray(selectedCustomer.messes) && selectedCustomer.messes.length > 0
+          ? selectedCustomer.messes
+          : (selectedCustomer.messGroup
+              ? [selectedCustomer.messGroup]
+              : (selectedCustomer.mess_id
+                  ? [{ id: selectedCustomer.mess_id, group_name: selectedCustomer.group_name || 'Mess Group', members: selectedCustomer.members }]
+                  : [])))
+      : [];
+    const activeMessGroup = isMess
+      ? (selectedMessGroup || availableMesses[0] || null)
+      : null;
 
-    // Financial isolation:
-    // If mess checkout, room debt is tracked.
-    // If personal credit checkout, ONLY personalBalance is used!
+    if (isCredit && selectedCustomer && ((selectedCustomer as any).is_active === 0 || (selectedCustomer as any).is_frozen === 1 || (selectedCustomer as any).isActive === false || (selectedCustomer as any).isFrozen)) {
+      showBanner(`🚫 KHATA FROZEN: ${selectedCustomer.name}'s account is locked. In-store credit purchases are disabled.`, 'error');
+      return;
+    }
+
+    // Financial isolation for receipt display:
+    // If mess checkout, chosen room debt is tracked; if personal credit, personalBalance is shown.
+    // Hard credit-limit check enforces against server consolidated balance (personal + mess share) for Personal bills.
     const rawTotalBal = selectedCustomer ? Number(selectedCustomer.currentBalance ?? selectedCustomer.balance ?? 0) : 0;
     const rawMessDebt = selectedCustomer ? Number(selectedCustomer.messBalance ?? selectedCustomer.messShare ?? 0) : 0;
     const personalBal = selectedCustomer ? Number(selectedCustomer.personalBalance ?? Math.max(0, rawTotalBal - rawMessDebt)) : 0;
-    const roomDebt = selectedCustomer ? Number(selectedCustomer.groupTotal ?? (selectedCustomer as any).messGroupTotal ?? selectedCustomer.messBalance ?? rawMessDebt) : 0;
+    const roomDebt = isMess
+      ? Number(activeMessGroup?.totalBalance ?? activeMessGroup?.groupTotal ?? selectedCustomer?.groupTotal ?? (selectedCustomer as any)?.messGroupTotal ?? selectedCustomer?.messBalance ?? rawMessDebt)
+      : rawMessDebt;
 
     const curBal = isMess ? roomDebt : personalBal;
+    const limitCheckBal = isMess ? roomDebt : Math.max(personalBal, rawTotalBal);
     const creditLim = selectedCustomer ? Number(selectedCustomer.creditLimit ?? selectedCustomer.credit_limit ?? 30.0) : 30.0;
-    const isOverLimit = (curBal + finalTotal) > creditLim;
+    const isOverLimit = (limitCheckBal + finalTotal) > creditLim;
 
     if (isCredit && isOverLimit && !bypassLimitCheck) {
+      setPendingOverLimitMethod(isMess ? 'MESS_KHATA' : 'CREDIT');
       setIsOverLimitModalOpen(true);
       return;
     }
@@ -944,6 +1003,10 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
       const newBalance = isCredit
         ? Number((oldBalance + finalTotal).toFixed(3))
         : oldBalance;
+
+      const resolvedMessId = isMess ? (activeMessGroup?.id || selectedCustomer?.mess_id || null) : null;
+      const resolvedGroupName = isMess ? (activeMessGroup?.group_name || selectedCustomer?.group_name || null) : null;
+      const resolvedCardUid = selectedCustomer?.cardUid || selectedCustomer?.nfcCardId || null;
 
       const salePayload = {
         id: `sale_${invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
@@ -959,7 +1022,13 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
         paymentType: isMess ? 'MESS_KHATA' : paymentType,
         status: 'COMPLETED',
         customerId: selectedCustomer?.id || null,
-        cardUid: selectedCustomer?.cardUid || null,
+        messId: resolvedMessId,
+        mess_id: resolvedMessId,
+        groupName: resolvedGroupName,
+        shopperId: isMess ? (selectedCustomer?.id || null) : null,
+        shopperName: isMess ? (selectedCustomer?.name || null) : null,
+        cardUid: resolvedCardUid,
+        ...(bypassLimitCheck ? { managerOverride: true } : {}),
         items: cartItems.map((item) => {
           const unitPrice = item.price ?? (item as any).sellingPrice ?? 0;
           const qty = item.qty ?? (item as any).quantity ?? 1;
@@ -985,12 +1054,13 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
       setTimeout(() => drainOfflineSales(), 60);
 
       if (selectedCustomer && isCredit) {
+        const messMemberLen = Math.max(1, activeMessGroup?.memberCount || activeMessGroup?.members?.length || selectedCustomer.members?.length || 1);
         const updatedCust = {
           ...selectedCustomer,
           personalBalance: isMess ? personalBal : newBalance,
           groupTotal: isMess ? newBalance : roomDebt,
-          currentBalance: isMess ? Number((personalBal + (newBalance / Math.max(1, selectedCustomer.members?.length || 1))).toFixed(3)) : Number((newBalance + rawMessDebt).toFixed(3)),
-          balance: isMess ? Number((personalBal + (newBalance / Math.max(1, selectedCustomer.members?.length || 1))).toFixed(3)) : Number((newBalance + rawMessDebt).toFixed(3))
+          currentBalance: isMess ? Number((rawTotalBal + (finalTotal / messMemberLen)).toFixed(3)) : Number((newBalance + rawMessDebt).toFixed(3)),
+          balance: isMess ? Number((rawTotalBal + (finalTotal / messMemberLen)).toFixed(3)) : Number((newBalance + rawMessDebt).toFixed(3))
         };
         setSelectedCustomer(updatedCust);
         setCustomers((prev) =>
@@ -1009,17 +1079,18 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
           vat: totalVat,
           total: finalTotal,
           paymentMode: isMess ? 'MESS_KHATA' : paymentType,
-          customerName: selectedCustomer?.name,
-          customerCardUid: selectedCustomer?.cardUid || undefined,
+          customerName: isMess ? (resolvedGroupName || selectedCustomer?.name) : selectedCustomer?.name,
+          shopperName: isMess ? selectedCustomer?.name : undefined,
+          customerCardUid: resolvedCardUid || undefined,
           previousBalance: isCredit ? oldBalance : undefined,
           newBalance: isCredit ? newBalance : undefined,
           cashierName: cashierTitle,
           cashTendered: tenderAmount,
           changeDue: tenderAmount ? Number((tenderAmount - finalTotal).toFixed(3)) : undefined,
           isMess: isMess,
-          groupName: selectedCustomer?.group_name || selectedCustomer?.messGroup?.group_name,
-          members: selectedCustomer?.members,
-          hasMessGroup: Boolean(selectedCustomer?.mess_id || selectedCustomer?.messGroup || selectedCustomer?.group_name),
+          groupName: resolvedGroupName || undefined,
+          members: activeMessGroup?.members || selectedCustomer?.members,
+          hasMessGroup: Boolean(resolvedMessId || selectedCustomer?.mess_id || selectedCustomer?.messGroup || selectedCustomer?.group_name),
           personalBalance: personalBal,
           messBalance: roomDebt
         }).catch((pErr) => console.warn('[F100] Printer dispatch warning:', pErr));
@@ -1045,7 +1116,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
         return next;
       });
 
-      playThankYouVoice('SALE');
+      playThankYouVoice('SALE', undefined, selectedCustomer);
 
       clearCart();
       setIsCashModalOpen(false);
@@ -1069,7 +1140,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
     if (verifyManagerPin(managerPinInput)) {
       setIsOverLimitModalOpen(false);
       setManagerPinError(false);
-      handleExecuteCheckout('CREDIT', undefined, true);
+      handleExecuteCheckout(pendingOverLimitMethod, undefined, true);
     } else {
       setManagerPinError(true);
     }
@@ -1197,13 +1268,13 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
           <button
             type="button"
             onClick={() => drainOfflineSales(true)}
-            title="Sync Bills with Back Office Dashboard"
+            title={syncError ? `Sync error: ${syncError} (tap to retry)` : 'Sync Bills with Back Office Dashboard'}
             style={{
               padding: '5px 8px',
               borderRadius: '6px',
-              border: pendingSyncCount > 0 ? '1px solid #06b6d4' : '1px solid #334155',
-              backgroundColor: pendingSyncCount > 0 ? 'rgba(6, 182, 212, 0.2)' : '#1e293b',
-              color: pendingSyncCount > 0 ? '#22d3ee' : '#94a3b8',
+              border: syncError && pendingSyncCount > 0 ? '1px solid #ef4444' : (pendingSyncCount > 0 ? '1px solid #06b6d4' : '1px solid #334155'),
+              backgroundColor: syncError && pendingSyncCount > 0 ? 'rgba(239, 68, 68, 0.22)' : (pendingSyncCount > 0 ? 'rgba(6, 182, 212, 0.2)' : '#1e293b'),
+              color: syncError && pendingSyncCount > 0 ? '#fca5a5' : (pendingSyncCount > 0 ? '#22d3ee' : '#94a3b8'),
               fontSize: '11px',
               fontWeight: 800,
               display: 'flex',
@@ -1213,7 +1284,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
             }}
           >
             <RefreshCw size={12} style={{ animation: isSyncingSales ? 'spin 1s linear infinite' : 'none' }} />
-            <span>{pendingSyncCount > 0 ? `${pendingSyncCount} QUEUED` : 'SYNC'}</span>
+            <span>{pendingSyncCount > 0 ? `${pendingSyncCount} ${syncError ? 'RETRY' : 'QUEUED'}` : 'SYNC'}</span>
           </button>
 
           <button
@@ -1358,9 +1429,9 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
                   key={cust.id}
                   type="button"
                   onClick={() => {
-                    setSelectedCustomer(cust);
-                    setIsMessCheckout(Boolean(cust.isMess || cust.messGroup));
+                    applySelectedCustomer(cust);
                     playNfcChime();
+                    void playWelcomeVoice(cust);
                   }}
                   style={{
                     padding: '4px 8px',
@@ -1464,7 +1535,7 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
 
               <button
                 type="button"
-                onClick={() => setSelectedCustomer(null)}
+                onClick={() => applySelectedCustomer(null)}
                 style={{
                   width: '28px',
                   height: '28px',
@@ -1482,40 +1553,76 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
               </button>
             </div>
 
-            {/* Mess Group Toggle */}
-            {(selectedCustomer.isMess || selectedCustomer.messGroup) && (
-              <div
-                style={{
-                  marginTop: '8px',
-                  paddingTop: '8px',
-                  borderTop: '1px solid rgba(51, 65, 85, 0.6)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center'
-                }}
-              >
-                <span style={{ fontSize: '11px', color: '#a5b4fc', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <Users size={12} />
-                  <span>Mess: {selectedCustomer.group_name || selectedCustomer.messGroup?.group_name || 'Group'}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setIsMessCheckout(!isMessCheckout)}
+            {/* Mess Group Toggle + Multi-Mess Selector */}
+            {(selectedCustomer.isMess || selectedCustomer.messGroup || (selectedCustomer.messes && selectedCustomer.messes.length > 0)) && (() => {
+              const enrolledMesses = Array.isArray(selectedCustomer.messes) && selectedCustomer.messes.length > 0
+                ? selectedCustomer.messes
+                : (selectedCustomer.messGroup
+                    ? [selectedCustomer.messGroup]
+                    : [{ id: selectedCustomer.mess_id, group_name: selectedCustomer.group_name || 'Group' }]);
+              const activeMess = selectedMessGroup || enrolledMesses[0];
+              return (
+                <div
                   style={{
-                    padding: '2px 8px',
-                    borderRadius: '4px',
-                    fontSize: '10px',
-                    fontWeight: 800,
-                    border: 'none',
-                    backgroundColor: isMessCheckout ? '#4f46e5' : '#334155',
-                    color: '#ffffff',
-                    cursor: 'pointer'
+                    marginTop: '8px',
+                    paddingTop: '8px',
+                    borderTop: '1px solid rgba(51, 65, 85, 0.6)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px'
                   }}
                 >
-                  {isMessCheckout ? '👥 Split Mode Active' : '👤 Personal Tab'}
-                </button>
-              </div>
-            )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: '11px', color: '#a5b4fc', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <Users size={12} />
+                      <span>Mess: {activeMess?.group_name || 'Group'}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsMessCheckout(!isMessCheckout)}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '4px',
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        border: 'none',
+                        backgroundColor: isMessCheckout ? '#4f46e5' : '#334155',
+                        color: '#ffffff',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {isMessCheckout ? '👥 Split Mode Active' : '👤 Personal Tab'}
+                    </button>
+                  </div>
+                  {isMessCheckout && enrolledMesses.length > 1 && (
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {enrolledMesses.map((mg: any) => {
+                        const isPicked = activeMess?.id === mg.id;
+                        return (
+                          <button
+                            key={mg.id}
+                            type="button"
+                            onClick={() => setSelectedMessGroup(mg)}
+                            style={{
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              fontSize: '10px',
+                              fontWeight: 800,
+                              border: isPicked ? '1px solid #818cf8' : '1px solid #334155',
+                              backgroundColor: isPicked ? 'rgba(79, 70, 229, 0.35)' : '#0f172a',
+                              color: isPicked ? '#e0e7ff' : '#94a3b8',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {mg.group_name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </section>
@@ -2531,10 +2638,10 @@ export default function MobileKhataScreen({ onSwitchToPim }: MobileKhataScreenPr
                 <div
                   key={c.id}
                   onClick={() => {
-                    setSelectedCustomer(c);
-                    setIsMessCheckout(Boolean(c.isMess || c.messGroup));
+                    applySelectedCustomer(c);
                     setIsSearchingCustomer(false);
                     playNfcChime();
+                    void playWelcomeVoice(c);
                   }}
                   style={{
                     backgroundColor: '#0f172a',

@@ -1,0 +1,32 @@
+{
+    "packageId":  "bh.layali.app",
+    "appName":  "Layali — Supermarket \u0026 Khata",
+    "latestVersionCode":  151,
+    "latestVersionName":  "1.4.11",
+    "minSupportedVersionCode":  100,
+    "minAndroidSdk":  24,
+    "targetAndroidSdk":  36,
+    "supportedAbis":  [
+                          "armeabi-v7a",
+                          "arm64-v8a",
+                          "x86_64"
+                      ],
+    "signingSchemes":  [
+                           "v1",
+                           "v2",
+                           "v3"
+                       ],
+    "certSha256":  "52:18:30:ED:83:5F:A0:E3:BE:9B:C3:94:BB:AD:BA:FA:82:DE:69:3B:9A:59:91:56:E8:B7:3C:AB:3E:8F:0B:75",
+    "apkUrl":  "/layali-khata.apk",
+    "playStoreUrl":  "https://play.google.com/store/apps/details?id=bh.layali.app",
+    "permissions":  [
+                        "INTERNET",
+                        "ACCESS_NETWORK_STATE",
+                        "CAMERA",
+                        "VIBRATE",
+                        "POST_NOTIFICATIONS"
+                    ],
+    "apkSha256":  "ae5a42577875aff3a10542afb6e299974cda1cda5be42058d886c960fcd88716",
+    "apkSizeMb":  2.82,
+    "updatedAt":  "2026-12-14T05:22:53.3722042Z"
+}

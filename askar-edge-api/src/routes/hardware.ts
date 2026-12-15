@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
+import { getRequestDb, type Env } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
 import { requirePosOrManagerAuth, requireManagerAuth } from '../middleware/auth.ts';
 import { getRegionalIsoString } from '../utils/time.ts';
@@ -32,7 +32,7 @@ async function processNfcRelay(c: any, rawTag: string, terminalId: string, custo
   if (!tagId) return c.json({ error: 'tag_id required' }, 400);
 
   const cleanNoColon = tagId.replace(/[:\-]/g, '');
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
 
   if (!customer) {
     // Check NfcCard table first
@@ -181,7 +181,7 @@ hardwareRouter.get('/nfc/relay', requirePosOrManagerAuth, async (c) => {
 // 2. NFC Latest Poll (Manager Laptop dashboard anywhere over the Internet)
 hardwareRouter.get('/nfc/latest', async (c) => {
   const now = Date.now();
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
 
   try {
     const res = await db.execute({
@@ -264,7 +264,7 @@ hardwareRouter.get('/nfc/latest', async (c) => {
 const clearLatestScan = async (c: any) => {
   latestNfcScan = null;
   try {
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     await db.execute({
       sql: `UPDATE NfcScanRelay SET tag_id = NULL, customer_json = NULL, timestamp = 0 WHERE id = 'active_tap'`,
       args: []
@@ -510,7 +510,7 @@ function popCommandsForTerminal(terminalId: string): any[] {
 }
 
 hardwareRouter.get('/register/cart/live', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   await loadFleetRegistryFromDb(db);
 
   const now = Date.now();
@@ -558,7 +558,7 @@ hardwareRouter.get('/register/cart/live', async (c) => {
 
 // Autonomous Multi-Register Heartbeat Ingest
 hardwareRouter.post('/register/heartbeat', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   await loadFleetRegistryFromDb(db);
   try {
     const body = await c.req.json().catch(() => ({}));
@@ -615,7 +615,7 @@ hardwareRouter.post('/register/heartbeat', async (c) => {
 
 hardwareRouter.get('/register/heartbeat', async (c) => {
   const terminalId = normalizeTerminalId(c.req.query('terminalId') || c.req.query('id'));
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   await loadFleetRegistryFromDb(db);
   const now = Date.now();
   if (fleetRegistry[terminalId]) {
@@ -627,7 +627,7 @@ hardwareRouter.get('/register/heartbeat', async (c) => {
 
 hardwareRouter.post('/register/cart/live', async (c) => {
   try {
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     await loadFleetRegistryFromDb(db);
 
     const body = await c.req.json();
@@ -696,37 +696,7 @@ hardwareRouter.post('/register/cart/live', async (c) => {
   }
 });
 
-// 4. Remote Fleet Command Dispatcher (Drawer Kick, Remote Clear Cart, Lock Register)
-hardwareRouter.post('/drawer-kick', requireManagerAuth, async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const rawTid = body.terminalId || body.terminal || c.req.query('terminalId') || 'T1';
-    const terminalId = normalizeTerminalId(rawTid);
-    const db = getDb(c.env);
-    await loadFleetRegistryFromDb(db);
-
-    const newCmd: PendingTerminalCommand = {
-      id: `kick_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      terminalId,
-      command: 'DRAWER_KICK',
-      payload: body,
-      timestamp: Date.now()
-    };
-    pendingCommands.push(newCmd);
-    await savePendingCommandsToDb(db);
-
-    return c.json({
-      success: true,
-      dispatched: true,
-      terminalId,
-      commandId: newCmd.id,
-      message: `Cash drawer kick signal dispatched to terminal ${terminalId}`
-    });
-  } catch (err: any) {
-    return c.json({ error: 'Drawer kick dispatch failed', details: err?.message }, 500);
-  }
-});
-
+// 4. Remote Fleet Command Dispatcher (Remote Clear Cart, Lock Register)
 hardwareRouter.post('/register/command', requireManagerAuth, async (c) => {
   try {
     const body = await c.req.json().catch(() => ({}));
@@ -738,7 +708,7 @@ hardwareRouter.post('/register/command', requireManagerAuth, async (c) => {
     if (!rawCmd) return c.json({ error: 'command required' }, 400);
 
     const cleanCmd = rawCmd.startsWith('REMOTE_') ? rawCmd.replace('REMOTE_', '') : rawCmd;
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     await loadFleetRegistryFromDb(db);
 
     const newCmd: PendingTerminalCommand = {
@@ -763,63 +733,79 @@ hardwareRouter.post('/register/command', requireManagerAuth, async (c) => {
   }
 });
 
-// 4B. Dedicated Network Print Relay (Billing on Laptop -> Instant Print on Sunmi)
-hardwareRouter.post('/print', requirePosOrManagerAuth, async (c) => {
-  try {
-    const body = await c.req.json().catch(() => ({}));
-    const rawTid = body.terminalId || body.targetTerminal || c.req.query('terminalId') || 'T1';
-    const terminalId = normalizeTerminalId(rawTid);
-    const payload = body.payload || body;
-    const db = getDb(c.env);
-    await loadFleetRegistryFromDb(db);
-
-    const jobId = body.jobId || `print_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const newCmd: PendingTerminalCommand = {
-      id: jobId,
-      terminalId,
-      command: 'PRINT_REQUEST',
-      payload,
-      timestamp: Date.now()
-    };
-    pendingCommands.push(newCmd);
-    await savePendingCommandsToDb(db);
-
-    return c.json({
-      success: true,
-      jobId,
-      terminalId,
-      message: `Print job enqueued for Sunmi Terminal ${terminalId}`
-    });
-  } catch (err: any) {
-    return c.json({ error: 'Print dispatch failed', details: err?.message }, 500);
-  }
-});
-
-hardwareRouter.get('/print/pending', async (c) => {
-  const terminalId = normalizeTerminalId(c.req.query('terminalId') || 'T1');
-  const db = getDb(c.env);
-  await loadFleetRegistryFromDb(db);
-  const commands = popCommandsForTerminal(terminalId);
-  if (commands.length > 0) {
-    await savePendingCommandsToDb(db);
-  }
-  const printJobs = commands.filter((c: any) => c.command === 'PRINT_REQUEST' || c.type === 'PRINT_REQUEST' || c.payload);
-  return c.json({ success: true, terminalId, count: printJobs.length, jobs: printJobs, commands });
-});
-
-hardwareRouter.post('/print/complete', async (c) => {
-  return c.json({ success: true });
-});
-
 hardwareRouter.get('/register/command', async (c) => {
   const terminalId = normalizeTerminalId(c.req.query('terminalId') || 'ALL');
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   await loadFleetRegistryFromDb(db);
   const commands = popCommandsForTerminal(terminalId);
   if (commands.length > 0) {
     await savePendingCommandsToDb(db);
   }
   return c.json({ success: true, terminalId, commands });
+});
+
+hardwareRouter.post('/print', requirePosOrManagerAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const rawTid = body.terminalId || body.targetTerminal || 'T1';
+    const terminalId = normalizeTerminalId(rawTid);
+    const jobId = body.jobId || `print_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const db = getRequestDb(c);
+    await loadFleetRegistryFromDb(db);
+
+    pendingCommands.push({
+      id: jobId,
+      terminalId,
+      command: 'PRINT_REQUEST',
+      payload: body.payload || body,
+      timestamp: Date.now()
+    });
+    await savePendingCommandsToDb(db);
+
+    return c.json({
+      success: true,
+      jobId,
+      terminalId,
+      message: `Print job enqueued for terminal ${terminalId}`
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'Print dispatch failed', details: err?.message }, 500);
+  }
+});
+
+hardwareRouter.post('/drawer-kick', requireManagerAuth, async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const rawTid = body.terminalId || body.targetTerminal || 'T1';
+    const terminalId = normalizeTerminalId(rawTid);
+    const db = getRequestDb(c);
+    await loadFleetRegistryFromDb(db);
+
+    const cmdId = `kick_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    pendingCommands.push({
+      id: cmdId,
+      terminalId,
+      command: 'DRAWER_KICK',
+      payload: {
+        saleTotal: body.saleTotal,
+        reason: body.reason || 'MANUAL_TRIGGER',
+        cashier: body.cashierName || 'Cashier',
+        timestamp: Date.now()
+      },
+      timestamp: Date.now()
+    });
+    await savePendingCommandsToDb(db);
+
+    return c.json({
+      success: true,
+      dispatched: true,
+      terminalId,
+      commandId: cmdId,
+      message: `Cash drawer kick signal dispatched to terminal ${terminalId}`
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'Drawer kick failed', details: err?.message }, 500);
+  }
 });
 
 // 5. Automated Fawri+ / BenefitPay SMS & Push Notification Webhook Bridge
@@ -943,7 +929,7 @@ const handleBenefitWebhook = async (c: any) => {
     }, 401);
   }
 
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   await loadFleetRegistryFromDb(db);
 
   let body: any = {};

@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "ownerPhones": [
+    "+97333419279"
+  ],
+  "ownerName": "Owner",
+  "storeName": "Askar Supermarket",
+  "language": "en",
+  "dailyEnabled": true,
+  "dailyTime": "22:00",
+  "sendOnShiftClose": true,
+  "monthlyEnabled": true,
+  "monthlyDay": 1,
+  "monthlyTime": "09:00",
+  "yearlyEnabled": true,
+  "yearlyTime": "10:00",
+  "voidAlertThreshold": 3,
+  "lowStockLimit": 5,
+  "templateName": "askar_owner_summary_v2",
+  "updatedAt": "2026-12-14T22:15:00.000+03:00"
+}

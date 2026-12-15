@@ -10,8 +10,8 @@
   "startUrl": "/?source=twa",
   "iconUrl": "https://askar-khata-pwa.vercel.app/pwa-512x512.png",
   "maskableIconUrl": "https://askar-khata-pwa.vercel.app/pwa-512x512.png",
-  "appVersionName": "1.0.0",
-  "appVersionCode": 1,
+  "appVersionName": "1.4.11",
+  "appVersionCode": 151,
   "webManifestUrl": "https://askar-khata-pwa.vercel.app/manifest.json",
   "fallbackType": "customtabs",
   "features": {

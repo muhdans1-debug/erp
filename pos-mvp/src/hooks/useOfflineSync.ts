@@ -130,13 +130,18 @@ export function useOfflineSync(apiBaseUrl?: string) {
         employeeId: sale.employeeId || null,
         shiftId: sale.shiftId || null,
         createdAt: ensureRegionalIso(sale.offlineTimestamp || sale.createdAt),
-        items: (Array.isArray(sale.items) && sale.items.length > 0 ? sale.items : (Array.isArray(sale.cart) ? sale.cart : [])).map((c: any) => {
+        items: (Array.isArray(sale.items) && sale.items.length > 0 ? sale.items : (Array.isArray(sale.cart) ? sale.cart : [])).map((c: any, idx: number) => {
           const qty = Number(c.qty ?? c.quantity ?? 1);
           const unitPrice = Number(c.priceAtSale ?? c.sellingPrice ?? c.price ?? c.unitPrice ?? 0);
           const lineTotal = Number((c.total_price ?? (unitPrice * qty)).toFixed(3));
+          const prodId = c.productId || c.id;
+          const rawId = c.id ? String(c.id).trim() : '';
+          const safeItemId = (!rawId || (prodId && rawId === String(prodId)))
+            ? `si_${sale.id || sale.invoiceNo || Date.now()}_${idx}`
+            : rawId;
           return {
-            id: c.id || `si_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            productId: c.productId || c.id,
+            id: safeItemId,
+            productId: prodId,
             name: c.name || c.productName || 'Item',
             productName: c.name || c.productName || 'Item',
             barcode: c.barcode || c.productId || c.id,

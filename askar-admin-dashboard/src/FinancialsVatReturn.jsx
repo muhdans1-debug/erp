@@ -4,9 +4,11 @@ import {
   RefreshCw, ShieldCheck, FileText, CheckCircle2, AlertTriangle, Layers, Percent 
 } from 'lucide-react';
 import { getAdminPin } from './utils/auth';
+import { getApiBaseUrl } from './utils/apiConfig';
 import { fetchPnlStatement, fetchVatStatement, fetchUnifiedReportData } from './services/dataService';
 
-export default function FinancialsVatReturn({ apiBase = 'http://localhost:3000' }) {
+export default function FinancialsVatReturn({ apiBase: propApiBase }) {
+  const apiBase = propApiBase || getApiBaseUrl();
   const [period, setPeriod] = useState('month');
   const [pnlData, setPnlData] = useState(null);
   const [vatData, setVatData] = useState(null);

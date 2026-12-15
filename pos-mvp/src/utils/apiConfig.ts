@@ -7,9 +7,210 @@
 export const DEFAULT_EDGE_API_URL = 'https://askar-edge-api.layali-askar-pos.workers.dev';
 export const CLOUD_GATEWAY_URL = DEFAULT_EDGE_API_URL;
 export const DEFAULT_EDGE_HOST = 'askar-edge-api.layali-askar-pos.workers.dev';
-export const LAN_SERVER_URL = 'http://192.168.8.7:3000';
+export const LAN_SERVER_URL = 'http://192.168.8.45:3000';
+export const DEFAULT_STORE_ID = 'store_askar_01';
+
+const STORE_ID_KEY = 'askar_pos_store_id';
+const STORE_NAME_KEY = 'askar_pos_store_name';
+const STORE_TIER_KEY = 'askar_pos_store_tier';
+const TERMINAL_ID_KEY = 'askar_pos_terminal_id';
+
+export function isLocalPosBackendOrigin(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const isCapacitorNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
+  if (isCapacitorNative) return false;
+  const origin = window.location.origin || '';
+  if (!origin || origin === 'null' || origin.startsWith('file:')) return false;
+  if (!window.location.protocol.startsWith('http')) return false;
+  const port = window.location.port || '';
+  // Built/packaged Fastify backend port (e.g. 3000, 3099), never Vite dev servers (5173..5179)
+  return Boolean(port && !port.startsWith('517'));
+}
+
+/**
+ * Resolves active Store ID (?store= query param -> localStorage -> Store #1 flagship default).
+ * Guarantees live Store #1 stays untouched when no custom store is bound.
+ */
+export function getActiveStoreId(): string {
+  if (typeof window === 'undefined') return DEFAULT_STORE_ID;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('resetStore') === '1') {
+      clearActiveStoreBinding();
+      return DEFAULT_STORE_ID;
+    }
+    const qStore = (params.get('store') || params.get('storeId') || '').trim();
+    if (qStore && /^[a-zA-Z0-9_-]{1,48}$/.test(qStore)) {
+      if (qStore === DEFAULT_STORE_ID || qStore === 'layali' || qStore === 'layali-askar') {
+        localStorage.removeItem(STORE_ID_KEY);
+        return DEFAULT_STORE_ID;
+      }
+      localStorage.setItem(STORE_ID_KEY, qStore);
+      return qStore;
+    }
+    const saved = localStorage.getItem(STORE_ID_KEY);
+    if (saved && /^[a-zA-Z0-9_-]{1,48}$/.test(saved)) {
+      return saved;
+    }
+    const entRaw = localStorage.getItem('askar_pos_tier_entitlements_v1');
+    if (entRaw) {
+      const parsed = JSON.parse(entRaw);
+      if (parsed?.storeId && /^[a-zA-Z0-9_-]{1,48}$/.test(String(parsed.storeId))) {
+        return String(parsed.storeId);
+      }
+    }
+  } catch {}
+  return DEFAULT_STORE_ID;
+}
+
+export function isIsolatedNonFlagshipStore(): boolean {
+  if (typeof window === 'undefined') return false;
+  const activeStore = getActiveStoreId();
+  if (activeStore && activeStore !== DEFAULT_STORE_ID) return true;
+  if (isLocalPosBackendOrigin() && window.location.port !== '3000') return true;
+  return false;
+}
+
+export function getStoreScopedCacheKey(baseKey: string): string {
+  if (typeof window === 'undefined') return baseKey;
+  const activeStore = getActiveStoreId();
+  const port = window.location?.port || '';
+  if (activeStore === DEFAULT_STORE_ID && (!port || port === '3000')) {
+    return baseKey;
+  }
+  return `${baseKey}_${activeStore}_${port || 'default'}`;
+}
+
+/**
+ * Prevents non-Store-#1 stores or isolated local test ports (e.g. :3099) from falling back
+ * to real Store #1 (192.168.8.45:3000 or un-scoped Edge API store_askar_01).
+ */
+export function filterIsolatedApiCandidates(candidates: Array<string | null | undefined>): string[] {
+  const unique = candidates
+    .map((v) => String(v || '').trim().replace(/\/$/, ''))
+    .filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+
+  if (!isIsolatedNonFlagshipStore()) return unique;
+
+  if (isLocalPosBackendOrigin()) {
+    const localOrigin = window.location.origin.replace(/\/$/, '');
+    return [localOrigin];
+  }
+
+  return unique.filter(
+    (u) =>
+      !u.includes('192.168.8.45') &&
+      !u.includes('askar-master.local') &&
+      !u.includes('localhost:3000') &&
+      !u.includes('127.0.0.1:3000')
+  );
+}
+
+export function getActiveStoreName(): string {
+  if (typeof window === 'undefined') return 'Layali Supermarket';
+  const id = getActiveStoreId();
+  if (id === DEFAULT_STORE_ID) return 'Layali Supermarket';
+  return localStorage.getItem(STORE_NAME_KEY) || id;
+}
+
+export function getActiveTerminalId(): string {
+  if (typeof window === 'undefined') return 'R01';
+  return (localStorage.getItem(TERMINAL_ID_KEY) || 'R01').trim() || 'R01';
+}
+
+export function setActiveStoreBinding(opts: {
+  storeId: string;
+  storeName?: string;
+  planTier?: string;
+  terminalId?: string;
+  serverUrl?: string;
+}) {
+  if (typeof window === 'undefined') return;
+  const cleanId = String(opts.storeId || DEFAULT_STORE_ID).trim();
+  if (!cleanId || cleanId === DEFAULT_STORE_ID) {
+    clearActiveStoreBinding();
+    return;
+  }
+  localStorage.setItem(STORE_ID_KEY, cleanId);
+  if (opts.storeName) localStorage.setItem(STORE_NAME_KEY, opts.storeName.trim());
+  if (opts.planTier) localStorage.setItem(STORE_TIER_KEY, opts.planTier.trim());
+  if (opts.terminalId) localStorage.setItem(TERMINAL_ID_KEY, opts.terminalId.trim());
+  if (opts.serverUrl) setServerIp(opts.serverUrl);
+}
+
+export function clearActiveStoreBinding() {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(STORE_ID_KEY);
+  localStorage.removeItem(STORE_NAME_KEY);
+  localStorage.removeItem(STORE_TIER_KEY);
+  localStorage.removeItem('askar_pos_tier_entitlements_v1');
+}
+
+export async function verifyAndConnectStore(
+  rawStoreSlugOrId: string,
+  opts: { terminalId?: string; mode?: 'serverless' | 'local'; customUrl?: string } = {}
+) {
+  const cleanInput = String(rawStoreSlugOrId || '').trim();
+  if (!cleanInput) {
+    throw new Error('Please enter your Store ID or Slug (e.g. alnoor-riffa).');
+  }
+  const targetGateway =
+    opts.mode === 'local'
+      ? (opts.customUrl || 'http://localhost:3000').replace(/\/$/, '')
+      : DEFAULT_EDGE_API_URL;
+
+  const res = await fetch(
+    `${DEFAULT_EDGE_API_URL}/api/store/config?store=${encodeURIComponent(cleanInput)}`,
+    {
+      headers: { 'x-store-id': cleanInput },
+      signal: AbortSignal.timeout(6000)
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || `Store '${cleanInput}' not found (${res.status}).`);
+  }
+
+  const resolvedId = String(data.storeId || cleanInput);
+  const resolvedName = String(data?.brandProfile?.displayName || resolvedId);
+  const resolvedTier = String(data.planTier || 'PLAN1_STARTER');
+
+  // Purge stale snapshots from previous store before switching
+  try {
+    localStorage.removeItem('askar_cached_employees');
+    localStorage.removeItem('askar_customer_fast_snapshot');
+    localStorage.removeItem('askar_pos_tier_entitlements_v1');
+  } catch {}
+
+  setActiveStoreBinding({
+    storeId: resolvedId,
+    storeName: resolvedName,
+    planTier: resolvedTier,
+    terminalId: opts.terminalId || 'R01',
+    serverUrl: targetGateway
+  });
+
+  if (data.featureFlags) {
+    try {
+      localStorage.setItem(
+        'askar_pos_tier_entitlements_v1',
+        JSON.stringify({ storeId: resolvedId, planTier: resolvedTier, flags: data.featureFlags })
+      );
+    } catch {}
+  }
+
+  return {
+    storeId: resolvedId,
+    storeName: resolvedName,
+    planTier: resolvedTier,
+    deploymentMode: data.deploymentMode || 'SERVERLESS',
+    gatewayUrl: targetGateway
+  };
+}
 
 export function getResilientApiCandidates(): string[] {
+  const activeStore = getActiveStoreId();
+  const isCustomStore = activeStore !== DEFAULT_STORE_ID;
   const custom = (typeof window !== 'undefined' && (localStorage.getItem('master_server_url') || localStorage.getItem('server_ip'))) || '';
   let cleanCustom = '';
   if (custom && custom.trim() && !custom.includes('askar-khata-pwa.vercel.app')) {
@@ -19,36 +220,34 @@ export function getResilientApiCandidates(): string[] {
     }
   }
 
-  // Auto-detect browser origin (e.g. http://192.168.8.7:3000 or http://localhost:3000)
-  let originCandidate = '';
-  if (typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null' && !window.location.origin.startsWith('file:')) {
-    originCandidate = window.location.origin.replace(/\/$/, '');
-  }
+  // Auto-detect browser origin ONLY when running directly from a real Fastify POS backend (:3000, :3099)
+  // NEVER treat Capacitor WebView (http://localhost) or Vite/static frontends as a backend API candidate!
+  const isCapacitorNative =
+    typeof window !== 'undefined' && Boolean((window as any).Capacitor?.isNativePlatform?.());
+  const originCandidate =
+    isLocalPosBackendOrigin() && typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin.replace(/\/$/, '')
+      : '';
 
-  const isLocalHostMachine = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+  const isLocalHostMachine =
+    !isCapacitorNative &&
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
-  // FAST LOCAL RETAIL PRIORITY:
-  // 1. Current Origin (if loaded directly from local web host, < 2ms latency)
-  // 2. Localhost port 3000
-  // 3. Store LAN server (192.168.8.7:3000)
-  // 4. Custom configured server URL
-  // 5. Cloudflare Edge Gateway (Cloud Fallback)
-  return [
+  // FAST LOCAL RETAIL PRIORITY: Isolated local backend or custom SaaS store never falls back to Store #1 192.168.8.45
+  return filterIsolatedApiCandidates([
     originCandidate,
-    isLocalHostMachine ? 'http://localhost:3000' : '',
-    LAN_SERVER_URL,
+    isLocalHostMachine && !isLocalPosBackendOrigin() ? 'http://localhost:3000' : '',
+    isCustomStore ? '' : LAN_SERVER_URL,
     cleanCustom,
     DEFAULT_EDGE_API_URL
-  ].filter((val, idx, arr): val is string => Boolean(val) && arr.indexOf(val) === idx);
+  ]);
 }
 
 export function getServerIp(): string {
   if (typeof window === 'undefined') return DEFAULT_EDGE_HOST;
-  if (typeof window !== 'undefined' && window.location.hostname) {
-    const isCapacitorNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
-    if (!isCapacitorNative && window.location.port === '3000') {
-      return window.location.hostname;
-    }
+  if (isLocalPosBackendOrigin() && window.location.hostname) {
+    return window.location.hostname;
   }
   const custom = localStorage.getItem('server_ip') || localStorage.getItem('master_server_url');
   if (custom && custom.trim()) {
@@ -70,13 +269,10 @@ export function getApiBaseUrl(): string {
   if (typeof window === 'undefined') return DEFAULT_EDGE_API_URL;
 
   // 1. Web Browser / Laptop Direct Host Auto-Detection:
-  // If app is running directly from the local POS backend on port :3000 (localhost or LAN IP e.g. 192.168.8.7),
-  // ALWAYS prefer this local origin for sub-millisecond checkout response (<2ms) and zero internet dependency!
-  if (typeof window !== 'undefined' && window.location && window.location.origin) {
-    const isCapacitorNative = Boolean((window as any).Capacitor?.isNativePlatform?.());
-    if (!isCapacitorNative && window.location.port === '3000' && window.location.origin !== 'null' && !window.location.origin.startsWith('file:')) {
-      return window.location.origin.replace(/\/$/, '');
-    }
+  // If app is running directly from the local POS backend (e.g. :3000, :3099),
+  // ALWAYS prefer this exact origin and avoid cross-port/cloud Store #1 leaks!
+  if (isLocalPosBackendOrigin()) {
+    return window.location.origin.replace(/\/$/, '');
   }
 
   const custom = localStorage.getItem('master_server_url') || localStorage.getItem('server_ip');
@@ -159,6 +355,9 @@ let isDiscoveryRunning = false;
 
 export async function discoverMasterServerIp(): Promise<string | null> {
   if (typeof window === 'undefined') return null;
+  if (isIsolatedNonFlagshipStore() && isLocalPosBackendOrigin()) {
+    return window.location.origin.replace(/\/$/, '');
+  }
   // If explicitly configured for Sovereign Cloud Gateway, preserve cloud independence
   const currentTarget = localStorage.getItem('master_server_url') || '';
   if (currentTarget.includes('workers.dev') || currentTarget.includes('layali-askar-pos')) {
@@ -171,7 +370,7 @@ export async function discoverMasterServerIp(): Promise<string | null> {
     const candidates = [
       'http://askar-master.local:3000',
       LAN_SERVER_URL,
-      'http://192.168.8.7:3000',
+      'http://192.168.8.45:3000',
       'http://192.168.8.2:3000',
       'http://192.168.8.3:3000',
       'http://192.168.8.4:3000',

@@ -23,14 +23,13 @@ import {
   ExternalLink
 } from 'lucide-react';
 
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:3000';
+import { getApiBaseUrl } from './utils/apiConfig';
+import { getAdminPin as getStoredAdminPin } from './utils/auth';
+
+const getAPI = () => import.meta.env.VITE_API_BASE || getApiBaseUrl();
 
 const getAdminPin = () => {
-  return (
-    (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('askar_admin_pin')) ||
-    (typeof localStorage !== 'undefined' && localStorage.getItem('askar_admin_pin')) ||
-    ''
-  );
+  return getStoredAdminPin();
 };
 
 export default function SuperAdminFleet() {
@@ -73,14 +72,14 @@ export default function SuperAdminFleet() {
       const headers = adminPin ? { 'x-manager-pin': adminPin } : {};
 
       // 1. Fetch Fleet Terminals
-      const fleetRes = await fetch(`${API_BASE}/api/super-admin/fleet`, { headers });
+      const fleetRes = await fetch(`${getAPI()}/api/super-admin/fleet`, { headers });
       const fleetData = await fleetRes.json();
       if (fleetData.success) {
         setFleet(fleetData.fleet || []);
       }
 
       // 2. Fetch Turso Databases via Platform API
-      const tenantsRes = await fetch(`${API_BASE}/api/super-admin/tenants`, { headers });
+      const tenantsRes = await fetch(`${getAPI()}/api/super-admin/tenants`, { headers });
       const tenantsData = await tenantsRes.json();
       if (tenantsData.success) {
         setTenants(tenantsData.databases || []);
@@ -90,14 +89,14 @@ export default function SuperAdminFleet() {
       }
 
       // 3. Fetch Audit Logs
-      const auditRes = await fetch(`${API_BASE}/api/super-admin/audit-logs`, { headers });
+      const auditRes = await fetch(`${getAPI()}/api/super-admin/audit-logs`, { headers });
       const auditData = await auditRes.json();
       if (auditData.success) {
         setAuditLogs(auditData.logs || []);
       }
 
       // 4. Fetch GitOps Fleet Telemetry & Canary Rollout Status
-      const rolloutRes = await fetch(`${API_BASE}/api/telemetry`, { headers });
+      const rolloutRes = await fetch(`${getAPI()}/api/telemetry`, { headers });
       const rolloutJson = await rolloutRes.json();
       if (rolloutJson.success) {
         setRolloutData(rolloutJson);
@@ -124,7 +123,7 @@ export default function SuperAdminFleet() {
     setQueryResult(null);
 
     try {
-      const res = await fetch(`${API_BASE}/api/super-admin/query`, {
+      const res = await fetch(`${getAPI()}/api/super-admin/query`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -159,7 +158,7 @@ export default function SuperAdminFleet() {
     setStatusMessage('');
 
     try {
-      const res = await fetch(`${API_BASE}/api/super-admin/tenants/provision`, {
+      const res = await fetch(`${getAPI()}/api/super-admin/tenants/provision`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -191,7 +190,7 @@ export default function SuperAdminFleet() {
   const handleLockPOS = async (dbName) => {
     if (window.confirm(`Are you sure you want to lock ${dbName}? This will freeze their POS terminals.`)) {
       try {
-        const res = await fetch(`${API_BASE}/api/super-admin/kill-switch`, {
+        const res = await fetch(`${getAPI()}/api/super-admin/kill-switch`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -217,7 +216,7 @@ export default function SuperAdminFleet() {
   const handleUnlockPOS = async (dbName, terminalId) => {
     if (window.confirm(`Are you sure you want to UNLOCK ${dbName}? This will restore terminal access.`)) {
       try {
-        const res = await fetch(`${API_BASE}/api/super-admin/kill-switch`, {
+        const res = await fetch(`${getAPI()}/api/super-admin/kill-switch`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -246,7 +245,7 @@ export default function SuperAdminFleet() {
   const handleToggleKillSwitch = async (terminal, newLicensedState) => {
     setTogglingLicense(true);
     try {
-      const res = await fetch(`${API_BASE}/api/super-admin/kill-switch`, {
+      const res = await fetch(`${getAPI()}/api/super-admin/kill-switch`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -275,7 +274,7 @@ export default function SuperAdminFleet() {
     setUpdatingStage(true);
     setStatusMessage('');
     try {
-      const res = await fetch(`${API_BASE}/api/fleet/rollout-stage`, {
+      const res = await fetch(`${getAPI()}/api/fleet/rollout-stage`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

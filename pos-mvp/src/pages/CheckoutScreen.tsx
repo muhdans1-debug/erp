@@ -36,14 +36,14 @@ import { TierUpgradeGate } from '../components/TierUpgradeGate';
 import type { StarterTabId } from '../starter/StarterTheme';
 // --- LAZY-LOADED BACK-OFFICE PAGES (never parsed on Sunmi in cashier mode) ---
 const StarterHubShell = lazy(() => import('../starter/StarterHubShell'));
-const StarterReportsView = lazy(() => import('../starter/views/StarterReportsView'));
 const StockManagement = lazy(() => import('./StockManagement'));
-const FinancialDashboard = lazy(() => import('./FinancialDashboard'));
-const MasterReport = lazy(() => import('./MasterReport'));
-const ProductManagement = lazy(() => import('./ProductManagement'));
 const BarcodeGenerator = lazy(() => import('./BarcodeGenerator'));
 const ScaleLabelStudio = lazy(() => import('./ScaleLabelStudio'));
 const ProducePriceCommander = lazy(() => import('./ProducePriceCommander'));
+const OwnerPnlAndBillsPage = lazy(() => import('../owner/OwnerPnlAndBillsPage'));
+const OwnerMasterCashPage = lazy(() => import('../owner/OwnerMasterCashPage'));
+const OwnerReportsAndKhataPage = lazy(() => import('../owner/OwnerReportsAndKhataPage'));
+const OwnerProductCatalogPage = lazy(() => import('../owner/OwnerProductCatalogPage'));
 const KhataLedger = lazy(() => import('./KhataLedger'));
 const NfcManager = lazy(() => import('../components/NfcManager'));
 const EnterpriseDeviceHubModal = lazy(() => import('../components/EnterpriseDeviceHubModal'));
@@ -71,6 +71,7 @@ const ServerConfigModal = lazy(() => import('../components/ServerConfigModal'));
 const HardCreditLimitModal = lazy(() => import('../components/HardCreditLimitModal'));
 const BenefitPayConfigModal = lazy(() => import('../components/BenefitPayConfigModal'));
 const PrinterStyleConfigModal = lazy(() => import('../components/PrinterStyleConfigModal'));
+const OwnerHubPanel = lazy(() => import('../components/OwnerHubPanel'));
 
 import { QuickCategory, DEFAULT_CATEGORIES } from '../types/quickCategories';
 import PaymentModal from '../components/PaymentModal';
@@ -79,7 +80,7 @@ import { saveRecentSale, getLastSale } from '../services/recentSalesService';
 import PredictiveOmniPad, { DEFAULT_OMNI_ITEMS, OmniItem } from '../components/PredictiveOmniPad';
 import PosKeypadOverlay from '../components/PosKeypadOverlay';
 import F12SearchOverlay from '../components/F12SearchOverlay';
-import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates, isLocalPosBackendOrigin, getStoreScopedCacheKey } from '../utils/apiConfig';
+import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates, isLocalPosBackendOrigin, getStoreScopedCacheKey, getActiveTerminalId } from '../utils/apiConfig';
 import TapToEditDiscountModal from '../components/TapToEditDiscountModal';
 import { Product, Customer, CartTab, CreditLimitBlockedInfo } from '../types/pos';
 export type { Product, Customer, CartTab };
@@ -160,6 +161,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const view = params.get('view');
+      if (view === 'admin_dashboard' || view === 'owner-hub') return 'admin_dashboard';
       if (view === 'dashboard') return 'dashboard';
       if (view === 'stock' || view === 'logistics') return 'stock';
       if (view === 'pnl' || view === 'financials') return 'pnl';
@@ -422,6 +424,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [showOrderHistoryDrawer, setShowOrderHistoryDrawer] = useState(false);
   const [showPreviousBillsModal, setShowPreviousBillsModal] = useState(false);
   const [showHamburgerMenu, setShowHamburgerMenu] = useState(() => typeof window !== 'undefined' && window.location.search.includes('menu=open'));
+  const [openedFromOwnerHub, setOpenedFromOwnerHub] = useState(false);
   const [showNumpad, setShowNumpad] = useState(false);
   const [changeFlashNotice, setChangeFlashNotice] = useState<{ changeDue: number; tendered: number } | null>(null);
   const [lastCompletedSale, setLastCompletedSale] = useState<{
@@ -3948,6 +3951,25 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const isEmbeddedAdminView = hasEntitlement('localEdgeServer') && viewMode === 'admin_dashboard';
   const isSunmiReportsView = hasEntitlement('localEdgeServer') && viewMode === 'sunmi_reports';
   if (isStarterSuiteView || isEmbeddedAdminView || isSunmiReportsView) {
+    const ownerStoreName = brandProfile?.displayName || getActiveStoreName();
+    const terminalRaw = getActiveTerminalId();
+    const ownerTerminalLabel = terminalRaw === 'T1' ? 'Terminal 01' : terminalRaw;
+    const ownerShiftActive = Boolean(
+      shiftId ||
+      (typeof localStorage !== 'undefined' &&
+        (localStorage.getItem('active_shift_id') || localStorage.getItem('askar_shift_id')))
+    );
+    const handleLockOwnerTools = () => {
+      setPlan1AdminUnlocked(false);
+      setEmergencyUnlocked(false);
+      setOpenedFromOwnerHub(false);
+      try {
+        sessionStorage.removeItem('askar_plan1_mgr_unlocked');
+        sessionStorage.removeItem('askar_plan1_mgr_pin');
+      } catch {}
+      setViewMode('pos');
+      showToast('🔒 Owner tools locked behind Owner PIN', 'info');
+    };
     const hasSessionMgrPin = plan1AdminUnlocked || emergencyUnlocked || Boolean(getManagerPin());
     if (!hasSessionMgrPin) {
       return (
@@ -3962,6 +3984,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                 const res = await verifyManagerPinAsync(plan1PinInput.trim(), apiBase);
                 if (res.authorized) {
                   setPlan1AdminUnlocked(true);
+                  setEmergencyUnlocked(true);
                   try {
                     sessionStorage.setItem('askar_plan1_mgr_unlocked', '1');
                     sessionStorage.setItem('askar_plan1_mgr_pin', plan1PinInput.trim());
@@ -4024,82 +4047,54 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
     if (isSunmiReportsView) {
       return (
-        <div className="h-screen w-screen flex flex-col bg-[#0b090a] text-[#f8f9fa]">
-          <div className="h-12 px-4 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setViewMode('pos')}
-                className="h-8 px-3 rounded-lg bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-xs font-bold text-white cursor-pointer flex items-center gap-1.5"
-              >
-                <span>&larr; Counter POS</span>
-              </button>
-              <span className="text-xs font-black tracking-tight text-white">
-                {brandProfile?.displayName || getActiveStoreName()} &middot; Reports &amp; Ledger
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setPlan1AdminUnlocked(false);
-                try {
-                  sessionStorage.removeItem('askar_plan1_mgr_unlocked');
-                  sessionStorage.removeItem('askar_plan1_mgr_pin');
-                } catch {}
+        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-[#0b090a] text-[#f8f9fa] font-bold text-sm">Loading Reports &amp; Khata Ledger...</div>}>
+          <OwnerReportsAndKhataPage
+            apiBase={apiBase}
+            storeName={ownerStoreName}
+            terminalLabel={ownerTerminalLabel}
+            isShiftActive={ownerShiftActive}
+            onBack={() => {
+              if (openedFromOwnerHub) {
+                setOpenedFromOwnerHub(false);
+                setViewMode('admin_dashboard');
+              } else {
                 setViewMode('pos');
-                showToast('🔒 Reports locked behind Owner PIN', 'info');
-              }}
-              className="h-8 px-3 rounded-lg bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-xs font-bold text-amber-300 cursor-pointer flex items-center gap-1.5"
-            >
-              <Lock size={13} />
-              <span>Lock</span>
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto p-3 sm:p-5">
-            <Suspense fallback={<div className="flex items-center justify-center h-64 text-[#adb5bd] font-bold">Loading Reports...</div>}>
-              <StarterReportsView
-                apiBase={apiBase}
-                storeName={brandProfile?.displayName || getActiveStoreName()}
-              />
-            </Suspense>
-          </div>
-        </div>
+              }
+            }}
+            onLock={handleLockOwnerTools}
+          />
+        </Suspense>
       );
     }
 
     if (isEmbeddedAdminView) {
-      const adminFrameUrl = `${apiBase ? apiBase.replace(/\/$/, '') : ''}/admin/`;
+      const terminalRaw = getActiveTerminalId();
+      const terminalLabel = terminalRaw === 'T1' ? 'Terminal 01' : terminalRaw;
+      const isShiftActive = Boolean(
+        shiftId ||
+        (typeof localStorage !== 'undefined' &&
+          (localStorage.getItem('active_shift_id') || localStorage.getItem('askar_shift_id')))
+      );
       return (
         <div className="h-screen w-screen flex flex-col bg-[#0b090a] text-[#f8f9fa]">
-          <div className="h-11 px-4 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  fetchCatalog();
-                  setViewMode('pos');
-                }}
-                className="h-8 px-3 rounded-lg bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-xs font-bold text-white cursor-pointer flex items-center gap-1.5"
-              >
-                <span>&larr; Back to Counter POS</span>
-              </button>
-              <span className="text-xs font-black tracking-tight text-white">
-                {brandProfile?.displayName || getActiveStoreName()} &middot; Executive Owner Hub
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowDeviceHub(true)}
-              className="h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-200 cursor-pointer"
-            >
-              Devices &amp; System
-            </button>
-          </div>
-          <iframe
-            src={adminFrameUrl}
-            title="Askar Executive Owner Dashboard"
-            className="flex-1 w-full border-0 bg-[#0b090a]"
-          />
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center text-[#adb5bd] text-sm font-bold">Loading Owner Hub...</div>}>
+            <OwnerHubPanel
+              apiBase={apiBase}
+              storeName={brandProfile?.displayName || getActiveStoreName()}
+              terminalLabel={terminalLabel}
+              isShiftActive={isShiftActive}
+              onBackToPos={() => {
+                fetchCatalog();
+                setOpenedFromOwnerHub(false);
+                setViewMode('pos');
+              }}
+              onOpenDeviceHub={() => setShowDeviceHub(true)}
+              onNavigateView={(target) => {
+                setOpenedFromOwnerHub(true);
+                setViewMode(target);
+              }}
+            />
+          </Suspense>
           {showDeviceHub && (
             <Suspense fallback={null}>
               <EnterpriseDeviceHubModal
@@ -4144,7 +4139,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   }
 
   // Gated Back-Office views on Sunmi terminal: Prompt for Manager PIN or redirect to Laptop Hub (:5175)
-  if (viewMode !== 'pos' && !emergencyUnlocked) {
+  const isOwnerAuthorized = plan1AdminUnlocked || emergencyUnlocked || Boolean(getManagerPin());
+  if (viewMode !== 'pos' && !isOwnerAuthorized) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen w-screen bg-slate-900 text-slate-100 p-6 select-none font-sans">
         <div className="max-w-md w-full bg-slate-800/90 border border-slate-700/80 rounded-3xl p-8 shadow-2xl text-center">
@@ -4263,7 +4259,14 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-slate-50 text-slate-700 font-bold text-lg">Loading Stock & Inventory...</div>}>
           <StockManagement
             apiBase={apiBase}
-            onBackToPos={() => setViewMode('pos')}
+            onBackToPos={() => {
+              if (openedFromOwnerHub) {
+                setOpenedFromOwnerHub(false);
+                setViewMode('admin_dashboard');
+              } else {
+                setViewMode('pos');
+              }
+            }}
           />
         </Suspense>
       </div>
@@ -4271,7 +4274,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   }
 
   if (viewMode === 'pnl') {
-    if (!hasEntitlement('nbrVatAndLivePnl')) {
+    if (!openedFromOwnerHub && !hasEntitlement('nbrVatAndLivePnl')) {
       return (
         <div style={{ height: '100vh', width: '100vw', overflowY: 'auto' }}>
           <TierUpgradeGate
@@ -4284,44 +4287,84 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         </div>
       );
     }
+    const terminalRawPnl = getActiveTerminalId();
+    const pnlShiftActive = Boolean(
+      shiftId ||
+      (typeof localStorage !== 'undefined' &&
+        (localStorage.getItem('active_shift_id') || localStorage.getItem('askar_shift_id')))
+    );
     return (
-      <div style={{ height: '100vh', width: '100vw', backgroundColor: '#f8fafc', overflowY: 'auto' }}>
-        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-slate-50 text-slate-700 font-bold text-lg">Loading Financial Dashboard...</div>}>
-          <FinancialDashboard
-            apiBase={apiBase}
-            onBackToPos={() => setViewMode('pos')}
-          />
-        </Suspense>
-      </div>
+      <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-[#0b090a] text-[#f8f9fa] font-bold text-sm">Loading P&amp;L &amp; Bill Photos...</div>}>
+        <OwnerPnlAndBillsPage
+          apiBase={apiBase}
+          storeName={brandProfile?.displayName || getActiveStoreName()}
+          terminalLabel={terminalRawPnl === 'T1' ? 'Terminal 01' : terminalRawPnl}
+          isShiftActive={pnlShiftActive}
+          onBack={() => {
+            if (openedFromOwnerHub) {
+              setOpenedFromOwnerHub(false);
+              setViewMode('admin_dashboard');
+            } else {
+              setViewMode('pos');
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'master') {
+    const terminalRawMaster = getActiveTerminalId();
+    const masterShiftActive = Boolean(
+      shiftId ||
+      (typeof localStorage !== 'undefined' &&
+        (localStorage.getItem('active_shift_id') || localStorage.getItem('askar_shift_id')))
+    );
     return (
-      <div style={{ height: '100vh', width: '100vw', backgroundColor: '#f8fafc', overflowY: 'auto' }}>
-        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-slate-50 text-slate-700 font-bold text-lg">Loading Command Center...</div>}>
-          <MasterReport
-            apiBase={apiBase}
-            onBackToPos={() => setViewMode('pos')}
-          />
-        </Suspense>
-      </div>
+      <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-[#0b090a] text-[#f8f9fa] font-bold text-sm">Loading Master Cash Report...</div>}>
+        <OwnerMasterCashPage
+          apiBase={apiBase}
+          storeName={brandProfile?.displayName || getActiveStoreName()}
+          terminalLabel={terminalRawMaster === 'T1' ? 'Terminal 01' : terminalRawMaster}
+          isShiftActive={masterShiftActive}
+          onBack={() => {
+            if (openedFromOwnerHub) {
+              setOpenedFromOwnerHub(false);
+              setViewMode('admin_dashboard');
+            } else {
+              setViewMode('pos');
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (viewMode === 'catalog') {
+    const terminalRawCatalog = getActiveTerminalId();
+    const catalogShiftActive = Boolean(
+      shiftId ||
+      (typeof localStorage !== 'undefined' &&
+        (localStorage.getItem('active_shift_id') || localStorage.getItem('askar_shift_id')))
+    );
     return (
-      <div style={{ height: '100vh', width: '100vw', backgroundColor: '#0f172a', overflowY: 'auto' }}>
-        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-slate-900 text-slate-200 font-bold text-lg">Loading Product Catalog...</div>}>
-          <ProductManagement
-            apiBase={apiBase}
-            onBackToPos={() => {
-              fetchCatalog();
+      <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-[#0b090a] text-[#f8f9fa] font-bold text-sm">Loading Product Catalog...</div>}>
+        <OwnerProductCatalogPage
+          apiBase={apiBase}
+          storeName={brandProfile?.displayName || getActiveStoreName()}
+          terminalLabel={terminalRawCatalog === 'T1' ? 'Terminal 01' : terminalRawCatalog}
+          isShiftActive={catalogShiftActive}
+          onBack={() => {
+            fetchCatalog();
+            if (openedFromOwnerHub) {
+              setOpenedFromOwnerHub(false);
+              setViewMode('admin_dashboard');
+            } else {
               setViewMode('pos');
-            }}
-          />
-        </Suspense>
-      </div>
+            }
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -4353,14 +4396,20 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
   if (viewMode === 'produce' || viewMode === 'price_change') {
     return (
-      <div style={{ height: '100vh', width: '100vw', backgroundColor: '#020617', overflowY: 'auto' }}>
-        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-slate-950 text-slate-200 font-bold text-lg">Loading Produce &amp; Price Commander...</div>}>
+      <div style={{ height: '100vh', width: '100vw', backgroundColor: '#0b090a', overflowY: 'auto' }}>
+        <Suspense fallback={<div className="flex items-center justify-center h-screen w-screen bg-[#0b090a] text-[#f8f9fa] font-bold text-lg">Loading Produce &amp; Price Commander...</div>}>
           <ProducePriceCommander
             apiBase={apiBase}
             initialMode={viewMode === 'price_change' ? '60s' : 'catalog'}
+            fromOwnerHub={openedFromOwnerHub}
             onBackToPos={() => {
               fetchCatalog();
-              setViewMode('pos');
+              if (openedFromOwnerHub) {
+                setOpenedFromOwnerHub(false);
+                setViewMode('admin_dashboard');
+              } else {
+                setViewMode('pos');
+              }
             }}
           />
         </Suspense>
@@ -4760,8 +4809,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                         <FileText size={15} />
                       </span>
                       <div>
-                        <div className="text-xs font-extrabold text-[#f8f9fa]">Receipts Journal</div>
-                        <div className="text-[10.5px] text-[#adb5bd]">Browse register shift order receipts</div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Today's Bills (Cancel Bill)</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">View shift bills or cancel a bill &amp; return stock</div>
                       </div>
                     </div>
                   </button>
@@ -5807,6 +5856,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             <DepositAndSalfahWizard
               isOpen={showDepositSalfahWizard}
               onClose={() => setShowDepositSalfahWizard(false)}
+              apiBase={apiBase}
               customersList={customersList}
               initialCustomer={customer}
               onCustomerUpdated={() => {

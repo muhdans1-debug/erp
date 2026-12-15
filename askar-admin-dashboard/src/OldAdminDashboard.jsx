@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo } from 'react';
 import { adminDb } from './db';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Cell
@@ -11,11 +11,11 @@ import {
 import DeveloperCockpit from './DeveloperCockpit';
 import { useLaptopBridge } from './useLaptopBridge';
 import NfcAssignmentModal from './NfcAssignmentModal';
-import RegisterSpyWidget from './RegisterSpyWidget';
-import FinancialsVatReturn from './FinancialsVatReturn';
-import ProcurementLogistics from './ProcurementLogistics';
-import ScaleLabelStudio from './ScaleLabelStudio';
-import ManagerDashboard from './pages/ManagerDashboard';
+const RegisterSpyWidget = lazy(() => import('./RegisterSpyWidget'));
+const FinancialsVatReturn = lazy(() => import('./FinancialsVatReturn'));
+const ProcurementLogistics = lazy(() => import('./ProcurementLogistics'));
+const ScaleLabelStudio = lazy(() => import('./ScaleLabelStudio'));
+const ManagerDashboard = lazy(() => import('./pages/ManagerDashboard'));
 import { getAdminPin } from './utils/auth';
 import { getApiBaseUrl } from './utils/apiConfig';
 
@@ -1200,21 +1200,27 @@ export default function App() {
         {/* MODULE 4: Procurement & Logistics (WhatsApp Distributor POs) */}
         {/* ------------------------------------------------------------- */}
         {activeTab === 'logistics' && (
-          <ProcurementLogistics apiBase="http://localhost:3000" />
+          <Suspense fallback={<div className="p-8 text-sm">Loading...</div>}>
+            <ProcurementLogistics apiBase={getApiBaseUrl()} />
+          </Suspense>
         )}
 
         {/* ------------------------------------------------------------- */}
         {/* MODULE 5: Financials & Bahrain NBR 10% VAT Return Statement    */}
         {/* ------------------------------------------------------------- */}
         {(activeTab === 'financials' || activeTab === 'vat') && (
-          <FinancialsVatReturn apiBase="http://localhost:3000" />
+          <Suspense fallback={<div className="p-8 text-sm">Loading...</div>}>
+            <FinancialsVatReturn apiBase={getApiBaseUrl()} />
+          </Suspense>
         )}
 
         {/* ------------------------------------------------------------- */}
         {/* MODULE 6: Scale & Shelf Label Studio (EAN-13 Produce Barcodes) */}
         {/* ------------------------------------------------------------- */}
         {activeTab === 'labels' && (
-          <ScaleLabelStudio />
+          <Suspense fallback={<div className="p-8 text-sm">Loading...</div>}>
+            <ScaleLabelStudio />
+          </Suspense>
         )}
 
         {/* ------------------------------------------------------------- */}
@@ -1222,10 +1228,12 @@ export default function App() {
         {/* ------------------------------------------------------------- */}
         {activeTab === 'executive' && (
           <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">
-            <ManagerDashboard
-              apiBase={import.meta.env.VITE_BACKEND_URL || 'http://localhost:3000'}
-              onBackToPos={() => setActiveTab('overview')}
-            />
+            <Suspense fallback={<div className="p-8 text-sm">Loading...</div>}>
+              <ManagerDashboard
+                apiBase={getApiBaseUrl()}
+                onBackToPos={() => setActiveTab('overview')}
+              />
+            </Suspense>
           </div>
         )}
 

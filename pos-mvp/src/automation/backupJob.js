@@ -1,9 +1,13 @@
 import cron from 'node-cron';
 import fs from 'fs';
 import path from 'path';
-import { db } from '../../db.js';
+import { fileURLToPath } from 'url';
+import { db, dataDir } from '../../db.js';
+import { mirrorSnapshotOffDevice } from '../../services/offDeviceBackup.js';
 
-const ARCHIVES_DIR = path.resolve(process.cwd(), 'archives');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const ARCHIVES_DIR = path.resolve(dataDir, 'archives');
 
 /**
  * Ensures the /archives directory exists
@@ -75,11 +79,15 @@ export const performDailyBackup = async (dbInstance = db) => {
     // Enforce 30-day rolling retention policy to prevent host disk exhaustion
     pruneOldBackups(30);
 
+    // Mirror verified snapshot to off-device cloud folder (OneDrive / configured target)
+    const offDeviceMirror = mirrorSnapshotOffDevice(targetPath, { trigger: 'DAILY_ARCHIVE' });
+
     return {
       filename: targetFilename,
       fullPath: targetPath,
       sizeBytes: stats.size,
       createdAt: now.toISOString(),
+      offDeviceMirror,
     };
   } catch (error) {
     console.error('❌ Critical Backup Failure:', error);

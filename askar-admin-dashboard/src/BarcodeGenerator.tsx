@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react';
 import Barcode from 'react-barcode';
+import type { FC } from 'react';
+const SafeBarcode = Barcode as unknown as FC<any>;
 import { Printer, Tag, Sparkles, RefreshCw, CheckCircle2 } from 'lucide-react';
 import { getApiBaseUrl } from './utils/apiConfig';
 import { fetchCatalogProducts } from './services/dataService';
@@ -270,7 +272,7 @@ export default function BarcodeGenerator({ apiBase: propApiBase }: BarcodeGenera
                     {selectedProduct.name}
                   </span>
                   <div className="my-0.5 flex justify-center w-full overflow-hidden">
-                    <Barcode
+                    <SafeBarcode
                       value={barcodeValue}
                       format="CODE128"
                       width={1.2}
@@ -308,7 +310,7 @@ export default function BarcodeGenerator({ apiBase: propApiBase }: BarcodeGenera
                   </div>
                   <div className="flex items-center justify-between pt-2 border-t border-slate-200">
                     <div className="overflow-hidden">
-                      <Barcode
+                      <SafeBarcode
                         value={barcodeValue}
                         format="CODE128"
                         width={1.2}
@@ -344,7 +346,7 @@ export default function BarcodeGenerator({ apiBase: propApiBase }: BarcodeGenera
 
                   {/* The Barcode SVG Component */}
                   <div className="my-1.5 flex justify-center w-full overflow-hidden">
-                    <Barcode
+                    <SafeBarcode
                       value={barcodeValue}
                       format="CODE128"
                       width={1.4}

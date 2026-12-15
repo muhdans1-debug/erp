@@ -1,32 +1,54 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
+import { getRequestDb, type Env } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
 import { requirePosOrManagerAuth, requireManagerAuth } from '../middleware/auth.ts';
-import { getRegionalIsoString } from '../utils/time.ts';
+import { ensureRegionalIso, getRegionalDayRange, getRegionalIsoString } from '../utils/time.ts';
+import { calcExpectedDrawerCash, calcDrawerVariance } from '../shared/domainRules.ts';
 
 export const shiftsRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
 shiftsRouter.use('*', tenantMiddleware);
 
+async function ensureEdgeShiftColumns(db: any) {
+  await db.execute('ALTER TABLE Shift ADD COLUMN storeId TEXT').catch(() => {});
+  await db.execute("ALTER TABLE Shift ADD COLUMN terminalId TEXT DEFAULT 'R01'").catch(() => {});
+  await db.execute('ALTER TABLE Shift ADD COLUMN employeeId TEXT').catch(() => {});
+}
+
+async function withShiftSchemaHealing<T>(db: any, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (/no such column|has no column/i.test(msg)) {
+      await ensureEdgeShiftColumns(db);
+      return await fn();
+    }
+    throw err;
+  }
+}
+
 /**
  * Get Active / Current Shift for Cashier / Terminal
  */
 const getActiveShiftHandler = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const terminalId = c.get('terminalId') || 'R01';
 
   try {
-    const res = await db.execute({
-      sql: `SELECT * FROM Shift 
-            WHERE (tenantId = ? OR tenantId IS NULL)
-              AND (storeId = ? OR storeId IS NULL)
-              AND (terminalId = ? OR terminalId IS NULL)
-              AND status = 'OPEN' 
-            ORDER BY openedAt DESC LIMIT 1`,
-      args: [tenantId, storeId, terminalId]
-    });
+    const res = await withShiftSchemaHealing(db, () =>
+      db.execute({
+        sql: `SELECT * FROM Shift 
+              WHERE (tenantId = ? OR tenantId IS NULL)
+                AND (storeId = ? OR storeId IS NULL)
+                AND (terminalId = ? OR terminalId IS NULL)
+                AND status = 'OPEN' 
+              ORDER BY openedAt DESC LIMIT 1`,
+        args: [tenantId, storeId, terminalId]
+      })
+    );
 
     const shift = res.rows && res.rows.length > 0 ? res.rows[0] : null;
     return c.json({
@@ -47,7 +69,7 @@ shiftsRouter.get('/current', getActiveShiftHandler);
  * Open a New Till Shift (Protected)
  */
 shiftsRouter.post('/start', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const terminalId = c.get('terminalId') || 'R01';
@@ -60,23 +82,24 @@ shiftsRouter.post('/start', requirePosOrManagerAuth, async (c) => {
     const openingFloat = Number(body.openingFloat || body.openingCash || 50.0);
     const nowIso = getRegionalIsoString();
 
-    // Audit-safe closure: Flag lingering uncounted shifts as ABANDONED_UNRECONCILED
-    await db.execute({
-      sql: `UPDATE Shift SET 
-              status = 'ABANDONED_UNRECONCILED', 
-              notes = COALESCE(notes || ' | ', '') || 'Auto-closed on new shift open', 
-              closedAt = ? 
-            WHERE storeId = ? AND terminalId = ? AND status = 'OPEN'`,
-      args: [nowIso, storeId, terminalId]
-    });
+    // Audit-safe closure & new shift open (with lazy Shift column healing for legacy DBs)
+    await withShiftSchemaHealing(db, async () => {
+      await db.execute({
+        sql: `UPDATE Shift SET 
+                status = 'ABANDONED_UNRECONCILED', 
+                notes = COALESCE(notes || ' | ', '') || 'Auto-closed on new shift open', 
+                closedAt = ? 
+              WHERE storeId = ? AND terminalId = ? AND status = 'OPEN'`,
+        args: [nowIso, storeId, terminalId]
+      });
 
-    // Create new shift
-    await db.execute({
-      sql: `INSERT INTO Shift (
-              id, tenantId, storeId, terminalId, cashierName, employeeId,
-              openingCash, openedAt, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
-      args: [id, tenantId, storeId, terminalId, cashierName, employeeId, openingFloat, nowIso]
+      await db.execute({
+        sql: `INSERT INTO Shift (
+                id, tenantId, storeId, terminalId, cashierName, employeeId,
+                openingCash, openedAt, status
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
+        args: [id, tenantId, storeId, terminalId, cashierName, employeeId, openingFloat, nowIso]
+      });
     });
 
     return c.json({
@@ -95,7 +118,7 @@ shiftsRouter.post('/start', requirePosOrManagerAuth, async (c) => {
  * Supports /api/shifts/close, /api/shifts/:id/close, /api/shifts/end, and /api/shifts/:id/end
  */
 const endShiftHandler = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const terminalId = c.get('terminalId') || 'R01';
@@ -124,48 +147,122 @@ const endShiftHandler = async (c: any) => {
       }
     }
 
-    // 1. Calculate total cash sales in this shift
-    let cashSales = 0;
-    try {
-      const salesRes = await db.execute({
-        sql: `SELECT 
-                COALESCE(SUM(CASE WHEN paymentType = 'CASH' THEN total ELSE 0 END), 0) as cashTotal,
-                COALESCE(SUM(CASE WHEN paymentType LIKE '%BENEFIT%' THEN total ELSE 0 END), 0) as benefitTotal,
-                COALESCE(SUM(CASE WHEN paymentType = 'CARD' THEN total ELSE 0 END), 0) as cardTotal
-              FROM Sale WHERE shiftId = ?`,
-        args: [shiftId]
-      });
-      cashSales = Number((salesRes.rows[0] && salesRes.rows[0].cashTotal) || 0);
-    } catch {}
-
+    const nowIso = getRegionalIsoString();
     let openingFloat = 50.0;
+    let startIso = getRegionalDayRange().startIso;
     try {
       const shiftData = await db.execute({
-        sql: `SELECT openingCash FROM Shift WHERE id = ? LIMIT 1`,
+        sql: `SELECT openingCash, openedAt FROM Shift WHERE id = ? LIMIT 1`,
         args: [shiftId]
       });
       if (shiftData.rows && shiftData.rows.length > 0) {
-        openingFloat = Number(shiftData.rows[0].openingCash || 50.0);
+        openingFloat = Number(shiftData.rows[0].openingCash ?? 50.0);
+        if (shiftData.rows[0].openedAt) {
+          startIso = ensureRegionalIso(String(shiftData.rows[0].openedAt));
+        }
       }
     } catch {}
 
-    const expectedDrawer = openingFloat + cashSales;
-    const variance = Number((actualCash - expectedDrawer).toFixed(3));
-    const nowIso = getRegionalIsoString();
+    // 1. Calculate total cash sales & refunds in this shift (aligned with pos-mvp calculateZReport)
+    let shiftSales: any[] = [];
+    try {
+      const salesRes = await db.execute({
+        sql: `SELECT total, paymentType, status FROM Sale
+              WHERE shiftId = ? AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
+        args: [shiftId]
+      });
+      shiftSales = salesRes.rows || [];
+    } catch {}
+
+    if (shiftSales.length === 0) {
+      try {
+        const rangeRes = await db.execute({
+          sql: `SELECT total, paymentType, status FROM Sale
+                WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
+          args: [startIso, nowIso, startIso, nowIso]
+        });
+        shiftSales = rangeRes.rows || [];
+      } catch {}
+    }
+
+    let cashSales = 0;
+    let cashRefunds = 0;
+    for (const sale of shiftSales) {
+      const total = Number(sale.total) || 0;
+      const pType = String(sale.paymentType || '').toUpperCase().trim();
+      if (total < 0) {
+        cashRefunds += Math.abs(total);
+      } else if (
+        pType === 'CASH' ||
+        (!pType.includes('BENEFIT') && !pType.includes('CARD') && !pType.includes('KHATA') && !pType.includes('CREDIT'))
+      ) {
+        cashSales += total;
+      }
+    }
+
+    // 2. Fetch cash drawer payouts during shift (excluding BAD_DEBT)
+    let cashPayouts = 0;
+    try {
+      const expRes = await db.execute({
+        sql: `SELECT amount FROM Expense
+              WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                AND (category IS NULL OR category != 'BAD_DEBT')`,
+        args: [startIso, nowIso, startIso, nowIso]
+      });
+      for (const exp of expRes.rows || []) {
+        cashPayouts += Number(exp.amount) || 0;
+      }
+    } catch {}
+
+    // 3. Fetch Khata customer cash collections deposited into till drawer during this shift
+    let khataCashIn = 0;
+    try {
+      const ledgerRes = await db.execute({
+        sql: `SELECT amount, reference FROM KhataLedger
+              WHERE ((COALESCE(timestamp, created_at) BETWEEN ? AND ?) OR (datetime(COALESCE(timestamp, created_at)) BETWEEN datetime(?) AND datetime(?)))
+                AND (type = 'PAYMENT' OR type = 'PAYMENT_IN' OR amount < 0)
+                AND (COALESCE(reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(reference, '') NOT LIKE 'Refund Credit Note%')`,
+        args: [startIso, nowIso, startIso, nowIso]
+      });
+      for (const entry of ledgerRes.rows || []) {
+        const ref = String(entry.reference || '').toLowerCase();
+        if (!ref.includes('benefit') && !ref.includes('void') && !ref.includes('refund') && !ref.includes('rebalance')) {
+          khataCashIn += Math.abs(Number(entry.amount) || 0);
+        }
+      }
+    } catch {}
+
+    cashSales = Number(cashSales.toFixed(3));
+    cashRefunds = Number(cashRefunds.toFixed(3));
+    cashPayouts = Number(cashPayouts.toFixed(3));
+    khataCashIn = Number(khataCashIn.toFixed(3));
+
+    const expectedDrawer = calcExpectedDrawerCash({
+      openingFloat,
+      cashSales,
+      khataCashIn,
+      cashRefunds,
+      cashPayouts
+    });
+    const varResult = calcDrawerVariance(actualCash, expectedDrawer);
+    const variance = varResult.variance;
 
     // Upsert shift closure so missing/offline shift records are cleanly reconciled
-    await db.execute({
-      sql: `INSERT INTO Shift (
-              id, tenantId, storeId, terminalId, cashierName, employeeId,
-              openingCash, closingCash, notes, status, openedAt, closedAt
-            ) VALUES (?, ?, ?, ?, 'Cashier', 'emp_cashier_1', ?, ?, ?, 'CLOSED', ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              closingCash = excluded.closingCash,
-              notes = excluded.notes,
-              status = 'CLOSED',
-              closedAt = ?`,
-      args: [shiftId, tenantId, storeId, terminalId, openingFloat, actualCash, notes, nowIso, nowIso, nowIso]
-    });
+    await withShiftSchemaHealing(db, () =>
+      db.execute({
+        sql: `INSERT INTO Shift (
+                id, tenantId, storeId, terminalId, cashierName, employeeId,
+                openingCash, closingCash, notes, status, openedAt, closedAt
+              ) VALUES (?, ?, ?, ?, 'Cashier', 'emp_cashier_1', ?, ?, ?, 'CLOSED', ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                closingCash = excluded.closingCash,
+                notes = excluded.notes,
+                status = 'CLOSED',
+                closedAt = ?`,
+        args: [shiftId, tenantId, storeId, terminalId, openingFloat, actualCash, notes, nowIso, nowIso, nowIso]
+      })
+    );
 
     return c.json({
       success: true,
@@ -174,10 +271,13 @@ const endShiftHandler = async (c: any) => {
         shiftId,
         openingFloat,
         cashSales,
+        khataCashIn,
+        cashRefunds,
+        cashPayouts,
         expectedDrawer,
         actualCash,
         variance,
-        status: variance === 0 ? 'BALANCED' : (variance < 0 ? 'SHORT' : 'OVER')
+        status: varResult.status
       }
     });
   } catch (err: any) {
@@ -194,7 +294,7 @@ shiftsRouter.post('/:id/end', requirePosOrManagerAuth, endShiftHandler);
  * Shift & Cashier Auditor: Full Reconciliation Statement for Manager Back-Office & Audits
  */
 const getShiftReconciliationHandler = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -234,11 +334,15 @@ const getShiftReconciliationHandler = async (c: any) => {
       const digitalSales = Number(r.digital_sales || 0);
       const khataSales = Number(r.khata_sales || 0);
       const refunds = Number(r.refunds || 0);
-      const expected = Number((starting + cashSales - refunds).toFixed(3));
+      const expected = calcExpectedDrawerCash({
+        openingFloat: starting,
+        cashSales,
+        cashRefunds: refunds
+      });
       const actual = r.status === 'CLOSED' && r.actual_cash !== null && r.actual_cash !== undefined
         ? Number(r.actual_cash)
         : null;
-      const variance = actual !== null ? Number((actual - expected).toFixed(3)) : null;
+      const variance = actual !== null ? calcDrawerVariance(actual, expected).variance : null;
 
       return {
         id: r.id,

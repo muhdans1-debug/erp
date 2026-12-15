@@ -128,7 +128,7 @@ export const openCashDrawer = async (
       getApiBaseUrl(),
       DEFAULT_EDGE_API_URL,
       'http://localhost:3000',
-      'http://192.168.8.7:3000'
+      'http://192.168.8.45:3000'
     ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
 
     for (const base of candidateBases) {

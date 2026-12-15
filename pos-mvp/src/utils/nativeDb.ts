@@ -2,6 +2,7 @@ import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacito
 import { Capacitor } from '@capacitor/core';
 import { ASKAR_OFFLINE_SALES_KEY, ASKAR_OFFLINE_KHATA_KEY, ASKAR_OFFLINE_KHATA_SETTLEMENTS_KEY } from '../constants/storage';
 import { getRegionalIsoString } from './time';
+import { logTerminalAction } from '../services/terminalTelemetry';
 
 let sqliteConnection: SQLiteConnection | null = null;
 let dbInstance: SQLiteDBConnection | null = null;
@@ -116,6 +117,18 @@ export const saveSaleOffline = async (salePayload: any, providedDb?: SQLiteDBCon
 
   // Guarantee unique primary key
   const saleId = salePayload.id || salePayload.invoiceNo || `sale_off_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  logTerminalAction({
+    eventType: 'OFFLINE_QUEUE_SAVED',
+    actionLabel: `Saved Sale Offline (${salePayload.paymentType || 'SALE'})`,
+    customerId: salePayload.customerId || salePayload.shopperId || null,
+    customerName: salePayload.customerName || salePayload.shopperName || null,
+    messId: salePayload.messId || salePayload.mess_id || null,
+    messName: salePayload.groupName || null,
+    invoiceNo: salePayload.invoiceNo || saleId,
+    amount: Number(salePayload.totalAmount ?? salePayload.total ?? 0),
+    status: 'WARN',
+    details: { saleId, native: Capacitor.isNativePlatform() }
+  });
   const normalizedPayload = {
     ...salePayload,
     id: saleId,

@@ -56,9 +56,8 @@ export async function subscribeCustomerToWebPush(customerId?: string, customerNa
     if (perm !== 'granted') return false;
 
     // Fetch VAPID public key from backend
-    const apiBase = typeof window !== 'undefined' && window.location.port === '3000'
-      ? ''
-      : (localStorage.getItem('master_server_url') || 'http://192.168.8.7:3000');
+    const { getApiBaseUrl } = await import('./apiConfig');
+    const apiBase = getApiBaseUrl();
 
     const keyRes = await fetch(`${apiBase}/api/notifications/vapid-public-key`);
     if (!keyRes.ok) throw new Error('Failed to fetch VAPID public key');
@@ -215,9 +214,8 @@ export async function triggerTestTransactionNotification(custom?: Partial<Transa
 
   // 2. Broadcast via POS backend server so all other connected devices ring simultaneously
   try {
-    const apiBase = typeof window !== 'undefined' && window.location.port === '3000'
-      ? ''
-      : 'http://192.168.8.7:3000';
+    const { getApiBaseUrl } = await import('./apiConfig');
+    const apiBase = getApiBaseUrl();
     await fetch(`${apiBase}/api/notifications/test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

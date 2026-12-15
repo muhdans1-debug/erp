@@ -15,7 +15,7 @@ async function loadBundledModules() {
     stdin: {
       contents: `
         export { generateNBRReceiptHtml } from './src/utils/receiptTemplate';
-        export { formatSaleReceiptText, formatCreditNote, formatShiftCloseout, formatKhataReceipt } from './src/utils/printer';
+        export { formatSaleReceiptText, formatCreditNote, formatShiftCloseout, formatKhataReceipt, formatExpenseVoucher, formatCardDepositReceipt, formatCardDepositRefund, formatCashAdvanceReceipt } from './src/utils/printer';
       `,
       resolveDir: rootDir,
       loader: 'ts',
@@ -37,6 +37,10 @@ test('All 7 Elder-First 900-Black receipt formats & fixes render accurately', as
     formatCreditNote,
     formatShiftCloseout,
     formatKhataReceipt,
+    formatExpenseVoucher,
+    formatCardDepositReceipt,
+    formatCardDepositRefund,
+    formatCashAdvanceReceipt,
   } = await loadBundledModules();
 
   // 1. Credit Personal & Duplicate Reprint HTML
@@ -96,7 +100,7 @@ test('All 7 Elder-First 900-Black receipt formats & fixes render accurately', as
     items: [{ productName: 'Almarai Milk', quantity: 1, unitPrice: 0.55 }],
   });
   assert.match(refundText, /PARTIAL REFUND/);
-  assert.doesNotMatch(refundText, /FULL BILL VOIDED/);
+  assert.doesNotMatch(refundText, /BILL CANCELLED/);
   assert.match(refundText, /AHMED ALI KHAN/);
   assert.match(refundText, /CREDITED TO KHATA/);
   assert.match(refundText, /Almarai Milk/);
@@ -108,12 +112,21 @@ test('All 7 Elder-First 900-Black receipt formats & fixes render accurately', as
     totalAmount: 0.4,
     vatAmount: 0.036,
     customerName: 'Nadeem Mulla',
+    messName: 'Nadeem Mulla Murthaza',
     originalPaymentMode: 'CREDIT_PERSONAL',
-    ledgerAction: 'Khata Debt Reduced: -BD 0.400',
+    ledgerAction: 'Khata Debt Removed: -BD 0.400',
+    isReprint: true,
     items: [{ name: 'Pepsi 330ml', quantity: 2, priceAtSale: 0.15 }],
   });
-  assert.match(voidText, /FULL BILL VOIDED/);
-  assert.match(voidText, /Khata Debt Reduced: -BD 0\.400/);
+  assert.match(voidText, /\*\*\* REPRINT CANCEL SLIP \*\*\*/);
+  assert.match(voidText, /BILL CANCELLED/);
+  assert.match(voidText, /MESS: NADEEM MULLA MURTHAZA/);
+  assert.match(voidText, /CANCELLED FOR:\s+NADEEM MULLA/);
+  assert.match(voidText, /Cancelled Bill:\s+INV-000144/);
+  assert.match(voidText, /Cancel Slip No:\s+CN-000144-V/);
+  assert.match(voidText, /Khata Debt Removed: -BD 0\.400/);
+  assert.match(voidText, /TOTAL BILL CANCELLED:\s+BD 0\.400/);
+  assert.match(voidText, /DO NOT PAY • CANCELLED/);
   assert.match(voidText, /Pepsi 330ml/);
 
   // 5. Close Shift Slip with all payment channels + refunds + variance
@@ -159,4 +172,82 @@ test('All 7 Elder-First 900-Black receipt formats & fixes render accurately', as
   assert.match(khataPayText, /NEW BALANCE DUE:\s+BD 10\.000/);
   assert.match(khataPayText, /Other Mess Share:\s+BD 4\.200/);
   assert.match(khataPayText, /Combined Total Owed:\s+BD 14\.200/);
+
+  // 7. Business Van Driver Expense Voucher
+  const vanVoucher = formatExpenseVoucher({
+    voucherNo: 'EXP-8A41F2C9',
+    type: 'BUSINESS',
+    category: 'SUPPLIER',
+    paidVanDriver: true,
+    amount: 44.0,
+    vatPaid: 4.0,
+    description: 'Almarai fresh milk cash delivery',
+    recordedBy: 'Register 01',
+    billRef: 'INV-ALM-9042',
+    hasBillPhoto: true,
+  });
+  assert.match(vanVoucher, /\*\*\* CASH OUT VOUCHER \*\*\*/);
+  assert.match(vanVoucher, /SUPPLIER • PAID VAN DRIVER/);
+  assert.match(vanVoucher, /Voucher:\s+EXP-8A41F2C9/);
+  assert.match(vanVoucher, /Bill Ref:\s+INV-ALM-9042/);
+  assert.match(vanVoucher, /Bill Photo:\s+ATTACHED \(PROOF\)/);
+  assert.match(vanVoucher, /Net Expense:\s+BD 40\.000/);
+  assert.match(vanVoucher, /Input VAT \(10%\):\s+BD 4\.000/);
+  assert.match(vanVoucher, /TOTAL CASH OUT:\s+BD 44\.000/);
+  assert.match(vanVoucher, /Paid By Sign:/);
+  assert.match(vanVoucher, /Received By:/);
+
+  // 8. Personal Owner Draw Voucher + Reprint Header
+  const ownerDrawVoucher = formatExpenseVoucher({
+    voucherNo: 'EXP-19D04B7E',
+    type: 'PERSONAL',
+    category: 'OWNER_DRAW',
+    amount: 25.0,
+    vatPaid: 0,
+    description: 'Owner home cash withdrawal',
+    recordedBy: 'Register 01',
+    isReprint: true,
+  });
+  assert.match(ownerDrawVoucher, /\*\*\* REPRINT VOUCHER \*\*\*/);
+  assert.match(ownerDrawVoucher, /\*\*\* OWNER DRAW \/ PERSONAL \*\*\*/);
+  assert.match(ownerDrawVoucher, /Type:\s+PERSONAL DRAW/);
+  assert.match(ownerDrawVoucher, /TOTAL CASH OUT:\s+BD 25\.000/);
+  assert.match(ownerDrawVoucher, /Owner \/ Receiver:/);
+  assert.match(ownerDrawVoucher, /EXCLUDED FROM SHOP P&L EXPENSE/);
+
+  // 9. Card Deposit, Deposit Refund, & Payday Salfah Slips
+  const depText = formatCardDepositReceipt({
+    receiptNo: 'DEP-100201',
+    customerName: 'Salman Worker',
+    cardUid: 'AA11BB22',
+    depositAmount: 3.0,
+  });
+  assert.match(depText, /CARD SECURITY DEPOSIT/);
+  assert.match(depText, /CUSTOMER:\s+SALMAN WORKER/);
+  assert.match(depText, /DEPOSIT HELD:\s+BD 3\.000/);
+
+  const depRefundText = formatCardDepositRefund({
+    receiptNo: 'REF-DEP-100202',
+    customerName: 'Salman Worker',
+    cardUid: 'AA11BB22',
+    originalDeposit: 3.0,
+    damageDeduction: 1.0,
+    refundAmount: 2.0,
+  });
+  assert.match(depRefundText, /DEPOSIT REFUND VOUCHER/);
+  assert.match(depRefundText, /DAMAGE FEE:\s+-BD 1\.000/);
+  assert.match(depRefundText, /REFUND PAID CASH:\s+BD 2\.000/);
+
+  const salfahStore = formatCashAdvanceReceipt({
+    receiptNo: 'ADV-99100',
+    customerName: 'Salman Worker',
+    advanceAmount: 10.0,
+    newAdvanceBalance: 10.0,
+    paydayDueDay: 28,
+    slipType: 'STORE_COPY',
+  });
+  assert.match(salfahStore, /SALFAH ADVANCE \[STORE COPY\]/);
+  assert.match(salfahStore, /CASH DISPENSED:\s+BD 10\.000/);
+  assert.match(salfahStore, /TOTAL SALFAH DUE:\s+BD 10\.000/);
+  assert.match(salfahStore, /Customer Signature:/);
 });

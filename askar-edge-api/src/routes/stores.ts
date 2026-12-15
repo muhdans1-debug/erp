@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
+import { getRequestDb, type Env } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
 import { requireManagerAuth } from '../middleware/auth.ts';
 
@@ -11,7 +11,7 @@ storesRouter.use('*', tenantMiddleware);
  * List All Stores under Tenant
  */
 storesRouter.get('/', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
 
   try {
@@ -35,7 +35,7 @@ storesRouter.get('/', async (c) => {
  * Create a New Store / Branch (Manager Protected)
  */
 storesRouter.post('/', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
 
   try {
@@ -62,7 +62,7 @@ storesRouter.post('/', requireManagerAuth, async (c) => {
  * Pair or Authenticate a Sunmi POS Hardware Terminal
  */
 storesRouter.post('/terminals/pair', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
 
   try {
     const body = await c.req.json();
@@ -149,7 +149,7 @@ storesRouter.post('/terminals/pair', async (c) => {
  * Terminal Heartbeat (Telemetry & Online Status)
  */
 storesRouter.post('/terminals/heartbeat', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
     const body = await c.req.json();
     const serial = body.serialNumber || body.serial;

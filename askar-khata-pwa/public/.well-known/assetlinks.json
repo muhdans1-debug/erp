@@ -8,5 +8,15 @@
         "52:18:30:ED:83:5F:A0:E3:BE:9B:C3:94:BB:AD:BA:FA:82:DE:69:3B:9A:59:91:56:E8:B7:3C:AB:3E:8F:0B:75"
       ]
     }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.retail.pos",
+      "sha256_cert_fingerprints": [
+        "C9:2C:1D:30:AE:64:11:68:BC:DF:78:CB:91:16:28:76:E9:8C:7B:E9:FF:0F:C2:95:BD:7B:7D:F6:88:EC:16:43"
+      ]
+    }
   }
 ]

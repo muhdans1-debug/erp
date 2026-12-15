@@ -430,7 +430,7 @@ export default function PaymentModal({
       setCompletedSale(finalReceiptData);
       onSuccess?.(finalReceiptData);
       onComplete?.();
-      playThankYouVoice('SALE');
+      playThankYouVoice('SALE', undefined, customer);
 
       // Print full NBR VAT receipt via printer utility / Web Worker (if auto-print enabled)
       if (autoPrint) {
@@ -680,8 +680,7 @@ export default function PaymentModal({
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.78)',
-        backdropFilter: 'blur(4px)',
+        backgroundColor: 'rgba(0, 0, 0, 0.82)',
         zIndex: 99999,
         display: 'flex',
         alignItems: 'center',

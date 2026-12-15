@@ -1,0 +1,64 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "askar-control-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-23",
+  "observability": {
+    "enabled": true
+  },
+  "triggers": {
+    "crons": ["*/2 * * * *", "30 5 * * *"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CONTROL_STREAM_HUB",
+        "class_name": "ControlStreamHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ControlStreamHub"]
+    }
+  ],
+  "services": [
+    {
+      "binding": "EDGE_API",
+      "service": "askar-edge-api"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "CONTROL_FOUNDER_EMAIL": "muhdans1@gmail.com",
+    "ALLOWED_CONTROL_ORIGINS": "https://askar-control-plane.vercel.app,http://localhost:5179",
+    "STORE01_ID": "store_askar_01",
+    "STORE01_EDGE_URL": "https://askar-edge-api.layali-askar-pos.workers.dev",
+    "STORE01_PWA_URL": "https://askar-khata-pwa.vercel.app"
+  },
+  "env": {
+    "staging": {
+      "name": "askar-control-api-staging",
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "CONTROL_STREAM_HUB",
+            "class_name": "ControlStreamHub"
+          }
+        ]
+      },
+      "services": [
+        {
+          "binding": "EDGE_API",
+          "service": "askar-edge-api-staging"
+        }
+      ],
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "CONTROL_FOUNDER_EMAIL": "muhdans1@gmail.com",
+        "ALLOWED_CONTROL_ORIGINS": "https://askar-control-plane.vercel.app,http://localhost:5179"
+      }
+    }
+  }
+}

@@ -8,6 +8,11 @@ import crypto from 'crypto';
 import { db } from '../../db.js';
 import { KhataRepository } from './khata.repository.js';
 import { mirrorCustomerToCloud, mirrorLedgerEntryToCloud } from '../../services/cloudSync.js';
+import {
+  checkDueEnforcementForCustomer,
+  recordKhataChargeCycle,
+  recordKhataPaymentCycles
+} from '../../services/khataDueSyncService.js';
 
 export const KhataService = {
   /**
@@ -44,6 +49,12 @@ export const KhataService = {
       throw new Error(`Cannot charge credit: Customer "${customer.name}" account is frozen (Lost/Stolen Card Protection).`);
     }
 
+    // 1b. Due-Date Cycle Policy Enforcement Guard (Active only in ENFORCED mode; SHADOW passes safely)
+    const dueGuard = await checkDueEnforcementForCustomer(customerId, executor, { managerOverride });
+    if (!dueGuard.allowed) {
+      throw new Error(dueGuard.error);
+    }
+
     // 2. Pre-Check Hard Credit Limit Invariant
     const currentBal = Number(customer.balance || 0);
     const creditLimit = Number(customer.credit_limit || 0);
@@ -78,6 +89,16 @@ export const KhataService = {
 
     await KhataRepository.insertLedgerEntry(entry, executor);
     await KhataRepository.updateCustomerBalance(customerId, numericAmount, executor);
+    await recordKhataChargeCycle({
+      customerId,
+      amount: numericAmount,
+      subledgerType,
+      messId,
+      referenceDate: timestamp,
+      executor
+    }).catch((err) => {
+      console.warn('[KhataService] Non-fatal charge cycle sync notice:', err?.message || err);
+    });
 
     // Asynchronously trigger cloud sync mirror if running standalone
     if (!tx) {
@@ -149,6 +170,16 @@ export const KhataService = {
 
     await KhataRepository.insertLedgerEntry(entry, executor);
     await KhataRepository.updateCustomerBalance(customerId, -numericAmount, executor);
+    await recordKhataPaymentCycles({
+      customerId,
+      amount: numericAmount,
+      subledgerType,
+      messId,
+      referenceDate: timestamp,
+      executor
+    }).catch((err) => {
+      console.warn('[KhataService] Non-fatal payment cycle sync notice:', err?.message || err);
+    });
 
     if (!tx) {
       Promise.allSettled([

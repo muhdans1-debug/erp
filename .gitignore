@@ -10,6 +10,7 @@ dist/
 dist-ssr/
 build/
 **/build/
+releases/
 askar-erp-build/
 **/askar-erp-build/
 android/app/build/
@@ -35,6 +36,9 @@ logs/
 # Archives and forensic snapshots
 archives/
 **/archives/
+backups/
+**/backups/
+backups-from-lenovo/
 sunmi_grabbed_db/
 old layali/
 *.lnk
@@ -45,6 +49,8 @@ skills-lock.json
 .env
 .env.*
 !.env.example
+.dev.vars
+**/.dev.vars
 
 # Temporary test screenshots and image dumps
 *.png

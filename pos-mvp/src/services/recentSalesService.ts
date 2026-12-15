@@ -178,7 +178,20 @@ function mergeIntoLocalSalesCache(newSales: RecentSale[]): void {
       if (s && s.invoiceNo) existingMap.set(s.invoiceNo, s);
     }
     for (const ns of newSales) {
-      if (ns && ns.invoiceNo) existingMap.set(ns.invoiceNo, ns);
+      if (ns && ns.invoiceNo) {
+        const prev = existingMap.get(ns.invoiceNo);
+        if (prev) {
+          existingMap.set(ns.invoiceNo, {
+            ...prev,
+            ...ns,
+            customerName: ns.customerName || prev.customerName,
+            customerId: ns.customerId || prev.customerId,
+            items: (ns.items && ns.items.length > 0) ? ns.items : (prev.items || [])
+          });
+        } else {
+          existingMap.set(ns.invoiceNo, ns);
+        }
+      }
     }
     const merged = Array.from(existingMap.values())
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())

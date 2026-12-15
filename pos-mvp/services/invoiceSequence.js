@@ -207,3 +207,50 @@ export async function setStartingInvoiceSequence(startingNumber, nameOrTerminal 
   });
   return targetSeq;
 }
+
+/**
+ * Parses the numeric sequence suffix from a formatted invoice string (e.g. INV-T1-007548 -> 7548).
+ */
+export function extractInvoiceSeq(invoiceNo, fallbackSeq = 0) {
+  const numericFallback = Number(fallbackSeq || 0);
+  if (numericFallback > 0 && Number.isFinite(numericFallback)) {
+    return Math.floor(numericFallback);
+  }
+  const match = String(invoiceNo || '').trim().match(/^INV-[A-Z0-9]{1,4}-(\d{1,7})$/i);
+  if (match) {
+    const parsed = parseInt(match[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+/**
+ * Advances a terminal's InvoiceSequence counter if the observed synced sequence is higher,
+ * preventing future sequential checkouts from colliding with offline/fast-lane bills.
+ */
+export async function advanceInvoiceSequenceAtLeast(seq, nameOrTerminal = 'T1', executor = db) {
+  const targetSeq = Math.floor(Number(seq || 0));
+  if (!Number.isFinite(targetSeq) || targetSeq <= 0) return 0;
+
+  let seqKey = 'Sale_T1';
+  if (typeof nameOrTerminal === 'string') {
+    if (nameOrTerminal.startsWith('Sale_')) {
+      seqKey = nameOrTerminal;
+    } else if (nameOrTerminal === 'Sale') {
+      seqKey = 'Sale_T1';
+    } else {
+      seqKey = `Sale_${normalizeTerminalId(nameOrTerminal)}`;
+    }
+  }
+
+  const clientToUse = executor || db;
+  await clientToUse.execute({
+    sql: `
+      INSERT INTO InvoiceSequence (name, current_seq)
+      VALUES (?, ?)
+      ON CONFLICT(name) DO UPDATE SET current_seq = MAX(current_seq, excluded.current_seq)
+    `,
+    args: [seqKey, targetSeq]
+  });
+  return targetSeq;
+}

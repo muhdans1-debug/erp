@@ -6,7 +6,6 @@ const urls = [
   'https://askar-khata-pwa.vercel.app/pwa-192x192.png',
   'https://askar-khata-pwa.vercel.app/pwa-512x512.png',
   'https://askar-khata-pwa.vercel.app/assets/index-DCExTELn.js',
-  'https://askar-khata-pwa.vercel.app/assets/BenefitPayModal-Bfxcmpjw.js',
   'https://askar-khata-pwa.vercel.app/assets/CustomerTab-Bh4d6hR_.js',
   'https://askar-khata-pwa.vercel.app/assets/CustomerTabPreview-BozJHJtC.js',
   'https://askar-khata-pwa.vercel.app/assets/DevPortal-CaT3VclL.js',

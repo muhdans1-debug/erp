@@ -1,26 +1,46 @@
-import { useState, useEffect } from 'react';
-import { Activity, RefreshCw, Calendar, TrendingDown, TrendingUp, AlertCircle, ArrowLeft, ShieldCheck, Printer } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { Activity, RefreshCw, Calendar, TrendingDown, TrendingUp, AlertCircle, ArrowLeft, ShieldCheck, Printer, Image as ImageIcon, X, Search, Download, CheckCircle2 } from 'lucide-react';
 import { TableSkeleton, KpiCardSkeleton } from '../components/Skeleton';
 import FinancialReportWidget from '../components/FinancialReportWidget';
 import { getManagerPin } from '../utils/authUtils';
-import { getApiBaseUrl } from '../utils/apiConfig';
+import { getApiBaseUrl, getResilientApiCandidates, DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
 
 interface FinancialDashboardProps {
   apiBase?: string;
+  fromOwnerHub?: boolean;
   onBackToPos?: () => void;
 }
 
-export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }: FinancialDashboardProps) {
+type OutflowTab = 'ALL' | 'SUPPLIERS' | 'OPERATING' | 'SALARIES' | 'PERSONAL';
+
+const SUPPLIER_CATEGORIES = new Set(['SUPPLIER', 'PACKAGING']);
+const SALARY_CATEGORIES = new Set(['SALARY']);
+
+export default function FinancialDashboard({ apiBase: propApiBase, fromOwnerHub = false, onBackToPos }: FinancialDashboardProps) {
   const apiBase = (propApiBase && propApiBase !== 'http://localhost:3000') ? propApiBase : getApiBaseUrl();
   
   const [financials, setFinancials] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [period, setPeriod] = useState<'month' | 'day' | 'year' | 'all'>('month');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [outflowTab, setOutflowTab] = useState<OutflowTab>('ALL');
 
   // Bahrain NBR Quarterly VAT Return State
   const [vatReturn, setVatReturn] = useState<any>(null);
   const [loadingVat, setLoadingVat] = useState(false);
+  const [previewExpense, setPreviewExpense] = useState<{ exp: any; photoSrc: string } | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [billActionNote, setBillActionNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!previewExpense) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewExpense(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewExpense]);
 
   const fetchVatReturn = (startDate?: string, endDate?: string) => {
     setLoadingVat(true);
@@ -38,59 +58,186 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
       .finally(() => setLoadingVat(false));
   };
 
-  const fetchFinancials = () => {
+  const fetchFinancials = async () => {
     setLoading(true);
     setError(null);
-    fetch(`${apiBase}/api/reports/pnl?period=${period}`, {
-      headers: { 'x-manager-pin': getManagerPin() }
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data.success && data.data) {
-          setFinancials(data.data);
+    const pin = getManagerPin();
+    try {
+      const res = await fetch(`${apiBase}/api/reports/pnl?period=${period}`, {
+        headers: { 'x-manager-pin': pin }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.data) {
+        setFinancials(data.data);
+      } else {
+        // Fallback to /api/expenses so Bill Photo Inspection works even on Plan 2 stores
+        const expRes = await fetch(`${apiBase}/api/expenses?limit=150`, {
+          headers: { 'x-manager-pin': pin }
+        });
+        const expData = await expRes.json().catch(() => ({}));
+        if (expRes.ok && Array.isArray(expData.expenses)) {
+          const rows = expData.expenses;
+          const biz = rows.filter((r: any) => r.type !== 'PERSONAL').reduce((s: number, r: any) => s + Number(r.amount || 0), 0);
+          const pers = rows.filter((r: any) => r.type === 'PERSONAL').reduce((s: number, r: any) => s + Number(r.amount || 0), 0);
+          setFinancials({
+            totalRevenue: 0,
+            totalCogs: 0,
+            grossProfit: 0,
+            businessExpenses: biz,
+            operatingProfit: -biz,
+            personalWithdrawals: pers,
+            netRetainedCash: -(biz + pers),
+            expensesCount: rows.length,
+            recentExpenses: rows,
+            expensesOnlyFallback: true,
+          });
         } else {
           setError(data.error || 'Failed to load financial statement');
         }
-      })
-      .catch(err => {
-        console.error(err);
-        setError('Failed to connect to back-office / edge server. Please check network connectivity.');
-      })
-      .finally(() => setLoading(false));
+      }
+    } catch (err) {
+      console.error(err);
+      setError('Failed to connect to back-office / edge server. Please check network connectivity.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
-    fetchFinancials();
+    void fetchFinancials();
     fetchVatReturn();
   }, [apiBase, period]);
+
+  const filteredOutflows = useMemo(() => {
+    const list: any[] = Array.isArray(financials?.recentExpenses) ? financials.recentExpenses : [];
+    const q = searchQuery.trim().toLowerCase();
+    return list.filter((exp) => {
+      const cat = String(exp.category || '').toUpperCase();
+      const isPersonal = exp.type === 'PERSONAL';
+      if (outflowTab === 'PERSONAL' && !isPersonal) return false;
+      if (outflowTab === 'SUPPLIERS' && (isPersonal || !SUPPLIER_CATEGORIES.has(cat))) return false;
+      if (outflowTab === 'SALARIES' && (isPersonal || !SALARY_CATEGORIES.has(cat))) return false;
+      if (outflowTab === 'OPERATING' && (isPersonal || SUPPLIER_CATEGORIES.has(cat) || SALARY_CATEGORIES.has(cat))) return false;
+
+      if (!q) return true;
+      const hay = `${exp.category || ''} ${exp.type || ''} ${exp.description || ''} ${exp.billImageRef || ''} ${exp.recordedBy || ''} ${Number(exp.amount || 0).toFixed(3)}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [financials, searchQuery, outflowTab]);
+
+  const handleDownloadReceiptPhoto = (exp: any, photoSrc: string) => {
+    try {
+      const a = document.createElement('a');
+      a.href = photoSrc;
+      const safeCat = String(exp.category || 'bill').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+      const safeRef = String(exp.billImageRef && !String(exp.billImageRef).startsWith('data:') ? exp.billImageRef : exp.id || Date.now())
+        .replace(/[^a-zA-Z0-9._-]/g, '_');
+      a.download = `bill_${safeCat}_${safeRef}.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      window.open(photoSrc, '_blank');
+    }
+  };
+
+  const handleApproveBill = async (exp: any) => {
+    if (!exp?.id || approvingId) return;
+    setApprovingId(String(exp.id));
+    setBillActionNote(null);
+
+    const candidates = [apiBase, ...getResilientApiCandidates(), DEFAULT_EDGE_API_URL]
+      .map((u) => (u ? String(u).replace(/\/+$/, '') : ''))
+      .filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+
+    const pin = getManagerPin();
+    let updatedExpense: any = null;
+    for (const base of candidates) {
+      try {
+        const res = await fetch(`${base}/api/expenses/${encodeURIComponent(String(exp.id))}/approve`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-pos-client': 'store-pos',
+            'x-manager-pin': pin
+          },
+          body: JSON.stringify({ approvedBy: 'Owner' }),
+          signal: AbortSignal.timeout(3500)
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data.success) {
+            updatedExpense = data.expense || { id: exp.id, approvedBy: 'Owner', approvedAt: new Date().toISOString() };
+            break;
+          }
+        }
+      } catch { }
+    }
+
+    if (updatedExpense) {
+      setFinancials((prev: any) => {
+        if (!prev?.recentExpenses) return prev;
+        return {
+          ...prev,
+          recentExpenses: prev.recentExpenses.map((row: any) =>
+            row.id === exp.id ? { ...row, approvedBy: updatedExpense.approvedBy || 'Owner', approvedAt: updatedExpense.approvedAt || new Date().toISOString() } : row
+          )
+        };
+      });
+      setPreviewExpense((prev) =>
+        prev && prev.exp.id === exp.id
+          ? { ...prev, exp: { ...prev.exp, approvedBy: updatedExpense.approvedBy || 'Owner', approvedAt: updatedExpense.approvedAt || new Date().toISOString() } }
+          : prev
+      );
+      setBillActionNote(`Bill approved (BD ${Number(exp.amount || 0).toFixed(3)})`);
+    } else {
+      setBillActionNote('Could not reach server to save approval.');
+    }
+    setApprovingId(null);
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 max-w-7xl mx-auto p-4 sm:p-6 text-slate-800">
       
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">Financial & P&L Statement</h1>
-            <span className="text-xs font-bold px-2.5 py-1 bg-emerald-100 text-emerald-800 rounded-full">
-              Live Cash Audited
-            </span>
-          </div>
-          <p className="text-sm text-slate-500 font-medium mt-1">
-            Separates shop operating profit from owner personal draws to protect business solvency.
-          </p>
-        </div>
-
-        {/* Period Selector & Action */}
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Top Breadcrumb + Search + Date Period Bar */}
+      <div className="flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="flex items-center gap-3 min-w-0">
           {onBackToPos && (
             <button
               onClick={onBackToPos}
-              className="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-700 font-bold hover:bg-slate-100 transition-colors text-xs sm:text-sm flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl border border-slate-300 text-slate-800 font-bold hover:bg-slate-100 transition-colors text-xs sm:text-sm flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <ArrowLeft size={16} /> Back
+              <ArrowLeft size={16} />
+              <span>{fromOwnerHub ? 'Back to Owner Hub' : 'Back'}</span>
             </button>
           )}
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-slate-400">
+                {fromOwnerHub ? 'Askar POS Owner Hub /' : 'Finance /'}
+              </span>
+              <h1 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight truncate">
+                P&amp;L &amp; Bill Photos
+              </h1>
+              <span className="text-[11px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full">
+                Live Audited
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Search + Period Selector */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex-1 sm:flex-initial min-w-[200px]">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search transactions..."
+              className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs font-medium text-slate-800 outline-none focus:border-emerald-500"
+            />
+          </div>
 
           <div className="flex p-1 bg-slate-100 rounded-xl border border-slate-200">
             {(['day', 'month', 'year', 'all'] as const).map(p => {
@@ -269,49 +416,126 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
               </div>
             </div>
 
-            {/* Recent Expenses List Sidebar */}
+            {/* Recent Expenses List Sidebar (With Reference Outflow Tabs + Bill Photos) */}
             <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden flex flex-col">
-              <div className="p-4 border-b border-slate-100 bg-slate-50 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Calendar size={18} className="text-slate-500" />
-                  <h3 className="font-bold text-slate-900 text-sm">Recent Cash Outflows</h3>
+              <div className="p-4 border-b border-slate-100 bg-slate-50 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Calendar size={18} className="text-slate-500" />
+                    <h3 className="font-bold text-slate-900 text-sm">Recent Cash Outflows</h3>
+                  </div>
+                  <span className="text-xs font-bold text-slate-400">
+                    {filteredOutflows.length} of {financials.expensesCount ?? 0} Shown
+                  </span>
                 </div>
-                <span className="text-xs font-bold text-slate-400">
-                  {financials.expensesCount ?? 0} Recorded
-                </span>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide pb-0.5">
+                  {([
+                    { id: 'ALL', label: 'All Outflows' },
+                    { id: 'SUPPLIERS', label: 'Suppliers' },
+                    { id: 'OPERATING', label: 'Operating Expenses' },
+                    { id: 'SALARIES', label: 'Salaries' },
+                    { id: 'PERSONAL', label: 'Owner Draws' },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setOutflowTab(tab.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer border transition-colors ${
+                        outflowTab === tab.id
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="p-4 divide-y divide-slate-100 overflow-y-auto max-h-[500px] flex-1">
-                {financials.recentExpenses && financials.recentExpenses.length > 0 ? (
-                  financials.recentExpenses.map((exp: any) => (
-                    <div key={exp.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                            exp.type === 'BUSINESS' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                          }`}>
-                            {exp.type}
-                          </span>
-                          <span className="font-bold text-xs text-slate-800">{exp.category}</span>
-                        </div>
-                        {exp.description && (
-                          <p className="text-xs text-slate-500 mt-1 line-clamp-1">{exp.description}</p>
-                        )}
-                        <span className="text-[10px] text-slate-400 font-mono mt-0.5 block">
-                          {new Date(exp.createdAt).toLocaleDateString()} {new Date(exp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
+                {filteredOutflows.length > 0 ? (
+                  filteredOutflows.map((exp: any) => {
+                    const photoSrc =
+                      [exp.receiptPhotoUrl, exp.billImageRef].find(
+                        (v) => typeof v === 'string' && /^(data:image\/|https?:\/\/|\/)/i.test(v.trim())
+                      )?.trim() || null;
+                    const textRef =
+                      typeof exp.billImageRef === 'string' && exp.billImageRef.trim() && exp.billImageRef.trim() !== photoSrc
+                        ? exp.billImageRef.trim()
+                        : null;
+                    const isApproved = Boolean(exp.approvedAt);
 
-                      <div className="text-right">
-                        <span className="font-black text-sm font-mono text-red-600">
-                          - BD {Number(exp.amount).toFixed(3)}
-                        </span>
+                    return (
+                      <div key={exp.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {photoSrc && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setBillActionNote(null);
+                                setPreviewExpense({ exp, photoSrc });
+                              }}
+                              className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 hover:border-emerald-500 shrink-0 bg-slate-100 cursor-pointer transition-all"
+                              title="Inspect delivery bill photo"
+                            >
+                              <img src={photoSrc} alt={`${exp.category} bill`} className="w-full h-full object-cover" />
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                exp.type === 'BUSINESS' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                              }`}>
+                                {exp.type}
+                              </span>
+                              <span className="font-bold text-xs text-slate-800">{exp.category}</span>
+                              {isApproved && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 inline-flex items-center gap-0.5">
+                                  <CheckCircle2 size={10} /> Approved
+                                </span>
+                              )}
+                            </div>
+                            {exp.description && (
+                              <p className="text-xs text-slate-500 mt-1 line-clamp-1">{exp.description}</p>
+                            )}
+                            <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {new Date(exp.createdAt).toLocaleDateString()} {new Date(exp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              {textRef && (
+                                <span className="text-[10px] text-slate-500 font-mono bg-slate-100 px-1.5 py-0.5 rounded">
+                                  Ref: {textRef}
+                                </span>
+                              )}
+                              {photoSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBillActionNote(null);
+                                    setPreviewExpense({ exp, photoSrc });
+                                  }}
+                                  className="text-[10px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ImageIcon size={10} />
+                                  <span>View Bill Photo</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="font-black text-sm font-mono text-red-600">
+                            - BD {Number(exp.amount).toFixed(3)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <div className="py-12 text-center text-xs text-slate-400 font-semibold">
-                    No expenses or draws recorded in this period.
+                    No matching expenses or draws in this filter.
                   </div>
                 )}
               </div>
@@ -453,6 +677,94 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
           </div>
         </>
       ) : null}
+
+      {previewExpense && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setPreviewExpense(null)}
+        >
+          <div
+            className="bg-[#161416] text-[#f8f9fa] rounded-2xl shadow-2xl border border-[#2b272a] max-w-2xl w-full overflow-hidden flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Dark Modal Header */}
+            <div className="px-5 py-3.5 bg-[#161416] border-b border-[#2b272a] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-mono">
+                    {previewExpense.exp.category} - BD {Number(previewExpense.exp.amount || 0).toFixed(3)}
+                    {Number(previewExpense.exp.vatPaid || 0) > 0 ? ` (VAT BD ${Number(previewExpense.exp.vatPaid).toFixed(3)})` : ''}
+                  </span>
+                  {previewExpense.exp.approvedAt && (
+                    <span className="text-[11px] font-bold text-emerald-400 inline-flex items-center gap-1">
+                      <CheckCircle2 size={12} /> Approved
+                    </span>
+                  )}
+                </div>
+                <h4 className="text-sm font-black text-white mt-1.5">Bill Photo Inspection</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewExpense(null)}
+                className="w-8 h-8 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[#adb5bd] hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                title="Close"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Bill Photo Stage */}
+            <div className="bg-[#0b090a] p-4 sm:p-5 flex flex-col items-center justify-center max-h-[64vh] overflow-auto">
+              <img
+                src={previewExpense.photoSrc}
+                alt="Expense bill full inspection"
+                className="max-w-full max-h-[58vh] object-contain rounded-xl border border-[#2b272a] bg-white"
+              />
+              {billActionNote && (
+                <div className="mt-3 text-xs font-bold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-3 py-1 rounded-lg">
+                  {billActionNote}
+                </div>
+              )}
+            </div>
+
+            {/* Exact 3 Footer Actions: Download Receipt | Approve Bill | Close */}
+            <div className="px-5 py-3.5 bg-[#161416] border-t border-[#2b272a] flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleDownloadReceiptPhoto(previewExpense.exp, previewExpense.photoSrc)}
+                className="h-9 px-3.5 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-xs font-bold text-[#f8f9fa] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download size={14} />
+                <span>Download Receipt</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(previewExpense.exp.approvedAt) || approvingId === String(previewExpense.exp.id)}
+                onClick={() => void handleApproveBill(previewExpense.exp)}
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-800/50 disabled:text-emerald-200 text-xs font-black text-white inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 size={14} />
+                <span>
+                  {previewExpense.exp.approvedAt
+                    ? `Approved ✓ (BD ${Number(previewExpense.exp.amount || 0).toFixed(3)})`
+                    : approvingId === String(previewExpense.exp.id)
+                      ? 'Approving...'
+                      : `Approve Bill (BD ${Number(previewExpense.exp.amount || 0).toFixed(3)})`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewExpense(null)}
+                className="h-9 px-3.5 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-xs font-bold text-[#ced4da] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

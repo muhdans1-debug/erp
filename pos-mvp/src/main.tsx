@@ -53,12 +53,19 @@ if (typeof window !== 'undefined') {
         if (urlStr.includes('/api/') || urlStr.includes('/khata') || urlStr.includes('workers.dev')) {
           const customInit: RequestInit = init ? { ...init } : {};
           const managerPin = getManagerPin();
+          const storeId = getActiveStoreId();
+          const terminalId = getActiveTerminalId();
+          const isCustomStore = Boolean(storeId && storeId !== DEFAULT_STORE_ID);
           if (customInit.headers instanceof Headers) {
             if (!customInit.headers.has('x-pos-client')) {
               customInit.headers.set('x-pos-client', 'store-pos');
             }
             if (managerPin && !customInit.headers.has('x-manager-pin')) {
               customInit.headers.set('x-manager-pin', managerPin);
+            }
+            if (isCustomStore && !customInit.headers.has('x-store-id')) {
+              customInit.headers.set('x-store-id', storeId);
+              customInit.headers.set('x-terminal-id', terminalId);
             }
           } else if (Array.isArray(customInit.headers)) {
             const hasIt = customInit.headers.some(([k]) => k.toLowerCase() === 'x-pos-client');
@@ -68,10 +75,15 @@ if (typeof window !== 'undefined') {
             if (managerPin && !customInit.headers.some(([k]) => k.toLowerCase() === 'x-manager-pin')) {
               customInit.headers.push(['x-manager-pin', managerPin]);
             }
+            if (isCustomStore && !customInit.headers.some(([k]) => k.toLowerCase() === 'x-store-id')) {
+              customInit.headers.push(['x-store-id', storeId]);
+              customInit.headers.push(['x-terminal-id', terminalId]);
+            }
           } else {
             customInit.headers = {
               'x-pos-client': 'store-pos',
               ...(managerPin ? { 'x-manager-pin': managerPin } : {}),
+              ...(isCustomStore ? { 'x-store-id': storeId, 'x-terminal-id': terminalId } : {}),
               ...(customInit.headers as Record<string, string> || {})
             };
           }
@@ -88,6 +100,10 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import "./index.css";
 import { getManagerPin } from "./utils/authUtils";
+import { DEFAULT_STORE_ID, getActiveStoreId, getActiveTerminalId } from "./utils/apiConfig";
+import { installPosTelemetryHandlers } from "./utils/telemetryBeacon";
+
+installPosTelemetryHandlers();
 
 // Production & Embedded Android Log Silence (Eliminates logd CPU churn and UI thread lock)
 if (import.meta.env.PROD || (typeof window !== 'undefined' && (window as any).Capacitor?.isNativePlatform?.())) {

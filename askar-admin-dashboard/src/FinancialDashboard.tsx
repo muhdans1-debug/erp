@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Activity, RefreshCw, Calendar, TrendingDown, TrendingUp, AlertCircle, ArrowLeft, ShieldCheck, Printer } from 'lucide-react';
+import { Activity, RefreshCw, Calendar, TrendingDown, TrendingUp, AlertCircle, ArrowLeft, ShieldCheck, Printer, Image as ImageIcon, X } from 'lucide-react';
 import { TableSkeleton, KpiCardSkeleton } from './Skeleton';
 import FinancialReportWidget from './FinancialReportWidget';
 import { getAdminPin } from './utils/auth';
@@ -22,6 +22,16 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
   // Bahrain NBR Quarterly VAT Return State
   const [vatReturn, setVatReturn] = useState<any>(null);
   const [loadingVat, setLoadingVat] = useState(false);
+  const [previewExpense, setPreviewExpense] = useState<{ exp: any; photoSrc: string } | null>(null);
+
+  useEffect(() => {
+    if (!previewExpense) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewExpense(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewExpense]);
 
   const fetchVatReturn = async (startDate?: string, endDate?: string) => {
     setLoadingVat(true);
@@ -279,32 +289,72 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
 
               <div className="p-4 divide-y divide-slate-100 overflow-y-auto max-h-[500px] flex-1">
                 {financials.recentExpenses && financials.recentExpenses.length > 0 ? (
-                  financials.recentExpenses.map((exp: any) => (
-                    <div key={exp.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
-                            exp.type === 'BUSINESS' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                          }`}>
-                            {exp.type}
-                          </span>
-                          <span className="font-bold text-xs text-slate-800">{exp.category}</span>
-                        </div>
-                        {exp.description && (
-                          <p className="text-xs text-slate-500 mt-1 line-clamp-1">{exp.description}</p>
-                        )}
-                        <span className="text-[10px] text-slate-400 font-mono mt-0.5 block">
-                          {new Date(exp.createdAt).toLocaleDateString()} {new Date(exp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
+                  financials.recentExpenses.map((exp: any) => {
+                    const photoSrc =
+                      [exp.receiptPhotoUrl, exp.billImageRef].find(
+                        (v) => typeof v === 'string' && /^(data:image\/|https?:\/\/|\/)/i.test(v.trim())
+                      )?.trim() || null;
+                    const textRef =
+                      typeof exp.billImageRef === 'string' && exp.billImageRef.trim() && exp.billImageRef.trim() !== photoSrc
+                        ? exp.billImageRef.trim()
+                        : null;
 
-                      <div className="text-right">
-                        <span className="font-black text-sm font-mono text-red-600">
-                          - BD {Number(exp.amount).toFixed(3)}
-                        </span>
+                    return (
+                      <div key={exp.id} className="py-3 first:pt-0 last:pb-0 flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                          {photoSrc && (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewExpense({ exp, photoSrc })}
+                              className="w-11 h-11 rounded-lg overflow-hidden border border-slate-200 hover:border-emerald-500 shrink-0 bg-slate-100 cursor-pointer transition-all"
+                              title="Preview delivery bill photo"
+                            >
+                              <img src={photoSrc} alt={`${exp.category} bill`} className="w-full h-full object-cover" />
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                exp.type === 'BUSINESS' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                              }`}>
+                                {exp.type}
+                              </span>
+                              <span className="font-bold text-xs text-slate-800">{exp.category}</span>
+                            </div>
+                            {exp.description && (
+                              <p className="text-xs text-slate-500 mt-1 line-clamp-1">{exp.description}</p>
+                            )}
+                            <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {new Date(exp.createdAt).toLocaleDateString()} {new Date(exp.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                              {textRef && (
+                                <span className="text-[10px] text-slate-500 font-mono bg-slate-100 px-1.5 py-0.5 rounded">
+                                  Ref: {textRef}
+                                </span>
+                              )}
+                              {photoSrc && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewExpense({ exp, photoSrc })}
+                                  className="text-[10px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-1.5 py-0.5 rounded inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <ImageIcon size={10} />
+                                  <span>View Bill Photo</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="font-black text-sm font-mono text-red-600">
+                            - BD {Number(exp.amount).toFixed(3)}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <div className="py-12 text-center text-xs text-slate-400 font-semibold">
                     No expenses or draws recorded in this period.
@@ -449,6 +499,55 @@ export default function FinancialDashboard({ apiBase: propApiBase, onBackToPos }
           </div>
         </>
       ) : null}
+
+      {previewExpense && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewExpense(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black px-2 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-400/30">
+                    {previewExpense.exp.category}
+                  </span>
+                  <span className="text-sm font-black font-mono text-emerald-300">
+                    - BD {Number(previewExpense.exp.amount || 0).toFixed(3)}
+                  </span>
+                  {Number(previewExpense.exp.vatPaid || 0) > 0 && (
+                    <span className="text-[11px] font-mono text-slate-300">
+                      (VAT BD {Number(previewExpense.exp.vatPaid).toFixed(3)})
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-300 truncate mt-1">
+                  {previewExpense.exp.description || 'Cash Outflow Receipt Proof'}
+                  {previewExpense.exp.recordedBy ? ` • By ${previewExpense.exp.recordedBy}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewExpense(null)}
+                className="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                title="Close preview"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="bg-slate-950 p-4 flex items-center justify-center max-h-[75vh] overflow-auto">
+              <img
+                src={previewExpense.photoSrc}
+                alt="Expense bill full preview"
+                className="max-w-full max-h-[70vh] object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -1,7 +1,7 @@
 import assert from 'assert';
 
-const BASE_URL = 'http://127.0.0.1:3000';
-const DEV_SECRET = '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
+const BASE_URL = (process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const DEV_SECRET = process.env.DEV_SECRET || '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
 
 async function runAuthTests() {
   console.log('🧪 Starting Part 1: Authentication & Authorization Boundary Test Suite...\n');

@@ -1,4 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import {
+  getVoicePrefs,
+  saveVoicePrefs,
+  getVoiceCacheStats,
+  syncVoicePackInBackground,
+  speakWelcome,
+  speakThankYou,
+  type VoicePrefs
+} from '../utils/voiceEngine';
+import { playNfcChime, playPaymentSuccessChime } from '../utils/sound';
 import {
   getRegisterPrefix,
   getLocalInvoiceCounter,
@@ -31,7 +41,15 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
   const [invoiceCounter, setInvCounterState] = useState(getLocalInvoiceCounter().toString());
   const [netPrinter, setNetPrinter] = useState(getNetworkPrinterConfig);
   const [testingSunmi, setTestingSunmi] = useState(false);
+  const [voicePrefs, setVoicePrefs] = useState<VoicePrefs>(getVoicePrefs);
+  const [voiceStats, setVoiceStats] = useState<{ cachedCount: number; ramReadyCount: number }>({ cachedCount: 0, ramReadyCount: 0 });
+  const [syncingVoices, setSyncingVoices] = useState(false);
   const isNative = isNativeSunmiHardware();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    getVoiceCacheStats().then(setVoiceStats).catch(() => { });
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -61,6 +79,8 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
           borderRadius: '16px',
           maxWidth: '520px',
           width: '100%',
+          maxHeight: '90vh',
+          overflowY: 'auto',
           padding: '24px',
           boxShadow: '0 25px 50px -12px rgba(0,0,0,0.35)',
           display: 'flex',
@@ -131,7 +151,7 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
             <span style={{ fontSize: '10px', backgroundColor: '#e0f2fe', padding: '1px 6px', borderRadius: '4px' }}>Recommended</span>
           </button>
           <button
-            onClick={() => setCustomServerIp('http://192.168.8.7:3000')}
+            onClick={() => setCustomServerIp('http://192.168.8.45:3000')}
             style={{
               padding: '4px 10px',
               borderRadius: '6px',
@@ -305,6 +325,186 @@ export const ServerConfigModal: React.FC<ServerConfigModalProps> = ({
                 <span>{testingSunmi ? 'Sending Test...' : '⚡ Test Sunmi Print'}</span>
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* POS Voice & Chime Studio (Neerja en-IN Neural) */}
+        <div
+          style={{
+            backgroundColor: '#f0fdf4',
+            border: '1px solid #bbf7d0',
+            borderRadius: '10px',
+            padding: '14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#065f46' }}>
+                🔊 POS Voice &amp; Chime Studio (Neerja Indian English)
+              </div>
+              <div style={{ fontSize: '11px', color: '#047857' }}>
+                {voiceStats.ramReadyCount > 0
+                  ? `${voiceStats.ramReadyCount} clips pre-decoded in RAM (<15ms onset) • ${voiceStats.cachedCount} IDB cached`
+                  : '157 offline welcome + 157 rush checkout clips ready'}
+              </div>
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 'bold', color: '#065f46', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={voicePrefs.enabled}
+                onChange={(e) => setVoicePrefs(saveVoicePrefs({ enabled: e.target.checked }))}
+              />
+              Voice On
+            </label>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px', fontSize: '12px', color: '#1e293b' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={voicePrefs.welcomeEnabled}
+                onChange={(e) => setVoicePrefs(saveVoicePrefs({ welcomeEnabled: e.target.checked }))}
+              />
+              Card Welcome
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={voicePrefs.thankYouEnabled}
+                onChange={(e) => setVoicePrefs(saveVoicePrefs({ thankYouEnabled: e.target.checked }))}
+              />
+              Thank-You
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={voicePrefs.privacyMode}
+                onChange={(e) => setVoicePrefs(saveVoicePrefs({ privacyMode: e.target.checked }))}
+              />
+              Hide Name
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '12px', color: '#334155' }}>
+            <span style={{ fontWeight: 'bold' }}>Rush Cadence:</span>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={() => setVoicePrefs(saveVoicePrefs({ cadenceMode: 'rush' }))}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  border: voicePrefs.cadenceMode === 'rush' ? '1px solid #059669' : '1px solid #cbd5e1',
+                  backgroundColor: voicePrefs.cadenceMode === 'rush' ? '#059669' : '#ffffff',
+                  color: voicePrefs.cadenceMode === 'rush' ? '#ffffff' : '#334155',
+                  fontWeight: 'bold',
+                  fontSize: '11px',
+                  cursor: 'pointer'
+                }}
+              >
+                ⚡ Always Shortest
+              </button>
+              <button
+                type="button"
+                onClick={() => setVoicePrefs(saveVoicePrefs({ cadenceMode: 'auto' }))}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  border: voicePrefs.cadenceMode === 'auto' ? '1px solid #059669' : '1px solid #cbd5e1',
+                  backgroundColor: voicePrefs.cadenceMode === 'auto' ? '#059669' : '#ffffff',
+                  color: voicePrefs.cadenceMode === 'auto' ? '#ffffff' : '#334155',
+                  fontWeight: 'bold',
+                  fontSize: '11px',
+                  cursor: 'pointer'
+                }}
+              >
+                Auto Rush Detect
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#334155', minWidth: '82px' }}>
+              Volume {Math.round(voicePrefs.volume * 100)}%
+            </span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(voicePrefs.volume * 100)}
+              onChange={(e) => setVoicePrefs(saveVoicePrefs({ volume: Number(e.target.value) / 100 }))}
+              style={{ flex: 1 }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                playNfcChime(true);
+                void speakWelcome({ name: 'Malik' }, { ignoreCooldown: true, delayMs: 0 });
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: '6px',
+                border: '1px solid #10b981',
+                backgroundColor: '#ffffff',
+                color: '#047857',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              ▶ Test Instant Tap
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playPaymentSuccessChime();
+                void speakThankYou({ type: 'SALE', delayMs: 45, ignoreDebounce: true });
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: '6px',
+                border: '1px solid #10b981',
+                backgroundColor: '#ffffff',
+                color: '#047857',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              ▶ Test Rush Checkout
+            </button>
+            <button
+              type="button"
+              disabled={syncingVoices}
+              onClick={async () => {
+                setSyncingVoices(true);
+                try {
+                  await syncVoicePackInBackground({ force: true });
+                  const s = await getVoiceCacheStats();
+                  setVoiceStats(s);
+                } finally {
+                  setSyncingVoices(false);
+                }
+              }}
+              style={{
+                padding: '6px 10px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                backgroundColor: '#ffffff',
+                color: '#334155',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              {syncingVoices ? 'Syncing...' : '↻ Sync Clips'}
+            </button>
           </div>
         </div>
 

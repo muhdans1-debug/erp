@@ -1001,6 +1001,8 @@ export async function initDatabase() {
       if (!expCols.has('supplierName')) await client.execute('ALTER TABLE Expense ADD COLUMN supplierName TEXT');
       if (!expCols.has('poId')) await client.execute('ALTER TABLE Expense ADD COLUMN poId TEXT');
       if (!expCols.has('shiftId')) await client.execute('ALTER TABLE Expense ADD COLUMN shiftId TEXT');
+      if (!expCols.has('approvedBy')) await client.execute('ALTER TABLE Expense ADD COLUMN approvedBy TEXT');
+      if (!expCols.has('approvedAt')) await client.execute('ALTER TABLE Expense ADD COLUMN approvedAt TEXT');
 
       const poCols = new Set(((await client.execute('PRAGMA table_info(PurchaseOrder)')).rows || []).map(r => r.name));
       if (!poCols.has('vatPaid')) await client.execute('ALTER TABLE PurchaseOrder ADD COLUMN vatPaid REAL NOT NULL DEFAULT 0.0');

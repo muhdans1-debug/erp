@@ -1,17 +1,23 @@
 // pos-mvp/src/utils/network.ts
 
-import { DEFAULT_EDGE_API_URL } from './apiConfig';
+import { DEFAULT_EDGE_API_URL, getApiBaseUrl as getUnifiedApiBaseUrl, isLocalPosBackendOrigin, isIsolatedNonFlagshipStore } from './apiConfig';
 
 /**
  * Resolves the Master Server base URL with zero-config mDNS discovery
  * Priority Order:
- * 1. Explicit user override from localStorage (`master_server_url`)
- * 2. Zero-config mDNS domain (`http://askar-master.local:3000`)
- * 3. Current window hostname if served directly by the master server
- * 4. Last known good fallback IP (`ASKAR_FALLBACK_IP`) or local subnet default
+ * 1. Active local POS backend origin (e.g. :3000, :3099) or isolated non-flagship store
+ * 2. Explicit user override from localStorage (`master_server_url`)
+ * 3. Zero-config mDNS domain (`http://askar-master.local:3000`)
+ * 4. Current window hostname or local fallback
  */
 export const resolveMasterServer = async (): Promise<string> => {
   if (typeof window === 'undefined') return 'http://localhost:3000';
+  if (isLocalPosBackendOrigin()) {
+    return window.location.origin.replace(/\/+$/, '');
+  }
+  if (isIsolatedNonFlagshipStore()) {
+    return getUnifiedApiBaseUrl();
+  }
 
   // 1. Explicit user manual override
   const custom = localStorage.getItem('master_server_url');
@@ -58,6 +64,9 @@ export const resolveMasterServer = async (): Promise<string> => {
  */
 export const getApiBaseUrl = (): string => {
   if (typeof window !== 'undefined') {
+    if (isLocalPosBackendOrigin() || isIsolatedNonFlagshipStore()) {
+      return getUnifiedApiBaseUrl();
+    }
     const custom = localStorage.getItem('master_server_url');
     if (custom) return custom.replace(/\/+$/, '');
     const fallback = localStorage.getItem('ASKAR_FALLBACK_IP');

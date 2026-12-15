@@ -150,7 +150,6 @@ export const useNfcReader = (
             if (hexString) {
               console.log('📡 [Native NFC Tag Scanned]:', hexString);
               try { playNfcChime(); } catch { }
-              window.dispatchEvent(new CustomEvent('sunmi-nfc-scan', { detail: { nfcId: hexString, tag_id: hexString } }));
               handleScannedUid(hexString);
             }
           };

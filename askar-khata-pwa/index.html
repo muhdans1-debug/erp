@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Layali" />
-    <title>Layali — Customer Khata</title>
+    <title>Layali</title>
 
     <!-- Google Fonts: Plus Jakarta Sans (Fintech Display) & JetBrains Mono (Tabular Figures) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -24,14 +24,14 @@
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Layali" />
     <meta property="og:title" content="Layali — Customer Khata Portal" />
-    <meta property="og:description" content="View your digital grocery tab, itemized receipts, and settle online securely via BenefitPay & Fawri+." />
+    <meta property="og:description" content="View your digital grocery tab, itemized receipts, and live loyalty balance at Layali Supermarket." />
     <meta property="og:image" content="https://askar-khata-pwa.vercel.app/pwa-512x512.png" />
     <meta property="og:url" content="https://askar-khata-pwa.vercel.app" />
 
     <!-- Twitter Card -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Layali — Customer Khata Portal" />
-    <meta name="twitter:description" content="Official digital grocery ledger and BenefitPay settlement portal." />
+    <meta name="twitter:description" content="Official digital grocery ledger and loyalty card portal for Layali Supermarket." />
     <meta name="twitter:image" content="https://askar-khata-pwa.vercel.app/pwa-512x512.png" />
 
     <!-- Production Service Worker Registration for Dual PWA & Play Store TWA Support -->
@@ -39,13 +39,13 @@
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', function() {
           navigator.serviceWorker.register('/sw.js').then(function(reg) {
-            // Check for updates periodically
+            // Check for updates periodically and activate immediately
             reg.onupdatefound = function() {
               var installingWorker = reg.installing;
               if (installingWorker) {
                 installingWorker.onstatechange = function() {
                   if (installingWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                    // New content available, will activate on next visit
+                    window.location.reload();
                   }
                 };
               }
@@ -62,7 +62,7 @@
       <div style="font-family: system-ui, sans-serif; padding: 2rem; text-align: center; color: #ffffff; background: #022c22; min-height: 100vh;">
         <h1 style="color: #34d198; font-size: 1.5rem; font-weight: 800; margin-bottom: 0.5rem;">Layali — Customer Khata</h1>
         <p style="color: #cbd5e1; font-size: 0.9rem; max-width: 400px; margin: 0 auto; line-height: 1.5;">
-          Please enable JavaScript in your browser settings to access your digital Khata statement and BenefitPay checkout.
+          Please enable JavaScript in your browser settings to access your digital Khata statement.
         </p>
       </div>
     </noscript>

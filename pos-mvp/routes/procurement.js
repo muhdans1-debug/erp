@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { db } from '../db.js';
-import { managerAuth } from '../middleware/auth.js';
+import { db, recordStockMovement } from '../db.js';
+import { managerAuth, posOrManagerAuth } from '../middleware/auth.js';
+import { requireEntitlement } from '../middleware/entitlements.js';
 import { runReorderCheck, snoozedDistributors } from '../src/automation/reorderJob.js';
 
 export default async function procurementRoutes(fastify, options) {
@@ -119,11 +120,14 @@ export default async function procurementRoutes(fastify, options) {
       return reply.status(404).send({ error: 'Distributor not found' });
     }
 
-    const allProds = await db.orm.Product.all();
-    const assigned = allProds.filter(p => p.distributorId === id);
-    if (assigned.length > 0) {
+    const countRes = await db.execute({
+      sql: `SELECT COUNT(*) AS cnt FROM Product WHERE distributorId = ?`,
+      args: [id]
+    });
+    const assignedCount = Number(countRes.rows?.[0]?.cnt || 0);
+    if (assignedCount > 0) {
       return reply.status(400).send({
-        error: `Cannot delete "${existing.name}" because ${assigned.length} product(s) are assigned to it. Reassign products first.`
+        error: `Cannot delete "${existing.name}" because ${assignedCount} product(s) are assigned to it. Reassign products first.`
       });
     }
 
@@ -144,17 +148,13 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
 
     const cleanBarcode = String(barcode).trim();
 
-    // 1. Find product to get its current wholesale cost
-    let product = await db.orm.Product.where({ id: cleanBarcode }).all().first();
-    if (!product) {
-      product = await db.orm.Product.where({ barcode: cleanBarcode }).all().first();
-    }
-    if (!product) {
-      const all = await db.orm.Product.all();
-      product = all.find(
-        (p) => p.id === cleanBarcode || p.barcode === cleanBarcode || (p.name && p.name.toLowerCase() === cleanBarcode.toLowerCase())
-      );
-    }
+    // 1. Find product by indexed ID/barcode/name SQL seek (no full Product.all() scan)
+    let product = null;
+    const prodRes = await db.execute({
+      sql: `SELECT * FROM Product WHERE id = ? OR barcode = ? OR LOWER(name) = LOWER(?) LIMIT 1`,
+      args: [cleanBarcode, cleanBarcode, cleanBarcode]
+    });
+    product = prodRes.rows?.[0] || null;
 
     if (!product) {
       return reply.status(404).send({ error: 'Product not found' });
@@ -163,8 +163,11 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
     const qty = Math.max(1, parseInt(quantity) || 1);
     const unitCost = Number(product.purchasePrice ?? product.unitCost ?? 0.0);
     const totalLoss = unitCost * qty;
+    const wastageId = crypto.randomUUID();
+    const beforeQty = Number(product.stockQuantity || 0);
+    const afterQty = Math.max(0, beforeQty - qty);
 
-    // 2. Execute transaction (Atomically deduct stock and log financial loss)
+    // 2. Execute transaction (Atomically deduct stock, record StockMovement, and log financial loss)
     await db.transaction(async (tx) => {
       await tx.execute({
         sql: `UPDATE Product SET stockQuantity = MAX(0, stockQuantity - ?), updatedAt = ? WHERE id = ?`,
@@ -172,7 +175,7 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
       });
 
       await tx.orm.WastageLog.create({
-        id: crypto.randomUUID(),
+        id: wastageId,
         tenantId: product.tenantId || 'tenant_1',
         productId: product.id,
         productName: product.name,
@@ -182,6 +185,18 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
         reason: reason || 'EXPIRED',
         loggedBy: loggedBy || 'Admin',
         createdAt: new Date(),
+      });
+
+      await recordStockMovement(tx, {
+        tenantId: product.tenantId || 'tenant_1',
+        productId: product.id,
+        deltaQty: afterQty - beforeQty,
+        balanceBefore: beforeQty,
+        balanceAfter: afterQty,
+        reasonCode: 'WASTAGE',
+        refType: 'WASTAGE_LOG',
+        refId: wastageId,
+        actorId: loggedBy || 'Admin'
       });
     });
 
@@ -199,13 +214,22 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
   }
 });
 
-// Fetch all wastage logs
-fastify.get('/api/inventory/wastage', async () => {
+// Fetch wastage logs (Indexed SQL query + aggregate SUM instead of full-table WastageLog.all())
+fastify.get('/api/inventory/wastage', async (request) => {
   try {
-    const logs = await db.orm.WastageLog.all();
-    logs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    const totalLoss = logs.reduce((sum, l) => sum + Number(l.totalLoss || 0), 0);
-    return { success: true, logs, totalLoss: Number(totalLoss.toFixed(3)) };
+    const limit = Math.min(Math.max(parseInt(request.query?.limit, 10) || 250, 1), 1000);
+    const [logsRes, sumRes] = await Promise.all([
+      db.execute({
+        sql: `SELECT * FROM WastageLog ORDER BY createdAt DESC LIMIT ?`,
+        args: [limit]
+      }),
+      db.execute(`SELECT COALESCE(SUM(totalLoss), 0) AS totalLoss FROM WastageLog`)
+    ]);
+    return {
+      success: true,
+      logs: logsRes.rows || [],
+      totalLoss: Number(Number(sumRes.rows?.[0]?.totalLoss || 0).toFixed(3))
+    };
   } catch (error) {
     return { success: false, logs: [], totalLoss: 0 };
   }
@@ -245,7 +269,7 @@ fastify.get('/api/automation/trigger-reorder', handleAutoRestock);
 
 // 7. Purchase Order Approval Routes
 // Fetch all pending drafts (enriched with distributor WhatsApp numbers)
-fastify.get('/api/purchase-orders/drafts', async () => {
+fastify.get('/api/purchase-orders/drafts', { preHandler: requireEntitlement('predictiveRestockAndReceiving', 'Plan 3 — Auto-Pilot (BD 69/mo)') }, async () => {
   const [drafts, distributors] = await Promise.all([
     db.orm.PurchaseOrder.where({ status: 'DRAFT' }).all(),
     db.orm.Distributor.all()
@@ -271,15 +295,18 @@ fastify.get('/api/purchase-orders/drafts', async () => {
   return { success: true, drafts: enriched };
 });
 
-// Fetch all purchase orders (including history)
-fastify.get('/api/purchase-orders', async () => {
-  const allOrders = await db.orm.PurchaseOrder.all();
-  allOrders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  return { success: true, orders: allOrders };
+// Fetch recent purchase orders (Indexed SQL query replacing full PurchaseOrder.all() scan)
+fastify.get('/api/purchase-orders', { preHandler: requireEntitlement('predictiveRestockAndReceiving', 'Plan 3 — Auto-Pilot (BD 69/mo)') }, async (request) => {
+  const limit = Math.min(Math.max(parseInt(request.query?.limit, 10) || 200, 1), 1000);
+  const res = await db.execute({
+    sql: `SELECT * FROM PurchaseOrder ORDER BY createdAt DESC LIMIT ?`,
+    args: [limit]
+  });
+  return { success: true, orders: res.rows || [] };
 });
 
 // Approve and Dispatch the PO via WhatsApp (Protected by managerAuth)
-fastify.post('/api/purchase-orders/:id/approve', { preHandler: managerAuth }, async (request, reply) => {
+fastify.post('/api/purchase-orders/:id/approve', { preHandler: [managerAuth, requireEntitlement('predictiveRestockAndReceiving', 'Plan 3 — Auto-Pilot (BD 69/mo)')] }, async (request, reply) => {
   const { id } = request.params;
   const { itemsJson: customItemsJson, estimatedCost: customEstimatedCost } = request.body || {};
 
@@ -404,10 +431,30 @@ const handleGetTransitOrders = async () => {
 };
 fastify.get('/api/purchase-orders/transit', handleGetTransitOrders);
 
-// Mark a Purchase Order as Received and restock the shelves with barcode auditing - Protected by Manager Auth
+// Mark a Purchase Order as Received and restock the shelves with barcode auditing & blind receiving variance - Protected by Manager Auth
 const handleReceivePO = async (request, reply) => {
   const { id } = request.params;
-  const { receivedItems } = request.body || {};
+  const body = request.body || {};
+  const {
+    receivedItems,
+    blindMode: rawBlindMode,
+    blindReceiving,
+    varianceNotes = '',
+    receiptPhotoUrl: rawReceiptPhotoUrl,
+    billImageRef: rawBillImageRef,
+    billPhoto,
+    photoRef,
+    vatPaid,
+    paidFromTill,
+    cashPayoutAmount,
+    recordedBy = 'Manager',
+    shiftId = null
+  } = body;
+
+  const blindMode = Boolean(blindReceiving ?? rawBlindMode);
+
+  const receiptPhotoUrl = rawReceiptPhotoUrl || body.billPhotoUrl || null;
+  const billImageRef = rawBillImageRef || photoRef || billPhoto || null;
 
   try {
     // 1. Fetch the in-transit purchase order
@@ -416,13 +463,58 @@ const handleReceivePO = async (request, reply) => {
       return reply.code(400).send({ error: 'Order is not in transit or invalid.' });
     }
 
+    const originalItems = typeof po.itemsJson === 'string' ? JSON.parse(po.itemsJson) : (po.itemsJson || []);
+    const origById = new Map();
+    for (const oi of originalItems) {
+      if (oi?.id) origById.set(String(oi.id), oi);
+      if (oi?.barcode) origById.set(String(oi.barcode), oi);
+    }
+
     const itemsToProcess = Array.isArray(receivedItems) && receivedItems.length > 0
       ? receivedItems
-      : (typeof po.itemsJson === 'string' ? JSON.parse(po.itemsJson) : (po.itemsJson || []));
+      : originalItems;
 
-    // 2. Perform the restock inside a SQLite transaction with atomic increments
+    const normalizedItems = [];
+    const shortItems = [];
+    let totalExpected = 0;
+    let totalCounted = 0;
+
+    // 2. Perform the restock inside a SQLite transaction with atomic increments + immutable StockMovement
     await db.transaction(async (tx) => {
+      const nowIso = new Date().toISOString();
+
       for (const item of itemsToProcess) {
+        const orig = (item.id && origById.get(String(item.id))) || (item.barcode && origById.get(String(item.barcode))) || null;
+        const expectedQty = Number(item.expectedQty ?? item.expected_qty ?? orig?.reorderQuantity ?? item.reorderQuantity ?? 0);
+        const countedQty = Number(item.countedQty ?? item.counted_qty ?? item.qty ?? item.received_qty ?? expectedQty);
+        const varianceQty = Number((countedQty - expectedQty).toFixed(3));
+        const shortDelivery = varianceQty < 0;
+
+        totalExpected += expectedQty;
+        totalCounted += countedQty;
+
+        if (shortDelivery) {
+          shortItems.push({
+            id: item.id || orig?.id || null,
+            name: item.name || orig?.name || 'Item',
+            barcode: item.barcode || orig?.barcode || null,
+            expectedQty,
+            countedQty,
+            varianceQty
+          });
+        }
+
+        normalizedItems.push({
+          ...orig,
+          ...item,
+          expected_qty: expectedQty,
+          expectedQty,
+          received_qty: countedQty,
+          countedQty,
+          varianceQty,
+          shortDelivery
+        });
+
         let liveProduct = null;
         if (item.id) {
           liveProduct = await tx.orm.Product.where({ id: String(item.id) }).all().first();
@@ -431,33 +523,140 @@ const handleReceivePO = async (request, reply) => {
           liveProduct = await tx.orm.Product.where({ barcode: String(item.barcode) }).all().first();
         }
 
-        if (liveProduct) {
-          const qtyToAdd = Number(item.qty !== undefined ? item.qty : (item.received_qty !== undefined ? item.received_qty : (item.reorderQuantity || 0)));
-          if (qtyToAdd > 0) {
-            await tx.execute({
-              sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = ? WHERE id = ?`,
-              args: [qtyToAdd, new Date().toISOString(), liveProduct.id]
-            });
-            console.log(`📦 Restocked ${liveProduct.name} (${liveProduct.id}): +${qtyToAdd}`);
-          }
+        if (liveProduct && countedQty > 0) {
+          const beforeQty = Number(liveProduct.stockQuantity || 0);
+          const afterQty = Number((beforeQty + countedQty).toFixed(3));
+          await tx.execute({
+            sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = ? WHERE id = ?`,
+            args: [countedQty, nowIso, liveProduct.id]
+          });
+          await recordStockMovement(tx, {
+            tenantId: liveProduct.tenantId || po.tenantId || 'tenant_1',
+            productId: liveProduct.id,
+            deltaQty: countedQty,
+            balanceBefore: beforeQty,
+            balanceAfter: afterQty,
+            reasonCode: 'RECEIVE',
+            refType: 'PURCHASE_ORDER',
+            refId: id,
+            actorId: recordedBy,
+            createdAt: nowIso
+          });
+          console.log(`📦 Restocked ${liveProduct.name} (${liveProduct.id}): +${countedQty} (expected: ${expectedQty}, variance: ${varianceQty})`);
         }
       }
 
-      // 3. Mark the PO as officially Received
-      await tx.orm.PurchaseOrder.where({ id }).update({
+      const totalVariance = Number((totalCounted - totalExpected).toFixed(3));
+      const varianceSummary = {
+        blindMode: Boolean(blindMode),
+        totalExpected: Number(totalExpected.toFixed(3)),
+        totalCounted: Number(totalCounted.toFixed(3)),
+        totalVariance,
+        hasShortDelivery: shortItems.length > 0,
+        shortItems,
+        notes: varianceNotes ? String(varianceNotes).trim() : null,
+        auditedAt: nowIso
+      };
+
+      const poUpdate = {
         status: 'RECEIVED',
-        itemsJson: typeof itemsToProcess === 'string' ? itemsToProcess : JSON.stringify(itemsToProcess)
-      });
+        itemsJson: JSON.stringify(normalizedItems),
+        receivedAt: nowIso,
+        blindReceiving: blindMode ? 1 : 0,
+        varianceJson: JSON.stringify(varianceSummary),
+        hasShortDelivery: shortItems.length > 0 ? 1 : 0,
+        ...(vatPaid !== undefined ? { vatPaid: Number(Number(vatPaid || 0).toFixed(3)) } : {}),
+        ...(receiptPhotoUrl ? { receiptPhotoUrl: String(receiptPhotoUrl) } : {}),
+        ...(billImageRef ? { billImageRef: String(billImageRef) } : {})
+      };
+
+      await tx.orm.PurchaseOrder.where({ id }).update(poUpdate);
+
+      // Optional COD van payout from till drawer linked directly to this delivery
+      const payoutAmt = Number(cashPayoutAmount || 0);
+      if ((paidFromTill || payoutAmt > 0) && payoutAmt > 0) {
+        const expVat = Number(Number(vatPaid || 0).toFixed(3));
+        await tx.orm.Expense.create({
+          id: crypto.randomUUID(),
+          tenantId: po.tenantId || 'tenant_1',
+          type: 'BUSINESS',
+          category: 'SUPPLIER',
+          amount: Number(payoutAmt.toFixed(3)),
+          vatPaid: expVat,
+          description: `Van Cash Payout on PO #${id.slice(0, 8)} (${po.supplierName})`,
+          recordedBy,
+          receiptPhotoUrl,
+          billImageRef,
+          supplierName: po.supplierName,
+          poId: id,
+          shiftId,
+          createdAt: nowIso
+        });
+      }
     });
 
-    console.log(`✅ Purchase Order ${id} received and marked as RECEIVED.`);
-    return { success: true, message: 'Inventory updated successfully.' };
+    const totalVariance = Number((totalCounted - totalExpected).toFixed(3));
+    const varianceSummary = {
+      blindMode: Boolean(blindMode),
+      totalExpected: Number(totalExpected.toFixed(3)),
+      totalCounted: Number(totalCounted.toFixed(3)),
+      totalVariance,
+      hasShortDelivery: shortItems.length > 0,
+      shortItems
+    };
+
+    console.log(`✅ Purchase Order ${id} received and marked as RECEIVED (short items: ${shortItems.length}).`);
+    return {
+      success: true,
+      message: shortItems.length > 0
+        ? `Inventory updated with ${shortItems.length} short-delivery variance alert(s).`
+        : 'Inventory updated successfully.',
+      varianceSummary,
+      receiptPhotoUrl,
+      billImageRef
+    };
   } catch (error) {
     fastify.log.error(error);
     return reply.status(500).send({ error: 'Failed to receive delivery', details: error.message });
   }
 };
 fastify.post('/api/purchase-orders/:id/receive', { preHandler: managerAuth }, handleReceivePO);
+
+// Van Driver Till Cash Payout w/ Bill Photo & Input VAT
+fastify.post('/api/procurement/van-payout', { preHandler: posOrManagerAuth }, async (request, reply) => {
+  const body = request.body || {};
+  const amount = parseFloat(body.amount);
+  if (isNaN(amount) || amount <= 0) {
+    return reply.status(400).send({ success: false, error: 'Valid payout amount is required' });
+  }
+  const vatPaid = Math.max(0, Number(body.vatPaid || 0));
+  const receiptPhotoUrl = body.receiptPhotoUrl || body.billPhotoUrl || null;
+  const billImageRef = body.billImageRef || body.photoRef || body.billPhoto || null;
+  const expense = {
+    id: crypto.randomUUID(),
+    tenantId: body.tenantId || 'tenant_1',
+    type: 'BUSINESS',
+    category: body.category || 'SUPPLIER',
+    amount: Number(amount.toFixed(3)),
+    vatPaid: Number(vatPaid.toFixed(3)),
+    description: body.description ? String(body.description).trim() : (body.supplierName ? `Paid Van Driver: ${body.supplierName}` : 'Paid Van Driver'),
+    recordedBy: body.recordedBy || 'Cashier',
+    receiptPhotoUrl: receiptPhotoUrl ? String(receiptPhotoUrl) : null,
+    billImageRef: billImageRef ? String(billImageRef) : null,
+    supplierName: body.supplierName ? String(body.supplierName).trim() : null,
+    poId: body.poId ? String(body.poId).trim() : null,
+    shiftId: body.shiftId ? String(body.shiftId).trim() : null,
+    createdAt: new Date().toISOString()
+  };
+
+  try {
+    await db.orm.Expense.create(expense);
+    return { success: true, expense, message: 'Van payout recorded with bill metadata.' };
+  } catch (err) {
+    fastify.log.error(err);
+    return reply.status(500).send({ success: false, error: 'Failed to record van payout', details: err.message });
+  }
+});
 
 // Seed helper for instant front-counter receiving testing
 fastify.post('/api/purchase-orders/seed-transit', async (request, reply) => {
@@ -485,7 +684,7 @@ fastify.post('/api/purchase-orders/seed-transit', async (request, reply) => {
 });
 
   // 6. Predictive Auto-Replenishment Engine (7-Day Sales Velocity + Lead Time + ROP)
-  fastify.get('/api/procurement/auto-reorder', async (request, reply) => {
+  fastify.get('/api/procurement/auto-reorder', { preHandler: requireEntitlement('predictiveRestockAndReceiving', 'Plan 3 — Auto-Pilot (BD 69/mo)') }, async (request, reply) => {
     try {
       const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -661,7 +860,7 @@ fastify.post('/api/purchase-orders/seed-transit', async (request, reply) => {
   });
 
   // Convert auto-reorder supplier draft into official PurchaseOrder in DB - Protected by Manager Auth
-  fastify.post('/api/procurement/auto-reorder/create-po', { preHandler: managerAuth }, async (request, reply) => {
+  fastify.post('/api/procurement/auto-reorder/create-po', { preHandler: [managerAuth, requireEntitlement('predictiveRestockAndReceiving', 'Plan 3 — Auto-Pilot (BD 69/mo)')] }, async (request, reply) => {
     const { distributorId } = request.body || {};
     try {
       const autoRes = await fastify.inject({
@@ -697,8 +896,7 @@ fastify.post('/api/purchase-orders/seed-transit', async (request, reply) => {
       if (existing) {
         await db.orm.PurchaseOrder.where({ id: existing.id }).update({
           itemsJson,
-          estimatedCost: targetDraft.totalCost,
-          updatedAt: new Date()
+          estimatedCost: targetDraft.totalCost
         });
         poId = existing.id;
       } else {

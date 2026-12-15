@@ -9,15 +9,17 @@ import {
   Printer,
   X,
   Clock,
-  ShieldAlert
+  ShieldAlert,
+  ArrowLeft
 } from 'lucide-react';
 import { printKhataStatement } from '../utils/printer';
 
 interface KhataLedgerProps {
   apiBase?: string;
+  onBackToPos?: () => void;
 }
 
-export default function KhataLedger({ apiBase = 'http://localhost:3000' }: KhataLedgerProps) {
+export default function KhataLedger({ apiBase = 'http://localhost:3000', onBackToPos }: KhataLedgerProps) {
   const [customers, setCustomers] = useState<any[]>([]);
   const [agingReport, setAgingReport] = useState<any | null>(null);
   const [agingFilter, setAgingFilter] = useState<'ALL' | 'CURRENT' | 'WARNING' | 'DELINQUENT'>('ALL');
@@ -171,13 +173,24 @@ export default function KhataLedger({ apiBase = 'http://localhost:3000' }: Khata
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 max-w-7xl mx-auto">
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-3xl font-bold text-slate-800">Credit Parties (Khata)</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Store-wide credit analytics, customer statements, and live debt exposure
-          </p>
+    <div className="p-4 sm:p-6 space-y-6 animate-in fade-in duration-500 max-w-7xl mx-auto">
+      <div className="flex justify-between items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-3">
+          {onBackToPos && (
+            <button
+              type="button"
+              onClick={onBackToPos}
+              className="bg-slate-900 hover:bg-slate-800 text-white px-4 py-2 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer text-xs shrink-0"
+            >
+              <ArrowLeft size={15} /> Back to POS
+            </button>
+          )}
+          <div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">Credit Parties (Khata)</h1>
+            <p className="text-sm text-slate-500 mt-1">
+              Store-wide credit analytics, customer statements, and live debt exposure
+            </p>
+          </div>
         </div>
         <div className="flex items-center gap-3">
           <button

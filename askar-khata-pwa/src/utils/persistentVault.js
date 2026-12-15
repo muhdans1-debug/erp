@@ -1,15 +1,11 @@
 /**
- * Layali Supermarket Khata - Persistent Vault Utility
- * 
- * Solves mobile browser and PWA auto-logout issues:
- * 1. Requests OS-level persistent storage permission (navigator.storage.persist).
- * 2. Uses durable IndexedDB backing store that survives browser cache/cookie eviction.
- * 3. Implements Triple-Lock Session Synchronization:
- *    - Layer 1: Synchronous LocalStorage (instant UI boot)
- *    - Layer 2: 10-Year HTTP Cookie (cross-webview fallback)
- *    - Layer 3: Durable IndexedDB Vault (survives Safari 7-day ITP & Android storage pressure)
- * 4. Auto-heals: If any layer is cleared by browser cleanup, it re-hydrates from the remaining intact layer.
+ * Layali Supermarket Khata - 4-Layer Persistent Vault Utility
+ * 1. Synchronous LocalStorage (instant UI boot)
+ * 2. 10-Year Cookie (cross-webview fallback)
+ * 3. Durable IndexedDB Vault
+ * 4. Native Android SharedPreferences (@capacitor/preferences — survives APK updates & cache purges)
  */
+import { Preferences } from '@capacitor/preferences';
 
 const DB_NAME = 'LayaliKhataPersistentDB';
 const DB_VERSION = 1;
@@ -133,12 +129,101 @@ export async function persistCustomerSession(customerId, deviceToken = null) {
     console.warn('IndexedDB vault save error:', e);
   }
 
+  // 4. Layer 4: Native Android SharedPreferences (@capacitor/preferences)
+  try {
+    await Preferences.set({ key: 'my_khata_customer_id', value: String(customerId) });
+    if (deviceToken) {
+      await Preferences.set({ key: `khata_device_token_${customerId}`, value: String(deviceToken) });
+      await Preferences.set({ key: 'khata_device_token', value: String(deviceToken) });
+    }
+  } catch {}
+
   // Request permanent storage lock from OS
   ensurePersistentStorage().catch(() => {});
 }
 
 /**
- * Resolve customer identity across all 3 layers with Auto-Healing
+ * Resolves the highest-trust customer session token, prioritizing server-signed `khata_tok.*`
+ * over legacy browser-minted `dev_token_*` receipts and automatically restoring LocalStorage if stale.
+ */
+export async function getBestDeviceToken(customerId) {
+  const candidates = [];
+  const lsSpecific = customerId ? `khata_device_token_${customerId}` : '';
+  try {
+    if (lsSpecific) {
+      const v = localStorage.getItem(lsSpecific);
+      if (v) candidates.push(v);
+    }
+    const vGlobal = localStorage.getItem('khata_device_token');
+    if (vGlobal) candidates.push(vGlobal);
+  } catch {}
+
+  const directSigned = candidates.find((t) => String(t).startsWith('khata_tok.'));
+  if (directSigned) return directSigned;
+
+  // Check durable IndexedDB & Capacitor Preferences for an un-overwritten server-signed token
+  try {
+    if (lsSpecific) {
+      const idbTok = await getVaultItem(lsSpecific);
+      if (idbTok) candidates.push(idbTok);
+    }
+    const idbGlobal = await getVaultItem('khata_device_token');
+    if (idbGlobal) candidates.push(idbGlobal);
+  } catch {}
+
+  try {
+    if (lsSpecific) {
+      const prefSpec = await Preferences.get({ key: lsSpecific }).catch(() => ({}));
+      if (prefSpec?.value) candidates.push(prefSpec.value);
+    }
+    const prefGlobal = await Preferences.get({ key: 'khata_device_token' }).catch(() => ({}));
+    if (prefGlobal?.value) candidates.push(prefGlobal.value);
+  } catch {}
+
+  const recoveredSigned = candidates.find((t) => String(t).startsWith('khata_tok.'));
+  if (recoveredSigned) {
+    try {
+      if (lsSpecific) localStorage.setItem(lsSpecific, recoveredSigned);
+      localStorage.setItem('khata_device_token', recoveredSigned);
+    } catch {}
+    return recoveredSigned;
+  }
+
+  return candidates.find(Boolean) || '';
+}
+
+export async function persistSavedCustomerProfile({ customerId, customerName, maskedPhone } = {}) {
+  if (!customerId) return;
+  const profile = {
+    customerId: String(customerId),
+    customerName: String(customerName || 'Customer'),
+    maskedPhone: String(maskedPhone || ''),
+    savedAt: Date.now()
+  };
+  const serialized = JSON.stringify(profile);
+  try { localStorage.setItem('khata_saved_profile', serialized); } catch {}
+  try { await setVaultItem('khata_saved_profile', profile); } catch {}
+  try { await Preferences.set({ key: 'khata_saved_profile', value: serialized }); } catch {}
+}
+
+export async function getSavedCustomerProfile() {
+  try {
+    const raw = localStorage.getItem('khata_saved_profile');
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  try {
+    const { value } = await Preferences.get({ key: 'khata_saved_profile' });
+    if (value) return JSON.parse(value);
+  } catch {}
+  try {
+    const idb = await getVaultItem('khata_saved_profile');
+    if (idb && idb.customerId) return idb;
+  } catch {}
+  return null;
+}
+
+/**
+ * Resolve customer identity across all 4 layers with Auto-Healing
  */
 export async function resolveCustomerSession() {
   let customerId = null;
@@ -159,22 +244,71 @@ export async function resolveCustomerSession() {
     } catch {}
   }
 
-  // Check Layer 3: IndexedDB Vault (Survives mobile browser cache clearing)
+  // Check Layer 3: Native Android SharedPreferences
+  if (!customerId) {
+    try {
+      const { value } = await Preferences.get({ key: 'my_khata_customer_id' });
+      if (value) customerId = value;
+    } catch {}
+  }
+
+  // Check Layer 4: IndexedDB Vault
   if (!customerId) {
     try {
       customerId = await getVaultItem('my_khata_customer_id');
     } catch {}
   }
 
-  // Disallow demo/sample accounts from locking real user sessions
+  // Hydrate missing deviceToken from Native Preferences or IndexedDB into LocalStorage for instant auth headers
+  if (customerId) {
+    try {
+      const existingTok = localStorage.getItem(`khata_device_token_${customerId}`) || localStorage.getItem('khata_device_token');
+      let hydratedTok = existingTok;
+      if (!hydratedTok) {
+        const prefTok = await Preferences.get({ key: `khata_device_token_${customerId}` }).catch(() => ({}));
+        hydratedTok = prefTok?.value || await getVaultItem(`khata_device_token_${customerId}`);
+        if (hydratedTok) {
+          localStorage.setItem(`khata_device_token_${customerId}`, hydratedTok);
+          localStorage.setItem('khata_device_token', hydratedTok);
+        }
+      }
+      persistCustomerSession(customerId, hydratedTok || null).catch(() => {});
+    } catch {}
+  }
+
   if (customerId === 'CUST-8492' || customerId === 'demo' || (typeof customerId === 'string' && customerId.startsWith('demo_'))) {
     customerId = null;
   }
 
-  // Auto-heal: If found in any layer, re-write to all layers so they stay synchronized
-  if (customerId) {
-    persistCustomerSession(customerId).catch(() => {});
-  }
-
   return customerId;
+}
+
+/**
+ * Stable per-device identifier stored across LocalStorage, IndexedDB & Native Preferences
+ */
+export function getOrCreateDeviceId() {
+  const key = 'khata_device_uuid';
+  let id = '';
+  try {
+    id = localStorage.getItem(key) || '';
+    if (!id) {
+      id = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? `dev_${crypto.randomUUID().slice(0, 12)}`
+        : `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      localStorage.setItem(key, id);
+      setVaultItem(key, id).catch(() => {});
+      Preferences.set({ key, value: id }).catch(() => {});
+    }
+  } catch {
+    id = `dev_${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return id;
+}
+
+export function getDeviceLabel() {
+  if (typeof navigator === 'undefined') return 'Mobile Phone';
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) return 'Android Phone';
+  if (/iPhone|iPad/i.test(ua)) return 'iPhone / iPad';
+  return 'Mobile Browser';
 }

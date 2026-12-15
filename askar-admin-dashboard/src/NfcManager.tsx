@@ -4,12 +4,13 @@ import {
   Trash2, Copy, Check, ArrowUpDown, Plus, X, Radio, 
   ExternalLink, Banknote, BookOpen
 } from 'lucide-react';
-import { getApiBaseUrl } from './utils/apiConfig';
+import { getApiBaseUrl, getWebSocketUrl } from './utils/apiConfig';
 import { getAdminPin } from './utils/auth';
 import { AddCustomerBookBalanceModal } from './components/AddCustomerBookBalanceModal';
 
 interface NfcCardItem {
   tag_id: string;
+  id?: string;
   card_type: 'PERSONAL' | 'MESS' | 'DUAL';
   customer_id?: string;
   mess_id?: string;
@@ -181,7 +182,7 @@ export default function NfcManager({
   // 2. Fetch Customer Directory for Assignment
   const loadCustomers = async () => {
     try {
-      const res = await fetch(`${apiBase}/khata/ledger?sort=alpha`, {
+      const res = await fetch(`${apiBase}/api/khata/ledger?sort=alpha`, {
         headers: getHeaders()
       });
       if (res.ok) {
@@ -294,16 +295,9 @@ export default function NfcManager({
     const connectWebSocket = () => {
       if (unmounted) return;
       try {
-        let bridgeHost = '127.0.0.1';
-        if (apiBase && !apiBase.includes('localhost') && !apiBase.includes('127.0.0.1')) {
-          try {
-            const u = new URL(apiBase.startsWith('http') ? apiBase : `http://${apiBase}`);
-            if (u.hostname) bridgeHost = u.hostname;
-          } catch {}
-        } else if (window.location.hostname && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
-          bridgeHost = window.location.hostname;
-        }
-        ws = new WebSocket(`ws://${bridgeHost}:3000/ws`);
+        const wsTarget = getWebSocketUrl(apiBase);
+        if (!wsTarget) return;
+        ws = new WebSocket(wsTarget);
         ws.onopen = () => {
           setIsBridgeConnected(true);
           wsRef.current = ws;
@@ -2244,7 +2238,7 @@ export default function NfcManager({
           onClose={() => setSelectedBookBalanceCustomer(null)}
           onSuccess={(updatedCustomer) => {
             setSelectedBookBalanceCustomer(null);
-            fetchRegisteredCards();
+            loadCardsData();
             showNotification('success', `Added book balance to ${updatedCustomer.name || selectedBookBalanceCustomer.name}`);
           }}
         />

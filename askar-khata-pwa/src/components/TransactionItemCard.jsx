@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
-import { 
-  ChevronDown, 
-  ShoppingBag, 
-  ArrowDownLeft, 
-  ArrowUpRight, 
-  Receipt, 
-  Share2, 
-  Calendar, 
-  Clock, 
-  CheckCircle2, 
-  ShieldCheck, 
-  Tag, 
+import { formatPaymentChannelLabel } from '../utils/cardGestures';
+import {
+  ChevronDown,
+  ShoppingBag,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Receipt,
+  Share2,
+  Calendar,
+  Clock,
+  CheckCircle2,
+  ShieldCheck,
+  Tag,
   FileText,
   Sparkles,
   ExternalLink,
@@ -18,6 +19,8 @@ import {
   CreditCard,
   BookOpen
 } from 'lucide-react';
+import { resilientApiFetch } from '../utils/apiConfig';
+import { getMessRowAmounts } from '../utils/walletCards';
 
 export default function TransactionItemCard({
   tx,
@@ -31,25 +34,26 @@ export default function TransactionItemCard({
   const [invoiceDetails, setInvoiceDetails] = useState(null);
 
   const amt = Number(tx.amount || 0);
+  const {
+    isDeposit: isDepositFromHelper,
+    isPayment: isPaymentFromHelper,
+    isMessSplit,
+    hasDualMessAmounts,
+    fullBasketBill: baseFullBasketBill,
+    memberShareBill,
+    memberCount
+  } = getMessRowAmounts(tx);
   const isDepositDeferred = tx.type === 'DEPOSIT_DEFERRED' || tx.subledger_type === 'DEPOSIT_DEFERRED';
   const isDepositHeld = tx.type === 'CARD_DEPOSIT' || tx.type === 'DEPOSIT_COLLECTED' || tx.subledger_type === 'DEPOSIT';
-  const isDepositTx = isDepositDeferred || isDepositHeld;
-  const isCreditTx = !isDepositTx && ((tx.type || '').toUpperCase().includes('SETTLE') || 
-                     (tx.type || '').toUpperCase().includes('PAY') || 
-                     amt < 0);
+  const isDepositTx = isDepositDeferred || isDepositHeld || isDepositFromHelper;
+  const isCreditTx = !isDepositTx && (isPaymentFromHelper || (tx.type || '').toUpperCase().includes('SETTLE') ||
+    (tx.type || '').toUpperCase().includes('PAY') ||
+    amt < 0);
   const isOpeningBalance = !isDepositTx && (tx.type || '').toUpperCase().includes('OPENING');
   const isDepartureAbsorption = tx.type === 'MESS_REALLOCATION' || (tx.reference || '').includes('Departure Share');
   const isDepartureOffset = tx.type === 'MESS_DEPARTURE_OFFSET' || (tx.reference || '').includes('Departure Clearance');
-  const isMessSplit = !isDepositTx && !isDepartureAbsorption && !isDepartureOffset && Boolean(
-    tx.subledger_type === 'MESS_SHARE' ||
-    tx.mess_id || 
-    tx.is_mess_split ||
-    tx.group_total ||
-    tx.category === 'MESS_SPLIT' || 
-    (tx.reference && tx.reference.toLowerCase().includes('mess split'))
-  );
-  const fullBasketBill = Number(tx.bill_total || tx.group_total || invoiceDetails?.total || Math.abs(amt));
-  const memberShareBill = Number(tx.split_share !== null && tx.split_share !== undefined ? tx.split_share : Math.abs(amt));
+  const fullBasketBill = invoiceDetails?.total ? Number(invoiceDetails.total) : baseFullBasketBill;
+  const showDualMessStatement = hasDualMessAmounts || (!isDepositTx && !isCreditTx && isMessSplit && fullBasketBill > memberShareBill + 0.005);
 
   let messRoomName = tx.messName || null;
   let shopperName = null;
@@ -103,12 +107,12 @@ export default function TransactionItemCard({
           totalVat: (Math.abs(amt) - (Math.abs(amt) / 1.10)).toFixed(3),
           items: tx.items,
           createdAt: tx.timestamp || tx.created_at,
-          paymentType: 'STORE CREDIT (KHATA)'
+          paymentType: 'STORE MEMBER TAB (KHATA)'
         });
       } else if (invoiceNo) {
         try {
           setLoadingItems(true);
-          const res = await fetch(`/api/invoice/${encodeURIComponent(invoiceNo)}`);
+          const res = await resilientApiFetch(`/api/invoice/${encodeURIComponent(invoiceNo)}`);
           if (res.ok) {
             const data = await res.json();
             if (data.success && (data.invoice || data.sale)) {
@@ -127,11 +131,11 @@ export default function TransactionItemCard({
   const handleShareWhatsApp = (e) => {
     e.stopPropagation();
     const items = invoiceDetails?.items || tx.items || [];
-    let itemsText = items.map((it, idx) => 
+    let itemsText = items.map((it, idx) =>
       `${idx + 1}. ${it.name} (x${it.quantity || it.qty || 1}) - BHD ${Number(it.total || (Number(it.price || 0) * Number(it.quantity || 1))).toFixed(3)}`
     ).join('\n');
 
-    const msg = 
+    const msg =
       `*LAYALI SUPERMARKET RECEIPT*\n` +
       `Invoice #: ${invoiceNo}\n` +
       `Date: ${dateText} ${timeText}\n` +
@@ -153,7 +157,6 @@ export default function TransactionItemCard({
     if (isDepositTx) return lang === 'ar' ? 'تأمين البطاقة الذكية' : 'Card Security Deposit';
     if (isMessSplit) return `Mess Split • ${messRoomName || 'Room Share'}`;
     if (isCreditTx) {
-      if (tx.reference?.includes('BenefitPay') || tx.reference?.includes('Fawri')) return 'BenefitPay Fawri+';
       if (tx.reference?.includes('Cash')) return 'Cash Settle';
       return 'Payment Received';
     }
@@ -162,31 +165,29 @@ export default function TransactionItemCard({
   };
 
   return (
-    <div className={`rounded-2xl border text-xs font-mono transition-all overflow-hidden shadow-xs ${
-      highlighted 
-        ? 'bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/50 shadow-lg shadow-emerald-500/20' 
-        : 'bg-slate-900/90 hover:bg-slate-900 border-slate-800'
-    }`}>
+    <div className={`rounded-2xl border text-xs font-mono transition-all overflow-hidden shadow-xs ${highlighted
+      ? 'bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/50 shadow-lg shadow-emerald-500/20'
+      : 'bg-slate-900/90 hover:bg-slate-900 border-slate-800'
+      }`}>
       {/* Clickable Header Row */}
-      <div 
+      <div
         onClick={handleToggle}
         className="p-3.5 flex items-start justify-between gap-2.5 cursor-pointer select-none active:bg-slate-850"
       >
         {/* Left: Icon, Title & Date */}
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
-          <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
-            isDepositTx
-              ? isDepositDeferred
-                ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-                : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-              : isCreditTx 
-              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' 
-              : isOpeningBalance
+          <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${isDepositTx
+            ? isDepositDeferred
               ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-              : isMessSplit
-              ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30'
-              : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-          }`}>
+              : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+            : isCreditTx
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+              : isOpeningBalance
+                ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
+                : isMessSplit
+                  ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/30'
+                  : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+            }`}>
             {isDepositTx ? (
               <ShieldCheck className={`w-4 h-4 ${isDepositDeferred ? 'text-amber-400' : 'text-emerald-400'}`} />
             ) : isCreditTx ? (
@@ -279,13 +280,13 @@ export default function TransactionItemCard({
         {/* Right: Amount, Running Balance & Expand Indicator */}
         <div className="text-right shrink-0 flex items-center gap-2">
           <div>
-            {isMessSplit && fullBasketBill > memberShareBill ? (
+            {showDualMessStatement ? (
               <>
-                <span className="font-black text-xs block text-amber-400 font-mono">
-                  +{currency} {memberShareBill.toFixed(3)}
+                <span className="font-black text-xs block text-white font-mono">
+                  Bill {currency} {fullBasketBill.toFixed(3)}
                 </span>
-                <span className="text-[9px] text-slate-400 font-mono block">
-                  ({(tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))) > 1 ? `1/${tx.member_count || Math.round(fullBasketBill / Math.max(0.001, memberShareBill))} of ` : ''}{currency} {fullBasketBill.toFixed(3)})
+                <span className="text-[10px] font-bold text-amber-400 font-mono block">
+                  {memberCount > 1 ? `Your Split (1/${memberCount}): ` : 'Your Split: '}+{currency} {memberShareBill.toFixed(3)}
                 </span>
               </>
             ) : (
@@ -323,9 +324,9 @@ export default function TransactionItemCard({
                   <span className="font-bold text-white font-mono">{currency} {formattedAmt}</span>
                 </div>
                 <p className="text-[11px] text-slate-400 font-sans leading-relaxed pt-1 border-t border-slate-800/80">
-                  {isDepositDeferred 
-                    ? 'Card deposit deferred to customer payday. Excluded from grocery running credit balance.'
-                    : 'Physical card security deposit collected and held in custodial trust. Excluded from grocery running credit balance.'}
+                  {isDepositDeferred
+                    ? 'Card deposit scheduled for monthly settlement. Excluded from grocery tab balance.'
+                    : 'Physical card security deposit collected and held in store trust. Excluded from grocery tab balance.'}
                 </p>
               </div>
             </div>
@@ -346,8 +347,8 @@ export default function TransactionItemCard({
                     </div>
                   </div>
                   <div className="text-right">
-                    <span className="text-slate-400 text-[10px] block">Basket: {currency} {fullBasketBill.toFixed(3)}</span>
-                    <span className="text-amber-400 font-bold font-mono text-xs">Your Share: +{currency} {memberShareBill.toFixed(3)}</span>
+                    <span className="text-white font-black text-xs block">Total Bill: {currency} {fullBasketBill.toFixed(3)}</span>
+                    <span className="text-amber-400 font-bold font-mono text-[11px]">Your Split: +{currency} {memberShareBill.toFixed(3)}</span>
                   </div>
                 </div>
               )}
@@ -379,7 +380,7 @@ export default function TransactionItemCard({
                         const isWeighed = Boolean(item.is_weighed_item);
 
                         return (
-                          <div 
+                          <div
                             key={item.id || idx}
                             className="p-2 rounded-xl bg-slate-900 border border-slate-800/80 flex items-start justify-between gap-2"
                           >
@@ -445,7 +446,7 @@ export default function TransactionItemCard({
                               total: Math.abs(amt)
                             }],
                             createdAt: tx.timestamp || tx.created_at,
-                            paymentType: 'STORE CREDIT (KHATA)'
+                            paymentType: 'STORE MEMBER TAB (KHATA)'
                           });
                         }
                       }}
@@ -485,7 +486,7 @@ export default function TransactionItemCard({
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Payment Channel</span>
                   <span className="font-bold text-emerald-400 font-sans">
-                    {tx.channel || (tx.reference && tx.reference.startsWith('BP-') ? 'BenefitPay Fawri+' : 'Store Counter Settlement')}
+                    {formatPaymentChannelLabel(tx.channel || (tx.reference?.startsWith('BP-') ? 'Store Counter Settlement' : ''), 'Store Counter Settlement')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

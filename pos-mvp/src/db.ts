@@ -2,7 +2,7 @@
 // Supports both Node.js (local.db file replica) and Browser (Local Sunmi Chip Bridge + 0ms Cache + Turso Sync)
 
 import { createClient } from '@libsql/client';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, DEFAULT_EDGE_HOST } from './utils/apiConfig';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, DEFAULT_EDGE_HOST, filterIsolatedApiCandidates, getStoreScopedCacheKey } from './utils/apiConfig';
 
 export interface DbExecuteResult {
   columns?: string[];
@@ -38,13 +38,13 @@ const isBrowser = typeof window !== 'undefined';
 export const getCachedProducts = (): any[] => {
   if (!isBrowser) return [];
   try {
-    const raw = localStorage.getItem('askar_local_db_cache_Product');
+    const raw = localStorage.getItem(getStoreScopedCacheKey('askar_local_db_cache_Product'));
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
     // Fallback to general catalog cache if present
-    const catRaw = localStorage.getItem('askar_catalog_cache');
+    const catRaw = localStorage.getItem(getStoreScopedCacheKey('askar_catalog_cache'));
     if (catRaw) {
       const parsedCat = JSON.parse(catRaw);
       const data = Array.isArray(parsedCat) ? parsedCat : parsedCat?.data;
@@ -157,15 +157,15 @@ export const db: LibsqlDatabase = {
       } catch {}
 
       try {
-        const host = (window && window.location && window.location.hostname) || '192.168.8.7';
-        const candidateBases = [
+        const host = (window && window.location && window.location.hostname) || '192.168.8.45';
+        const candidateBases = filterIsolatedApiCandidates([
           getApiBaseUrl(),
           DEFAULT_EDGE_API_URL,
           localStorage.getItem('master_server_url'),
-          'http://192.168.8.7:3000',
+          'http://192.168.8.45:3000',
           `http://${host}:3000`,
           'http://localhost:3000'
-        ].filter(Boolean);
+        ]);
 
         for (const base of candidateBases) {
           try {
@@ -203,14 +203,14 @@ export const db: LibsqlDatabase = {
     const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
     const host = (isBrowser && window.location.hostname) || (isAndroid ? DEFAULT_EDGE_HOST : 'localhost');
     const masterBase = customBase || (isBrowser && getApiBaseUrl()) || DEFAULT_EDGE_API_URL;
-    const endpoints = [
+    const endpoints = filterIsolatedApiCandidates([
       DEFAULT_EDGE_API_URL,
       masterBase,
-      `http://${host}:3000`, 
-      'http://localhost:3000', 
+      `http://${host}:3000`,
+      'http://localhost:3000',
       'http://127.0.0.1:3000',
-      'http://192.168.8.7:3000'
-    ].filter((v, i, a) => Boolean(v) && !v?.includes('192.168.8.20') && a.indexOf(v) === i);
+      'http://192.168.8.45:3000'
+    ].filter((v) => !v?.includes('192.168.8.20')));
 
     for (const base of endpoints) {
       try {

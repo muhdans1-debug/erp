@@ -3,29 +3,55 @@ import bcrypt from 'bcrypt';
 import { db } from '../db.js';
 import { getAllCustomersWithBalances, getCustomerWithBalanceById, fetchMessGroupDetails, syncCustomerMessMemberships } from './khata.js';
 import { verifyManagerPin, isManagerAuthorized, isPosOrStaffAuthorized } from '../middleware/auth.js';
+import { extractCustomerLookupToken } from '../shared/scanClassifier.js';
+import {
+  enqueueLocalCounterBeacon,
+  listLocalCounterQueue,
+  updateLocalCounterBeaconState,
+  mirrorCounterStateToEdge,
+  getBridgeStatus,
+  broadcastBridgeWsEvent
+} from '../services/counterBridge.js';
 import { mirrorMessGroupToCloud, mirrorMessGroupRosterToCloud, mirrorMessCardToCloud, mirrorMessGroupTombstoneToCloud, mirrorLedgerEntryToCloud, recordOutboxEvent } from '../services/cloudSync.js';
 
 // Helper to resolve an NFC tag UID to either a DUAL (Personal + Mess), PERSONAL customer, or generic MESS group
 const resolveNfcTagDetails = async (uid) => {
   if (!uid || typeof uid !== 'string') return null;
-  let cleanInput = uid.trim();
-  // Strip URL or KHATA: prefixes if scanned from phone QR code
-  if (cleanInput.includes('/tab/')) {
-    cleanInput = cleanInput.split('/tab/')[1].split('?')[0].split('/')[0];
-  } else if (cleanInput.toUpperCase().startsWith('KHATA:')) {
-    cleanInput = cleanInput.slice(6).trim();
-  }
-  cleanInput = cleanInput.replace(/^#+|#+$/g, '');
+  const cleanInput = extractCustomerLookupToken(uid);
 
   let customer = null;
 
   // 0. Direct UUID, ID, CPR or phone lookup (Digital Khata Pass scan)
   try {
+    const digitsOnly = cleanInput.replace(/\D/g, '');
+    const withPlus973 = digitsOnly.length >= 8 ? `+973${digitsOnly.slice(-8)}` : cleanInput;
+    const withoutPlus = digitsOnly.length >= 8 ? digitsOnly.slice(-8) : cleanInput;
+
     const directRes = await db.execute({
       sql: `SELECT id FROM Customer 
-            WHERE id = ? OR phone = ? OR access_token = ? OR cpr = ?
+            WHERE id = ? 
+               OR LOWER(id) = LOWER(?)
+               OR (LENGTH(?) >= 6 AND LOWER(id) LIKE LOWER(?) || '%')
+               OR phone = ? 
+               OR phone = ?
+               OR phone = ?
+               OR (LENGTH(?) >= 8 AND phone LIKE '%' || ?)
+               OR cpr = ?
+               OR (LENGTH(?) >= 7 AND cpr LIKE '%' || ?)
+               OR access_token = ?
             LIMIT 1`,
-      args: [cleanInput, cleanInput, cleanInput, cleanInput]
+      args: [
+        cleanInput, 
+        cleanInput, 
+        cleanInput, cleanInput,
+        cleanInput, 
+        withPlus973, 
+        withoutPlus, 
+        withoutPlus, withoutPlus,
+        cleanInput,
+        digitsOnly, digitsOnly,
+        cleanInput
+      ]
     });
     if (directRes.rows?.[0]?.id) {
       customer = await getCustomerWithBalanceById(directRes.rows[0].id);
@@ -96,17 +122,16 @@ const resolveNfcTagDetails = async (uid) => {
               FROM MessMember mm
               JOIN MessGroup g ON mm.mess_id = g.id
               WHERE mm.customer_id = ? AND mm.is_active = 1
+                AND g.id NOT IN (SELECT id FROM DisbandedMessGroup)
               UNION
               SELECT g.id, g.group_name
               FROM Customer c
               JOIN MessGroup g ON c.mess_id = g.id
-              WHERE c.id = ?
-              UNION
-              SELECT DISTINCT g.id, g.group_name
-              FROM MessGroup g
-              JOIN KhataLedger kl ON kl.mess_id = g.id
-              WHERE kl.customerId = ?`,
-        args: [customer.id, customer.id, customer.id]
+              WHERE c.id = ? AND c.mess_id IS NOT NULL AND c.mess_id != ''
+                AND g.id NOT IN (SELECT id FROM DisbandedMessGroup)
+                AND NOT EXISTS (SELECT 1 FROM MessMember WHERE customer_id = c.id)
+              ORDER BY group_name ASC`,
+        args: [customer.id, customer.id]
       });
       for (const row of mRes.rows || []) {
         const d = await fetchMessGroupDetails(row.id);
@@ -296,6 +321,8 @@ fastify.post('/api/nfc/latest/clear', async () => {
 });
 
 let liveCartSnapshot = null;
+let lastLocalCartPostEpoch = 0;
+let lastEdgeMirrorFetchEpoch = 0;
 const fleetCartSnapshots = new Map(); // terminalId -> snapshot
 
 // Helper to hydrate fleetCartSnapshots from StoreSetting in SQLite/LibSQL and Edge Cloud
@@ -324,12 +351,11 @@ async function loadFleetSnapshotsFromDb() {
     }
   } catch {}
 
-  // Edge Cloud Mirroring: If no registers are locally active within 45s, mirror the live Edge API fleet
-  const hasActiveOnline = Array.from(fleetCartSnapshots.values()).some(r => {
-    const ts = r.lastSeen && Number(r.lastSeen) > 0 ? Number(r.lastSeen) : 0;
-    return ts > 0 && (now - ts) < 45000;
-  });
-  if (!hasActiveOnline) {
+  // Edge Cloud Mirroring: If no register posted directly to Lenovo LAN in the last 15s,
+  // mirror live cart state from Cloudflare Edge (throttled to at most 1 req/sec).
+  const hasRecentLocalPost = lastLocalCartPostEpoch > 0 && (now - lastLocalCartPostEpoch) < 15000;
+  if (!hasRecentLocalPost && (now - lastEdgeMirrorFetchEpoch) >= 1000) {
+    lastEdgeMirrorFetchEpoch = now;
     try {
       const edgeRes = await fetch('https://askar-edge-api.layali-askar-pos.workers.dev/api/register/cart/live', {
         signal: AbortSignal.timeout(2000)
@@ -415,6 +441,7 @@ fastify.post('/api/register/cart/live', async (request) => {
   const body = request.body || {};
   const tid = normalizeTerminal(body.terminalId || 'T1');
   const nowEpoch = Date.now();
+  lastLocalCartPostEpoch = nowEpoch;
   const nowIso = new Date().toISOString();
   const clientUuid = body.clientUuid || body.clientId || null;
 
@@ -749,6 +776,20 @@ fastify.post('/api/nfc/assign', async (request, reply) => {
         return reply.status(400).send({ success: false, error: 'customer_id is required for personal card' });
       }
 
+      const cleanNoColon = cleanTag.replace(/[:\-]/g, '');
+      // Atomically clear this card UID from any previous holder so duplicate-card deadlocks never occur
+      await db.execute({
+        sql: `UPDATE Customer
+              SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL
+              WHERE id != ?
+                AND (UPPER(COALESCE(cardUid, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfcCardId, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfc_card_id, '')) = ?)`,
+        args: [customer_id, cleanTag, cleanNoColon, cleanTag, cleanNoColon, cleanTag]
+      }).catch(() => {});
+
       await db.orm.Customer.where({ id: customer_id }).update({ cardUid: cleanTag });
       try {
         await db.execute({
@@ -839,41 +880,314 @@ fastify.post('/api/nfc/unlink', async (request, reply) => {
   }
 });
 
+// Helper: Inspect current physical NFC card binding status (includes inactive/deleted holders)
+const inspectNfcCardState = async (rawUid) => {
+  const cleanUid = String(rawUid || '').trim().toUpperCase();
+  const cleanNoColon = cleanUid.replace(/[:\-]/g, '');
+
+  const nfcRes = await db.execute({
+    sql: `SELECT tag_id, card_type, customer_id, mess_id, createdAt
+          FROM NfcCard
+          WHERE UPPER(tag_id) = ? OR REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?
+          LIMIT 1`,
+    args: [cleanUid, cleanNoColon]
+  }).catch(() => ({ rows: [] }));
+  const nfcRow = nfcRes.rows?.[0] || null;
+
+  const custRes = await db.execute({
+    sql: `SELECT id, name, phone, is_active, cardUid, nfcCardId, nfc_card_id, mess_id,
+                 COALESCE(card_deposit_amount, 0) AS card_deposit_amount,
+                 COALESCE(card_deposit_status, 'NONE') AS card_deposit_status
+          FROM Customer
+          WHERE UPPER(COALESCE(cardUid, '')) = ?
+             OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+             OR UPPER(COALESCE(nfcCardId, '')) = ?
+             OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+             OR UPPER(COALESCE(nfc_card_id, '')) = ?
+             OR (? IS NOT NULL AND id = ?)
+          LIMIT 1`,
+    args: [cleanUid, cleanNoColon, cleanUid, cleanNoColon, cleanUid, nfcRow?.customer_id || null, nfcRow?.customer_id || null]
+  }).catch(() => ({ rows: [] }));
+  const custRow = custRes.rows?.[0] || null;
+
+  if (nfcRow?.card_type === 'MESS' && nfcRow?.mess_id && !custRow) {
+    const messDetails = await fetchMessGroupDetails(nfcRow.mess_id).catch(() => null);
+    return {
+      status: 'BOUND_MESS',
+      tag_id: cleanUid,
+      requiresManagerPin: true,
+      holder: {
+        id: nfcRow.mess_id,
+        name: messDetails?.group_name || nfcRow.mess_id,
+        cardType: 'MESS',
+        isActive: true,
+        currentBalance: Number(messDetails?.totalBalance || 0),
+        memberCount: Number(messDetails?.memberCount || 0),
+        cardDepositAmount: 0,
+        cardDepositStatus: 'NONE'
+      }
+    };
+  }
+
+  if (custRow) {
+    const balRes = await db.execute({
+      sql: `SELECT COALESCE(SUM(amount), 0) AS bal FROM KhataLedger WHERE customerId = ?`,
+      args: [custRow.id]
+    }).catch(() => ({ rows: [{ bal: 0 }] }));
+    const currentBalance = Number(balRes.rows?.[0]?.bal || 0);
+    const isActive = custRow.is_active === undefined || custRow.is_active === null || Number(custRow.is_active) === 1;
+    const depAmt = Number(custRow.card_deposit_amount || 0);
+    const depStatus = String(custRow.card_deposit_status || 'NONE').toUpperCase();
+    const requiresManagerPin = Boolean(isActive && (Math.abs(currentBalance) > 0.001 || depStatus === 'HELD'));
+
+    return {
+      status: isActive ? 'BOUND_PERSONAL' : 'BOUND_INACTIVE',
+      tag_id: cleanUid,
+      requiresManagerPin,
+      holder: {
+        id: custRow.id,
+        name: custRow.name,
+        phone: custRow.phone || null,
+        cardType: 'PERSONAL',
+        isActive,
+        currentBalance,
+        cardDepositAmount: depAmt,
+        cardDepositStatus: depStatus,
+        messId: custRow.mess_id || null
+      }
+    };
+  }
+
+  return {
+    status: 'AVAILABLE',
+    tag_id: cleanUid,
+    requiresManagerPin: false,
+    holder: null
+  };
+};
+
+// GET /api/nfc/inspect/:uid - Inspect current card assignment, debt & deposit status before bind/rebind
+fastify.get('/api/nfc/inspect/:uid', async (request, reply) => {
+  try {
+    const { uid } = request.params || {};
+    if (!uid || !String(uid).trim()) {
+      return reply.status(400).send({ success: false, error: 'Card UID is required' });
+    }
+    const info = await inspectNfcCardState(uid);
+    return { success: true, ...info };
+  } catch (err) {
+    fastify.log.error(err);
+    return reply.status(500).send({ success: false, error: 'Failed to inspect card', details: err?.message });
+  }
+});
+
+// POST /api/nfc/rebind - Atomic Card Unbind or Account-to-Account Transfer with Debt/Deposit Safety Gate
+fastify.post('/api/nfc/rebind', async (request, reply) => {
+  try {
+    const posAuth = await isPosOrStaffAuthorized(request);
+    const mgrAuth = await isManagerAuthorized(request);
+    if (!posAuth.authorized && !mgrAuth.authorized) {
+      return reply.code(401).send({ success: false, error: 'POS or Manager authorization required.' });
+    }
+
+    const body = request.body || {};
+    const cleanUid = String(body.tag_id || body.cardUid || '').trim().toUpperCase();
+    const action = String(body.action || 'REBIND').trim().toUpperCase();
+    const targetCustomerId = body.targetCustomerId ? String(body.targetCustomerId).trim() : null;
+    const forceTransfer = Boolean(body.forceTransfer);
+    const reason = String(body.reason || '').trim() || (action === 'UNBIND' ? 'Card released at counter' : 'Card transferred to new holder');
+
+    if (!cleanUid) {
+      return reply.status(400).send({ success: false, error: 'tag_id is required' });
+    }
+    if (action !== 'UNBIND' && action !== 'REBIND') {
+      return reply.status(400).send({ success: false, error: 'action must be UNBIND or REBIND' });
+    }
+    if (action === 'REBIND' && !targetCustomerId) {
+      return reply.status(400).send({ success: false, error: 'targetCustomerId is required for REBIND' });
+    }
+
+    const currentState = await inspectNfcCardState(cleanUid);
+    const oldHolder = currentState.holder;
+    const isSameHolder = action === 'REBIND' && oldHolder?.id && oldHolder.id === targetCustomerId;
+
+    // Enforce Manager PIN ONLY when previous holder is active and has non-zero balance or held deposit (or Mess card)
+    if (!isSameHolder && currentState.requiresManagerPin && !mgrAuth.authorized) {
+      return reply.code(403).send({
+        success: false,
+        requiresManagerPin: true,
+        code: 'MANAGER_PIN_REQUIRED',
+        error: `Manager PIN required: card currently belongs to ${oldHolder?.name || 'another holder'} with active balance or held deposit.`,
+        holder: oldHolder
+      });
+    }
+
+    if (!isSameHolder && action === 'REBIND' && oldHolder?.isActive && Math.abs(Number(oldHolder.currentBalance || 0)) > 0.001 && !forceTransfer) {
+      return reply.code(409).send({
+        success: false,
+        requiresManagerPin: true,
+        code: 'CONFIRM_DEBT_TRANSFER',
+        error: `${oldHolder.name} still owes BD ${Number(oldHolder.currentBalance).toFixed(3)}. Confirm transfer to move card (old debt stays on ${oldHolder.name}).`,
+        holder: oldHolder
+      });
+    }
+
+    const cleanNoColon = cleanUid.replace(/[:\-]/g, '');
+    let targetCustomer = null;
+    if (action === 'REBIND') {
+      const tRes = await db.execute({ sql: `SELECT id, name, mess_id FROM Customer WHERE id = ? LIMIT 1`, args: [targetCustomerId] });
+      if (!tRes.rows || tRes.rows.length === 0) {
+        return reply.status(404).send({ success: false, error: 'Target customer not found' });
+      }
+      targetCustomer = tRes.rows[0];
+    }
+
+    await db.transaction(async (tx) => {
+      // 1. Clear card UID from all previous customer rows
+      await tx.execute({
+        sql: `UPDATE Customer
+              SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL
+              WHERE UPPER(COALESCE(cardUid, '')) = ?
+                 OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                 OR UPPER(COALESCE(nfcCardId, '')) = ?
+                 OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                 OR UPPER(COALESCE(nfc_card_id, '')) = ?`,
+        args: [cleanUid, cleanNoColon, cleanUid, cleanNoColon, cleanUid]
+      });
+
+      // 2. Clean NfcCard registry
+      await tx.execute({
+        sql: `DELETE FROM NfcCard
+              WHERE UPPER(tag_id) = ? OR REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?`,
+        args: [cleanUid, cleanNoColon]
+      });
+
+      // 3. Bind to target customer if REBIND
+      if (action === 'REBIND' && targetCustomerId) {
+        await tx.execute({
+          sql: `UPDATE Customer SET cardUid = ?, nfcCardId = ?, nfc_card_id = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+          args: [cleanUid, cleanUid, cleanUid, targetCustomerId]
+        });
+
+        const depRaw = body.depositAmount !== undefined ? Number(body.depositAmount) : undefined;
+        if (depRaw !== undefined && !Number.isNaN(depRaw) && depRaw >= 0) {
+          const depMode = String(body.depositPaymentMode || 'DEFERRED_PAYDAY').toUpperCase();
+          const depStatus = depRaw > 0 ? (depMode === 'DEFERRED_PAYDAY' ? 'DEFERRED_PAYDAY' : 'HELD') : 'NONE';
+          const receiptNo = depRaw > 0 ? `DEP-${Date.now().toString().slice(-6)}` : null;
+          await tx.execute({
+            sql: `UPDATE Customer
+                  SET card_deposit_amount = ?, card_deposit_status = ?, card_deposit_receipt_no = COALESCE(?, card_deposit_receipt_no),
+                      card_type = ?
+                  WHERE id = ?`,
+            args: [depRaw, depStatus, receiptNo, body.cardType || 'PHYSICAL_NFC', targetCustomerId]
+          });
+        }
+
+        await tx.execute({
+          sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
+                VALUES (?, 'PERSONAL', ?, ?, datetime('now'))`,
+          args: [cleanUid, targetCustomerId, targetCustomer?.mess_id || null]
+        });
+      }
+
+      // 4. Write immutable SecurityAuditLog event
+      await tx.execute({
+        sql: `INSERT INTO SecurityAuditLog (id, eventType, actorId, targetId, detailsJson, createdAt)
+              VALUES (?, ?, ?, ?, ?, datetime('now'))`,
+        args: [
+          `sec_${crypto.randomUUID()}`,
+          action === 'UNBIND' ? 'CARD_UNBOUND' : 'CARD_REBOUND',
+          mgrAuth.employee?.id || posAuth.employee?.id || 'COUNTER',
+          targetCustomerId || oldHolder?.id || cleanUid,
+          JSON.stringify({
+            tagId: cleanUid,
+            action,
+            previousHolderId: oldHolder?.id || null,
+            previousHolderName: oldHolder?.name || null,
+            previousBalance: oldHolder?.currentBalance ?? 0,
+            newCustomerId: targetCustomerId,
+            reason
+          })
+        ]
+      }).catch(() => {});
+    });
+
+    const updatedCustomer = action === 'REBIND' && targetCustomerId
+      ? await getCustomerWithBalanceById(targetCustomerId).catch(() => null)
+      : null;
+
+    // Broadcast instant update across counter WebSocket bus
+    if (fastify.websocketServer?.clients) {
+      const eventPayload = JSON.stringify({
+        type: 'NFC_ASSIGNED',
+        payload: {
+          tag_id: action === 'REBIND' ? cleanUid : null,
+          action,
+          previous_holder_id: oldHolder?.id || null,
+          customer: updatedCustomer,
+          assignedAt: new Date().toISOString()
+        }
+      });
+      fastify.websocketServer.clients.forEach((client) => {
+        if (client.readyState === 1) client.send(eventPayload);
+      });
+    }
+
+    await recordOutboxEvent(db, 'CARD_REBOUND', targetCustomerId || cleanUid, {
+      tag_id: cleanUid,
+      action,
+      previousHolderId: oldHolder?.id || null,
+      targetCustomerId
+    }).catch(() => {});
+
+    return {
+      success: true,
+      action,
+      tag_id: cleanUid,
+      previousHolder: oldHolder,
+      customer: updatedCustomer
+    };
+  } catch (err) {
+    fastify.log.error(err);
+    return reply.status(500).send({ success: false, error: 'Failed to rebind card', details: err?.message });
+  }
+});
+
 // GET /api/nfc/mess-groups - List all Mess Groups enriched with member count and balances
 fastify.get('/api/nfc/mess-groups', async (request, reply) => {
   try {
+    const isLite = request.query?.lite === '1' || request.query?.summary === '1';
     let groups = [];
     try {
       const res = await db.execute(`SELECT id, group_name, createdAt FROM MessGroup WHERE id NOT IN (SELECT id FROM DisbandedMessGroup) ORDER BY group_name ASC`);
       groups = res.rows || [];
     } catch { }
 
-    // Enrich each group with its members, running total balance, and any assigned NFC card
-    const enrichedGroups = [];
-    for (const group of groups) {
-      const details = await fetchMessGroupDetails(group.id);
-      let cardTag = null;
-      try {
-        const cRes = await db.execute({
-          sql: `SELECT tag_id FROM NfcCard WHERE mess_id = ? LIMIT 1`,
-          args: [group.id]
-        });
-        if (cRes.rows && cRes.rows.length > 0) cardTag = cRes.rows[0].tag_id;
-      } catch { }
+    // Preload customer balances ONCE instead of inside N+1 mess loop
+    const allCustomers = await getAllCustomersWithBalances();
+    const customerMap = new Map(allCustomers.map(c => [c.id, c]));
 
-      enrichedGroups.push({
-        id: group.id,
-        group_name: group.group_name,
-        createdAt: group.createdAt,
-        memberCount: details?.memberCount || 0,
-        members: details?.members || [],
-        totalBalance: details?.totalBalance || 0,
-        equalSplitShare: details?.equalSplitShare || (details?.totalBalance ? Number((details.totalBalance / Math.max(1, (details.members?.length || 1))).toFixed(3)) : 0),
-        messLedger: details?.messLedger || [],
-        assignedCard: cardTag,
-        cardTag: cardTag
-      });
-    }
+    const enrichedGroups = await Promise.all(
+      groups.map(async (group) => {
+        const details = await fetchMessGroupDetails(group.id, {
+          customerMap,
+          includeLedger: !isLite
+        });
+        const cardTag = details?.assignedCard || null;
+        return {
+          id: group.id,
+          group_name: group.group_name,
+          createdAt: group.createdAt,
+          memberCount: details?.memberCount || 0,
+          members: details?.members || [],
+          totalBalance: details?.totalBalance || 0,
+          equalSplitShare: details?.equalSplitShare || (details?.totalBalance ? Number((details.totalBalance / Math.max(1, (details.members?.length || 1))).toFixed(3)) : 0),
+          messLedger: isLite ? [] : (details?.messLedger || []),
+          assignedCard: cardTag,
+          cardTag: cardTag
+        };
+      })
+    );
 
     return { success: true, messGroups: enrichedGroups, groups: enrichedGroups };
   } catch (err) {
@@ -912,6 +1226,7 @@ fastify.post('/api/nfc/mess-groups', async (request, reply) => {
 
     const messId = 'mess_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const cleanName = group_name.trim();
+    const createTsMs = Date.now();
 
     try {
       await db.execute({
@@ -919,17 +1234,18 @@ fastify.post('/api/nfc/mess-groups', async (request, reply) => {
         args: [messId]
       });
       await db.execute({
-        sql: `INSERT INTO MessGroup (id, tenantId, group_name, createdAt) VALUES (?, 'tenant_1', ?, datetime('now'))`,
-        args: [messId, cleanName]
+        sql: `INSERT INTO MessGroup (id, tenantId, group_name, roster_updated_ms, createdAt) VALUES (?, 'tenant_1', ?, ?, datetime('now'))`,
+        args: [messId, cleanName, createTsMs]
       });
 
       if (Array.isArray(member_ids)) {
         for (const mId of member_ids) {
           // 1. Insert into MessMember junction table
           await db.execute({
-            sql: `INSERT OR REPLACE INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at)
-                  VALUES (?, 'tenant_1', ?, ?, 'MEMBER', 1, datetime('now'))`,
-            args: ['mm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), messId, mId]
+            sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at, updated_at_ms)
+                  VALUES (?, 'tenant_1', ?, ?, 'MEMBER', 1, datetime('now'), ?)
+                  ON CONFLICT(mess_id, customer_id) DO UPDATE SET is_active = 1, updated_at_ms = excluded.updated_at_ms`,
+            args: ['mm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), messId, mId, createTsMs]
           });
           // 2. Backward compatibility fallback
           await db.execute({
@@ -1045,9 +1361,9 @@ fastify.post('/api/nfc/mess-groups', async (request, reply) => {
         });
         mirrorMessCardToCloud(messId, cleanTag).catch(() => {});
       }
-      mirrorMessGroupToCloud({ id: messId, group_name: cleanName }).catch(() => {});
+      mirrorMessGroupToCloud({ id: messId, group_name: cleanName, roster_updated_ms: createTsMs }).catch(() => {});
       if (Array.isArray(member_ids)) {
-        mirrorMessGroupRosterToCloud(messId, member_ids).catch(() => {});
+        mirrorMessGroupRosterToCloud(messId, member_ids, createTsMs).catch(() => {});
       }
     } catch (e) {
       console.warn('Mess group creation DB error:', e);
@@ -1073,10 +1389,40 @@ fastify.put('/api/nfc/mess-groups/:id', async (request, reply) => {
     }
 
     const { id } = request.params;
-    const { group_name, member_ids, tag_id } = request.body || {};
+    const { group_name, member_ids, tag_id, forceRemoveWithBalance } = request.body || {};
 
     if (!id) {
       return reply.status(400).send({ success: false, error: 'Group ID is required' });
+    }
+
+    const rosterUpdatedMs = Date.now();
+    if (Array.isArray(member_ids) && forceRemoveWithBalance !== true) {
+      const cleanNextSet = new Set(member_ids.map(x => String(x || '').trim()).filter(Boolean));
+      const curActiveRes = await db.execute({
+        sql: `SELECT mm.customer_id, c.name, c.phone,
+                     ROUND(COALESCE((SELECT SUM(amount) FROM KhataLedger k WHERE k.mess_id = mm.mess_id AND k.customerId = mm.customer_id), 0), 3) AS messShare
+              FROM MessMember mm
+              JOIN Customer c ON c.id = mm.customer_id
+              WHERE mm.mess_id = ? AND mm.is_active = 1`,
+        args: [id]
+      });
+      const blockedRemovals = (curActiveRes.rows || [])
+        .filter(r => !cleanNextSet.has(String(r.customer_id)) && Math.abs(Number(r.messShare || 0)) > 0.001)
+        .map(r => ({
+          id: r.customer_id,
+          name: r.name,
+          phone: r.phone || null,
+          messShare: Number(r.messShare || 0)
+        }));
+      if (blockedRemovals.length > 0) {
+        const desc = blockedRemovals.map(b => `${b.name}${b.phone ? ` (${b.phone})` : ''}: BD ${b.messShare.toFixed(3)}`).join(', ');
+        return reply.code(409).send({
+          success: false,
+          code: 'REQUIRES_DEPARTURE_SETTLEMENT',
+          error: `Cannot quietly uncheck member(s) with unpaid Mess share (${desc}). Use "Exit Mess" in Mess Hub to Settle, Absorb, or Move to Personal Tab cleanly.`,
+          membersWithBalance: blockedRemovals
+        });
+      }
     }
 
     try {
@@ -1088,35 +1434,43 @@ fastify.put('/api/nfc/mess-groups/:id', async (request, reply) => {
       }
 
       if (Array.isArray(member_ids)) {
-        // Synchronize MessMember junction roster
+        const cleanIds = [...new Set(member_ids.map(x => String(x || '').trim()).filter(Boolean))];
+        // LWW soft-deactivation (never hard DELETE, preventing cloud-sync resurrection ping-pong)
         await db.execute({
-          sql: `DELETE FROM MessMember WHERE mess_id = ?`,
-          args: [id]
+          sql: `UPDATE MessGroup SET roster_updated_ms = ? WHERE id = ?`,
+          args: [rosterUpdatedMs, id]
         });
-        for (const mId of member_ids) {
+        await db.execute({
+          sql: `UPDATE MessMember SET is_active = 0, updated_at_ms = ? WHERE mess_id = ?`,
+          args: [rosterUpdatedMs, id]
+        });
+        for (const mId of cleanIds) {
           await db.execute({
-            sql: `INSERT OR REPLACE INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at)
-                  VALUES (?, 'tenant_1', ?, ?, 'MEMBER', 1, datetime('now'))`,
-            args: ['mm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), id, mId]
+            sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at, updated_at_ms)
+                  VALUES (?, 'tenant_1', ?, ?, 'MEMBER', 1, datetime('now'), ?)
+                  ON CONFLICT(mess_id, customer_id) DO UPDATE SET
+                    is_active = 1,
+                    updated_at_ms = excluded.updated_at_ms`,
+            args: ['mm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), id, mId, rosterUpdatedMs]
           });
           // Backward compatibility
           await db.execute({
-            sql: `UPDATE Customer SET mess_id = ? WHERE id = ? AND (mess_id IS NULL OR mess_id = '')`,
+            sql: `UPDATE Customer SET mess_id = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND (mess_id IS NULL OR mess_id = '')`,
             args: [id, mId]
           });
         }
 
         // Cleanly unlink members that were removed from this mess group
-        if (member_ids.length > 0) {
-          const placeholders = member_ids.map(() => '?').join(',');
+        if (cleanIds.length > 0) {
+          const placeholders = cleanIds.map(() => '?').join(',');
           await db.execute({
-            sql: `UPDATE Customer SET mess_id = (SELECT mess_id FROM MessMember WHERE customer_id = Customer.id LIMIT 1) 
+            sql: `UPDATE Customer SET mess_id = (SELECT mess_id FROM MessMember WHERE customer_id = Customer.id AND is_active = 1 LIMIT 1), updatedAt = CURRENT_TIMESTAMP
                   WHERE mess_id = ? AND id NOT IN (${placeholders})`,
-            args: [id, ...member_ids]
+            args: [id, ...cleanIds]
           });
         } else {
           await db.execute({
-            sql: `UPDATE Customer SET mess_id = (SELECT mess_id FROM MessMember WHERE customer_id = Customer.id LIMIT 1) WHERE mess_id = ?`,
+            sql: `UPDATE Customer SET mess_id = (SELECT mess_id FROM MessMember WHERE customer_id = Customer.id AND is_active = 1 LIMIT 1), updatedAt = CURRENT_TIMESTAMP WHERE mess_id = ?`,
             args: [id]
           });
         }
@@ -1153,10 +1507,23 @@ fastify.put('/api/nfc/mess-groups/:id', async (request, reply) => {
         }
       }
       if (group_name && group_name.trim()) {
-        mirrorMessGroupToCloud({ id, group_name: group_name.trim() }).catch(() => {});
+        mirrorMessGroupToCloud({ id, group_name: group_name.trim(), roster_updated_ms: rosterUpdatedMs }).catch(() => {});
       }
       if (Array.isArray(member_ids)) {
-        mirrorMessGroupRosterToCloud(id, member_ids).catch(() => {});
+        const cleanIds = [...new Set(member_ids.map(x => String(x || '').trim()).filter(Boolean))];
+        const rosterOutboxId = await recordOutboxEvent(db, 'MESS_GROUP_ROSTER_SYNC', id, {
+          groupId: id,
+          memberIds: cleanIds,
+          updatedAtMs: rosterUpdatedMs
+        }).catch(() => null);
+        mirrorMessGroupRosterToCloud(id, cleanIds, rosterUpdatedMs).then((ok) => {
+          if (ok && rosterOutboxId) {
+            db.execute({
+              sql: `UPDATE OutboxEvent SET status = 'PROCESSED', processedAt = datetime('now') WHERE id = ?`,
+              args: [rosterOutboxId]
+            }).catch(() => {});
+          }
+        }).catch(() => {});
       }
     } catch { }
 
@@ -1346,10 +1713,19 @@ fastify.get('/api/customers/:id/messes', async (request, reply) => {
                             COALESCE(mm.joined_at, g.createdAt) as joined_at,
                             (SELECT COUNT(*) FROM MessMember WHERE mess_id = g.id AND is_active = 1) as activeMemberCount
             FROM MessGroup g
-            LEFT JOIN MessMember mm ON g.id = mm.mess_id AND mm.customer_id = ?
-            WHERE mm.customer_id = ? OR g.id IN (SELECT mess_id FROM Customer WHERE id = ?)
+            JOIN MessMember mm ON g.id = mm.mess_id
+            WHERE mm.customer_id = ? AND mm.is_active = 1
+              AND g.id NOT IN (SELECT id FROM DisbandedMessGroup)
+            UNION
+            SELECT g.id, g.group_name, 'MEMBER' as role, 1 as is_active, g.createdAt as joined_at,
+                   (SELECT COUNT(*) FROM MessMember WHERE mess_id = g.id AND is_active = 1) as activeMemberCount
+            FROM Customer c
+            JOIN MessGroup g ON c.mess_id = g.id
+            WHERE c.id = ? AND c.mess_id IS NOT NULL AND c.mess_id != ''
+              AND g.id NOT IN (SELECT id FROM DisbandedMessGroup)
+              AND NOT EXISTS (SELECT 1 FROM MessMember WHERE customer_id = c.id)
             ORDER BY g.group_name ASC`,
-      args: [id, id, id]
+      args: [id, id]
     });
     return { success: true, messes: res.rows || [] };
   } catch (err) {
@@ -1367,9 +1743,7 @@ fastify.get('/api/customers/by-card/:uid', async (request, reply) => {
   return resolved;
 });
 
-// 1-Tap Customer Beacon: Notifies connected POS registers that customer is standing at the counter
-let latestLocalCounterBeacon = null;
-
+// 1-Tap Customer Beacon: Durable multi-customer CounterBeaconQueue + LAN WebSocket Broadcast
 fastify.post('/api/khata/present-at-counter', async (request, reply) => {
   const { customerId, terminalId } = request.body || {};
   if (!customerId) {
@@ -1382,61 +1756,116 @@ fastify.post('/api/khata/present-at-counter', async (request, reply) => {
   }
 
   const activeCust = resolved.customer || resolved;
-  const now = Date.now();
-
-  latestLocalCounterBeacon = {
+  const term = terminalId || 'T1';
+  const record = await enqueueLocalCounterBeacon(db, {
     customer: activeCust,
-    terminalId: terminalId || 'T1',
-    timestamp: now,
-    acknowledged: false
-  };
+    terminalId: term
+  });
+  const localQueue = await listLocalCounterQueue(db, Date.now());
 
-  // Broadcast WebSocket notification to all active POS registers
-  if (fastify.websocketServer?.clients) {
-    const beaconPayload = JSON.stringify({
-      type: 'CUSTOMER_AT_COUNTER',
-      terminalId: terminalId || 'T1',
-      customer: activeCust,
-      timestamp: new Date().toISOString()
-    });
-    fastify.websocketServer.clients.forEach((c) => {
-      if (c.readyState === 1) {
-        c.send(beaconPayload);
-      }
-    });
-  }
+  // Broadcast both stacked queue & legacy single event over LAN WebSocket
+  broadcastBridgeWsEvent({
+    type: 'COUNTER_QUEUE_SYNC',
+    queue: localQueue,
+    bridgeMeta: getBridgeStatus(),
+    timestamp: Date.now()
+  }, fastify.websocketServer);
+
+  broadcastBridgeWsEvent({
+    type: 'CUSTOMER_AT_COUNTER',
+    id: record.id,
+    terminalId: term,
+    customer: activeCust,
+    timestamp: new Date(record.timestamp).toISOString()
+  }, fastify.websocketServer);
 
   return {
     success: true,
+    beaconId: record.id,
+    status: record.status,
     message: `${activeCust.name} announced at counter`,
     customer: activeCust,
-    terminalId: terminalId || 'T1',
-    timestamp: now
+    terminalId: term,
+    timestamp: record.timestamp
   };
 });
 
-fastify.get('/api/khata/present-at-counter/latest', async (request, reply) => {
-  const now = Date.now();
-  if (latestLocalCounterBeacon && !latestLocalCounterBeacon.acknowledged) {
-    if (now - latestLocalCounterBeacon.timestamp <= 45000) {
-      return {
-        success: true,
-        beacon: {
-          customer: latestLocalCounterBeacon.customer,
-          terminalId: latestLocalCounterBeacon.terminalId,
-          timestamp: latestLocalCounterBeacon.timestamp
-        }
-      };
-    }
+fastify.get('/api/khata/present-at-counter/latest', async () => {
+  const queue = await listLocalCounterQueue(db, Date.now());
+  const pending = queue.find((q) => q.status === 'PENDING') || null;
+  if (pending) {
+    return {
+      success: true,
+      bridgeMeta: getBridgeStatus(),
+      beacon: {
+        id: pending.id,
+        customer: pending.customer,
+        terminalId: pending.terminalId,
+        timestamp: pending.timestamp,
+        status: pending.status
+      }
+    };
   }
-  return { success: true, beacon: null };
+  return { success: true, bridgeMeta: getBridgeStatus(), beacon: null };
 });
 
-fastify.post('/api/khata/present-at-counter/ack', async (request, reply) => {
-  if (latestLocalCounterBeacon) {
-    latestLocalCounterBeacon.acknowledged = true;
+fastify.post('/api/khata/present-at-counter/ack', async (request) => {
+  const body = request.body || {};
+  const targetId = String(body.id || 'active_beacon');
+  const terminalId = String(body.terminalId || 'T1');
+  const res = await updateLocalCounterBeaconState(db, { id: targetId, status: 'DELIVERED', terminalId });
+  if (res?.id && res.id !== 'active_beacon') {
+    mirrorCounterStateToEdge(res.id, 'DELIVERED', terminalId).catch(() => {});
   }
-  return { success: true, acknowledged: true };
+  return { success: true, acknowledged: true, ...res };
+});
+
+fastify.get('/api/khata/counter-queue/pending', async () => {
+  const queue = await listLocalCounterQueue(db, Date.now());
+  return {
+    success: true,
+    bridgeMeta: getBridgeStatus(),
+    queue
+  };
+});
+
+fastify.post('/api/khata/counter-queue/:id/state', async (request, reply) => {
+  const id = String(request.params?.id || '').trim();
+  if (!id) return reply.status(400).send({ success: false, error: 'id required' });
+  const body = request.body || {};
+  const status = String(body.status || 'DELIVERED').toUpperCase();
+  const terminalId = String(body.terminalId || 'T1');
+  const res = await updateLocalCounterBeaconState(db, { id, status, terminalId });
+  mirrorCounterStateToEdge(res.id, res.status, terminalId).catch(() => {});
+  const localQueue = await listLocalCounterQueue(db, Date.now());
+  broadcastBridgeWsEvent({
+    type: 'COUNTER_QUEUE_SYNC',
+    queue: localQueue,
+    bridgeMeta: getBridgeStatus(),
+    timestamp: Date.now()
+  }, fastify.websocketServer);
+  return { success: true, ...res };
+});
+
+fastify.get('/api/khata/present-at-counter/status/:id', async (request, reply) => {
+  const id = String(request.params?.id || '').trim();
+  const res = await db.execute({
+    sql: `SELECT id, status, terminal_id, created_at_ms, expires_at_ms, acked_by, acked_at_ms
+          FROM CounterBeaconQueue WHERE id = ? LIMIT 1`,
+    args: [id]
+  });
+  const row = res.rows?.[0];
+  if (!row) return reply.status(404).send({ success: false, found: false, status: 'NOT_FOUND' });
+  const expired = Number(row.expires_at_ms || 0) <= Date.now() && row.status === 'PENDING';
+  return {
+    success: true,
+    found: true,
+    id: String(row.id),
+    status: expired ? 'EXPIRED' : String(row.status),
+    terminalId: String(row.terminal_id || 'T1'),
+    ackedBy: row.acked_by || null,
+    ackedAtMs: Number(row.acked_at_ms || 0)
+  };
 });
 
 // =========================================================================

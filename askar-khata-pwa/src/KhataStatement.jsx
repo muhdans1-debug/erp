@@ -1,16 +1,16 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom';
-import { 
-  ShieldCheck, 
-  Lock, 
-  Unlock, 
-  ArrowLeft, 
-  Receipt, 
-  Share2, 
-  KeyRound, 
-  Calendar, 
-  CheckCircle2, 
-  ArrowDownRight, 
+import {
+  ShieldCheck,
+  Lock,
+  Unlock,
+  ArrowLeft,
+  Receipt,
+  Share2,
+  KeyRound,
+  Calendar,
+  CheckCircle2,
+  ArrowDownRight,
   ArrowUpRight,
   WifiOff,
   Printer,
@@ -23,28 +23,25 @@ import {
   Users,
   RotateCw
 } from 'lucide-react';
-import BenefitPayModal from './components/BenefitPayModal';
 import HamburgerDrawer from './components/HamburgerDrawer';
 import ReceiptModal from './components/ReceiptModal';
 import TransactionItemCard from './components/TransactionItemCard';
-import { generateBenefitPayPayload } from './utils/benefitPay';
+import { resilientApiFetch } from './utils/apiConfig';
 
 const STATEMENT_TEXTS = {
   en: {
     brand: 'Askar Supermarket',
     secureKhata: 'Secure Digital Khata',
     accountLocked: 'Account Locked',
-    enterPin: 'Enter your 4-digit PIN to view your private credit statement.',
+    enterPin: 'Enter your 4-digit PIN to view your private store statement.',
     unlockBtn: 'Unlock Statement',
     verifying: 'Verifying PIN...',
     incorrectPin: 'Incorrect PIN. Please try again.',
     fourDigitsReq: 'Please enter your 4-digit PIN',
     welcome: 'Welcome',
     totalDue: 'Total Khata Due',
-    creditTitle: 'Advance Store Credit',
+    creditTitle: 'Advance Store Balance',
     trusted: 'Device Trusted • 90-Day Token Active',
-    payBenefit: 'Pay via BenefitPay',
-    connectingGateway: 'Connecting to Gateway...',
     changePinTitle: 'Change Security PIN',
     changePinSubtitle: 'Replace your current 4-digit PIN with a confidential code of your choice.',
     currentPin: 'Current PIN',
@@ -96,10 +93,8 @@ const STATEMENT_TEXTS = {
     fourDigitsReq: 'يرجى إدخال رمز مكون من 4 أرقام',
     welcome: 'مرحباً',
     totalDue: 'إجمالي الرصيد المستحق',
-    creditTitle: 'رصيد دائن / دفعة مقدمة',
+    creditTitle: 'رصيد مقدم بالمتجر',
     trusted: 'جهاز موثوق • تسجيل الدخول مفعل',
-    payBenefit: 'السداد عبر بنفت بي',
-    connectingGateway: 'جاري الاتصال ببوابة الدفع...',
     changePinTitle: 'تغيير الرقم السري',
     changePinSubtitle: 'استبدل رقمك السري الحالي برمز خاص من اختيارك.',
     currentPin: 'الرقم السري الحالي',
@@ -151,10 +146,8 @@ const STATEMENT_TEXTS = {
     fourDigitsReq: '4 അക്ക PIN നൽകുക',
     welcome: 'സ്വാഗതം',
     totalDue: 'നൽകാനുള്ള ആകെ തുക',
-    creditTitle: 'അഡ്വാൻസ് ക്രെഡിറ്റ് ബാക്കി',
+    creditTitle: 'അഡ്വാൻസ് സ്റ്റോർ ബാലൻസ്',
     trusted: 'ഡിവൈസ് പരിശോധിച്ചു • ലോഗിൻ സജീവം',
-    payBenefit: 'ബെനിഫിറ്റ് പേ വഴി നൽകുക',
-    connectingGateway: 'കണക്റ്റ് ചെയ്യുന്നു...',
     changePinTitle: 'PIN മാറ്റുക',
     changePinSubtitle: 'പുതിയ 4 അക്ക രഹസ്യ PIN നൽകുക.',
     currentPin: 'ഇപ്പോഴത്തെ PIN',
@@ -206,10 +199,8 @@ const STATEMENT_TEXTS = {
     fourDigitsReq: 'অনুগ্রহ করে ৪ ডিজিটের পিন লিখুন',
     welcome: 'স্বাগতম',
     totalDue: 'মোট বাকি পরিমাণ',
-    creditTitle: 'জমা টাকা (ক্রেডিট)',
+    creditTitle: 'অগ্রিম স্টোর ব্যালেন্স',
     trusted: 'ডিভাইস যাচাইকৃত • ৯০ দিন কার্যকর',
-    payBenefit: 'বেনিফিট পে দিয়ে দিন',
-    connectingGateway: 'গেটওয়ে সংযোগ হচ্ছে...',
     changePinTitle: 'পিন নম্বর পরিবর্তন',
     changePinSubtitle: 'নতুন ৪ ডিজিটের গোপন পিন নম্বর সেট করুন।',
     currentPin: 'বর্তমান পিন',
@@ -261,10 +252,8 @@ const STATEMENT_TEXTS = {
     fourDigitsReq: 'कृपया 4 अंकों का पिन दर्ज करें',
     welcome: 'नमस्ते',
     totalDue: 'कुल बकाया राशि',
-    creditTitle: 'अग्रिम जमा राशि',
+    creditTitle: 'अग्रिम स्टोर बैलेंस',
     trusted: 'डिवाइस सत्यापित • 90 दिन मान्य',
-    payBenefit: 'बेनिफिट पे से भुगतान करें',
-    connectingGateway: 'गेटवे से जुड़ रहा है...',
     changePinTitle: 'सिक्योरिटी पिन बदलें',
     changePinSubtitle: 'नया 4-अंकों का गोपनीय पिन सेट करें।',
     currentPin: 'वर्तमान पिन',
@@ -308,7 +297,7 @@ const STATEMENT_TEXTS = {
 };
 
 const STORE_PHONE = '+97317000000';
-const STORE_WHATSAPP = '97339000000';
+const STORE_WHATSAPP = '97333419252';
 
 // Robust ISO Date Formatter resilient against iOS Safari / WebKit SQLite space delimiters
 function formatTxDate(rawTimestamp) {
@@ -332,17 +321,6 @@ function normalizeArabicNumerals(str) {
   return str.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 }
 
-// Adaptive Dynamic Quick Chips based on customer debt balance (BP-09)
-function getDynamicQuickChips(balance) {
-  const bal = Number(balance || 0);
-  if (bal >= 20) return [5, 10, 20];
-  if (bal >= 10) return [2, 5, 10];
-  if (bal >= 5) return [1, 2, 5];
-  if (bal >= 1) return [0.5, 1, 2].filter(a => a < bal);
-  if (bal >= 0.2) return [0.1, 0.2, 0.5].filter(a => a < bal);
-  return [];
-}
-
 // Bounded local storage helper to prevent quota exhaustion (Resolved PWA-DAT-02)
 function safeSetBoundedCache(key, value, prefix = 'khata_stmt_cache_') {
   try {
@@ -353,7 +331,7 @@ function safeSetBoundedCache(key, value, prefix = 'khata_stmt_cache_') {
         localStorage.removeItem(keys[i]);
       }
     }
-  } catch {}
+  } catch { }
 }
 
 export function KhataStatement() {
@@ -388,11 +366,8 @@ export function KhataStatement() {
   const [ledgerData, setLedgerData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
-  const [paying, setPaying] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
-  const [showBenefitModal, setShowBenefitModal] = useState(false);
-  const [benefitPayData, setBenefitPayData] = useState(null);
-  const [showSuccessBanner, setShowSuccessBanner] = useState(() => 
+  const [showSuccessBanner, setShowSuccessBanner] = useState(() =>
     statusParam === 'complete' || statusParam === 'success' || statusParam === 'mock_demo_success'
   );
 
@@ -403,11 +378,9 @@ export function KhataStatement() {
   // Inactivity notification banner (ADV-05)
   const [showAutoLockNotice, setShowAutoLockNotice] = useState(false);
 
-  // Partial payment state
+  // Selected breakdown highlight state
   const [paymentTarget, setPaymentTarget] = useState('ALL'); // 'ALL' | 'PERSONAL' | 'MESS' | 'MESS_GROUP'
   const [selectedPaymentMessId, setSelectedPaymentMessId] = useState(null);
-  const [payAmount, setPayAmount] = useState('');
-  const [showCustomPay, setShowCustomPay] = useState(false);
 
   // Self-service PIN change states
   const [oldPin, setOldPin] = useState('');
@@ -444,7 +417,7 @@ export function KhataStatement() {
           localStorage.removeItem(`khata_pin_${account.id}`);
           localStorage.removeItem(`khata_jwt_${account.id}`);
         }
-      } catch {}
+      } catch { }
     }
 
     setIsAuthenticated(false);
@@ -505,7 +478,7 @@ export function KhataStatement() {
         headers['Authorization'] = `Bearer ${savedJwt}`;
       }
 
-      let response = await fetch(`/api/khata/${customerId}?limit=50&offset=0`, {
+      let response = await resilientApiFetch(`/api/khata/${customerId}?limit=50&offset=0`, {
         method: 'GET',
         headers,
         signal
@@ -514,7 +487,7 @@ export function KhataStatement() {
       if (!response.ok && response.status !== 401 && response.status !== 403 && response.status !== 429) {
         // Multi-endpoint resilient fallback
         try {
-          const fallbackRes = await fetch(`/api/customers/${customerId}/statement`, {
+          const fallbackRes = await resilientApiFetch(`/api/customers/${customerId}/statement`, {
             method: 'GET',
             headers,
             signal
@@ -530,7 +503,7 @@ export function KhataStatement() {
           try {
             localStorage.removeItem(pinKey);
             localStorage.removeItem(`khata_pin_${customerId}`);
-          } catch {}
+          } catch { }
           setPinError(t.incorrectPin);
         }
         setIsAuthenticated(false);
@@ -589,7 +562,7 @@ export function KhataStatement() {
           localStorage.setItem(`khata_name_${customerId}`, data.name);
           if (data.id) localStorage.setItem(`khata_name_${data.id}`, data.name);
         }
-      } catch {}
+      } catch { }
 
       setIsAuthenticated(true);
       setShowAutoLockNotice(false);
@@ -613,7 +586,7 @@ export function KhataStatement() {
           setLoading(false);
           return true;
         }
-      } catch {}
+      } catch { }
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setError(t.networkErr || 'No internet connection detected.');
@@ -642,7 +615,7 @@ export function KhataStatement() {
     };
   }, [isAuthenticated, uuid, pinKey, fetchLedger]);
 
-  // Auto-refresh statement balance when returning from BenefitPay app via visibilitychange (BP-08)
+  // Auto-refresh statement balance when returning to the app via visibilitychange
   useEffect(() => {
     if (!isAuthenticated) return;
     const handleVisibilityChange = () => {
@@ -672,7 +645,7 @@ export function KhataStatement() {
         ...(savedPin ? { 'x-khata-pin': savedPin } : {})
       };
 
-      const res = await fetch(`/api/khata/${uuid}?limit=50&offset=${ledgerData.length}`, { headers });
+      const res = await resilientApiFetch(`/api/khata/${uuid}?limit=50&offset=${ledgerData.length}`, { headers });
       if (res.ok) {
         const data = await res.json();
         const newRecords = Array.isArray(data.ledger) ? data.ledger : [];
@@ -751,7 +724,7 @@ export function KhataStatement() {
     setPinMessage('');
 
     try {
-      const response = await fetch('/api/auth/change-pin', {
+      const response = await resilientApiFetch('/api/auth/change-pin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ uuid: account?.id || uuid, oldPin: normOld, newPin: normNew })
@@ -776,7 +749,10 @@ export function KhataStatement() {
 
   const balanceNum = Number(account?.balance ?? account?.currentBalance ?? 0);
   const personalBal = Number(account?.personalBalance ?? balanceNum);
-  const messShareBal = Number(account?.messShare ?? account?.mess_share ?? 0);
+  const walletMessSum = Array.isArray(account?.wallets?.messes)
+    ? account.wallets.messes.reduce((s, m) => s + Number(m?.memberShare ?? m?.myShare ?? 0), 0)
+    : (Array.isArray(account?.messes) ? account.messes.reduce((s, m) => s + Number(m?.memberShare ?? m?.myShare ?? 0), 0) : 0);
+  const messShareBal = Number(account?.messShare ?? account?.mess_share ?? walletMessSum);
   const rawDeposit = account?.deposit || account?.wallets?.deposit;
   const depAmt = Number(account?.card_deposit_amount ?? account?.depositAmount ?? rawDeposit?.amount ?? 0);
   const depStatus = String(account?.card_deposit_status || account?.depositStatus || rawDeposit?.status || 'NONE').toUpperCase();
@@ -800,92 +776,6 @@ export function KhataStatement() {
     targetName = `${t.fullMess || 'Full Mess'}: ${rawMessName}`;
   }
   const isTargetDebt = targetDebt > 0.0005;
-
-  // Real Tap Payments / BenefitPay Execution with Strict Minimum Validation (Resolved PWA-INT-03 & BP-08)
-  const handlePayBenefitPay = async (specifiedAmount) => {
-    if (!account) return;
-    const activeTargetDebt = targetDebt;
-    if (activeTargetDebt <= 0) return;
-    const finalAmount = Number(Number(specifiedAmount || payAmount || activeTargetDebt).toFixed(3));
-    
-    if (isNaN(finalAmount) || finalAmount < 0.100) {
-      alert('Minimum settlement amount is 0.100 BHD (100 fils)');
-      return;
-    }
-
-    setPaying(true);
-    try {
-      const devJwt = typeof window !== 'undefined' ? (sessionStorage.getItem('khata_dev_jwt') || '') : '';
-      const savedJwt = devJwt || (account?.id && localStorage.getItem(`khata_jwt_${account.id}`)) || localStorage.getItem(`khata_jwt_${uuid}`) || '';
-      const savedPin = localStorage.getItem(pinKey) || '';
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(savedJwt ? { 'Authorization': `Bearer ${savedJwt}` } : {}),
-        ...(savedPin ? { 'x-khata-pin': savedPin } : {})
-      };
-
-      const res = await fetch('/api/checkout/init', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          customerId: account?.id || uuid,
-          amount: Math.min(finalAmount, activeTargetDebt),
-          customerName: account.name,
-          paymentTarget,
-          targetMessId: selectedPaymentMessId,
-          targetName,
-          sourceView: 'statement'
-        })
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        alert(data.error || 'Payment initialization failed. Please try again.');
-        return;
-      }
-
-      if (data.mode === 'GATEWAY_REDIRECT' && data.checkoutUrl) {
-        window.location.assign(data.checkoutUrl);
-      } else {
-        // Direct Fawri+ BenefitPay Mode (Dynamic CBB EMVCo QR code & deep link)
-        setBenefitPayData({
-          ...data,
-          paymentTarget,
-          targetMessId: selectedPaymentMessId,
-          targetName
-        });
-        setShowBenefitModal(true);
-      }
-    } catch (err) {
-      console.warn('Payment API unavailable, falling back to local BenefitPay generator:', err);
-      // Offline / Local CBB QR Fallback (BP-08)
-      try {
-        const fallbackAmount = Math.min(finalAmount, activeTargetDebt);
-        const invoiceRef = `KHATA-${(account?.id || uuid).slice(0, 8)}`;
-        const qrString = generateBenefitPayPayload(fallbackAmount, invoiceRef);
-        setBenefitPayData({
-          mode: 'BENEFITPAY_FAWRI',
-          amount: fallbackAmount,
-          currency: 'BHD',
-          merchantName: 'ASKAR SUPERMARKET',
-          merchantId: '97300182',
-          mobileNumber: '+973 32067388',
-          iban: 'BH67NBOB00000012345678',
-          branchId: 'POS-01',
-          qrPayload: qrString,
-          customerId: account?.id || uuid,
-          customerName: account.name,
-          paymentTarget,
-          targetMessId: selectedPaymentMessId,
-          targetName
-        });
-        setShowBenefitModal(true);
-      } catch (localErr) {
-        alert(`Failed to launch BenefitPay: ${localErr.message}`);
-      }
-    } finally {
-      setPaying(false);
-    }
-  };
 
   const handleShareWhatsApp = () => {
     if (!account) return;
@@ -911,7 +801,7 @@ export function KhataStatement() {
   // ----------------------------------------------------
   if (!isAuthenticated) {
     return (
-      <div 
+      <div
         dir={isRtl ? 'rtl' : 'ltr'}
         className="flex flex-col items-center justify-between min-h-screen bg-slate-950 text-white p-4 pt-safe pb-safe select-none selection:bg-emerald-500 selection:text-white"
       >
@@ -929,9 +819,8 @@ export function KhataStatement() {
                 key={code}
                 type="button"
                 onClick={() => setLang(code)}
-                className={`min-w-8 h-9 px-2.5 rounded-xl uppercase transition ${
-                  lang === code ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
-                }`}
+                className={`min-w-8 h-9 px-2.5 rounded-xl uppercase transition ${lang === code ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
               >
                 {code}
               </button>
@@ -973,11 +862,10 @@ export function KhataStatement() {
                 return (
                   <div
                     key={index}
-                    className={`w-4 h-4 rounded-full border-2 transition-all duration-200 ${
-                      filled
+                    className={`w-4 h-4 rounded-full border-2 transition-all duration-200 ${filled
                         ? 'bg-emerald-500 border-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.5)] scale-110'
                         : 'border-slate-700 bg-slate-950'
-                    }`}
+                      }`}
                   />
                 );
               })}
@@ -1079,7 +967,7 @@ export function KhataStatement() {
         {/* Footer */}
         <footer className="w-full max-w-sm py-2 text-center text-slate-600 text-[11px] flex items-center justify-center gap-1.5 no-print">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-500/60" />
-          <span>NBR Tax Compliant • Protected by BenefitPay</span>
+          <span>NBR Tax Compliant • Sovereign Khata Vault</span>
         </footer>
       </div>
     );
@@ -1141,7 +1029,7 @@ export function KhataStatement() {
   const absBalance = Math.abs(balanceNum).toFixed(3);
 
   return (
-    <div 
+    <div
       dir={isRtl ? 'rtl' : 'ltr'}
       className="min-h-screen bg-slate-950 text-white flex flex-col items-center p-4 pt-safe pb-safe selection:bg-emerald-500 selection:text-white"
     >
@@ -1197,9 +1085,8 @@ export function KhataStatement() {
                 key={code}
                 type="button"
                 onClick={() => setLang(code)}
-                className={`min-w-7 h-8 px-1.5 rounded-xl font-bold text-[11px] uppercase transition-all flex items-center justify-center cursor-pointer ${
-                  lang === code ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
-                }`}
+                className={`min-w-7 h-8 px-1.5 rounded-xl font-bold text-[11px] uppercase transition-all flex items-center justify-center cursor-pointer ${lang === code ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-400 hover:text-white'
+                  }`}
               >
                 {code}
               </button>
@@ -1211,7 +1098,7 @@ export function KhataStatement() {
             onClick={() => {
               if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
                 navigator.serviceWorker.getRegistrations().then((regs) => {
-                  for (const r of regs) r.update().catch(() => {});
+                  for (const r of regs) r.update().catch(() => { });
                 });
               }
               fetchLedger(uuid, pin);
@@ -1242,15 +1129,15 @@ export function KhataStatement() {
           </div>
         )}
 
-        {/* Success Banner when returning from BenefitPay / Payment Gateway (BP-08) */}
+        {/* Success Banner */}
         {showSuccessBanner && (
           <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl text-emerald-300 text-sm font-semibold flex items-center justify-between no-print">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
               <span>Payment received! Your statement balance has been updated.</span>
             </div>
-            <button 
-              type="button" 
+            <button
+              type="button"
               onClick={() => setShowSuccessBanner(false)}
               className="text-emerald-400/70 hover:text-emerald-300 font-bold px-1"
               aria-label="Dismiss banner"
@@ -1325,7 +1212,7 @@ export function KhataStatement() {
               {isCredit ? `+${t.currency} ${absBalance}` : `${t.currency} ${absBalance}`}
             </p>
             <p className="text-xs text-slate-400 font-mono">
-              Credit Limit: {t.currency} {Number(account.credit_limit || 30.0).toFixed(3)}
+              Monthly Tab Limit: {t.currency} {Number(account.credit_limit || 30.0).toFixed(3)}
             </p>
           </div>
 
@@ -1342,7 +1229,6 @@ export function KhataStatement() {
                     onClick={() => {
                       setPaymentTarget('ALL');
                       setSelectedPaymentMessId(null);
-                      setPayAmount('');
                     }}
                     className="text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer underline"
                   >
@@ -1357,13 +1243,11 @@ export function KhataStatement() {
                   onClick={() => {
                     setPaymentTarget('PERSONAL');
                     setSelectedPaymentMessId(null);
-                    setPayAmount('');
                   }}
-                  className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${
-                    paymentTarget === 'PERSONAL'
+                  className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${paymentTarget === 'PERSONAL'
                       ? 'bg-emerald-950/70 border-emerald-500 ring-2 ring-emerald-500/30 shadow-lg shadow-emerald-950/50'
                       : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center justify-between text-xs font-bold">
                     <span className="text-slate-300 uppercase tracking-wider">{t.personalTab || 'Personal Tab'}</span>
@@ -1390,13 +1274,11 @@ export function KhataStatement() {
                     onClick={() => {
                       setPaymentTarget('MESS');
                       setSelectedPaymentMessId(null);
-                      setPayAmount('');
                     }}
-                    className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${
-                      paymentTarget === 'MESS'
+                    className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${paymentTarget === 'MESS'
                         ? 'bg-indigo-950/70 border-indigo-500 ring-2 ring-indigo-500/30 shadow-lg shadow-indigo-950/50'
                         : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center justify-between text-xs font-bold">
                       <span className="text-indigo-300 uppercase tracking-wider">{t.myMessShare || 'My Mess Share'}</span>
@@ -1426,16 +1308,14 @@ export function KhataStatement() {
                     if (isDepInCredit && depAmt > 0) {
                       setPaymentTarget('DEPOSIT');
                       setSelectedPaymentMessId(null);
-                      setPayAmount(depAmt.toFixed(3));
                     }
                   }}
-                  className={`p-3.5 rounded-2xl border-2 transition-all relative overflow-hidden ${
-                    paymentTarget === 'DEPOSIT'
+                  className={`p-3.5 rounded-2xl border-2 transition-all relative overflow-hidden ${paymentTarget === 'DEPOSIT'
                       ? 'bg-rose-950/70 border-rose-500 ring-2 ring-rose-500/30 shadow-lg shadow-rose-950/50 cursor-pointer'
                       : isDepInCredit && depAmt > 0
                         ? 'bg-slate-950/80 border-slate-800 hover:border-slate-700 cursor-pointer'
                         : 'bg-slate-950/80 border-slate-800 cursor-default'
-                  }`}
+                    }`}
                 >
                   <div className="flex items-center justify-between text-xs font-bold">
                     <span className="text-slate-300 uppercase tracking-wider">{t.cardDeposit || 'Card Security Deposit'}</span>
@@ -1445,38 +1325,36 @@ export function KhataStatement() {
                           {t.selectedBadge || 'Selected'}
                         </span>
                       )}
-                      <ShieldCheck className={`w-4 h-4 ${
-                        depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
+                      <ShieldCheck className={`w-4 h-4 ${depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
                           ? 'text-emerald-400'
                           : isDepInCredit
                             ? 'text-rose-400'
                             : 'text-slate-400'
-                      }`} />
+                        }`} />
                     </div>
                   </div>
                   <div className="flex items-baseline justify-between mt-1.5">
                     <div className="text-2xl font-black text-white tracking-tight font-mono">
                       {t.currency} {depAmt.toFixed(3)}
                     </div>
-                    <span className={`text-xs font-black uppercase tracking-wider ${
-                      depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
+                    <span className={`text-xs font-black uppercase tracking-wider ${depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
                         ? 'text-emerald-400'
                         : isDepInCredit
                           ? 'text-amber-400'
                           : 'text-slate-400'
-                    }`}>
+                      }`}>
                       {depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
                         ? 'DEPOSITED'
                         : isDepInCredit
-                          ? 'CREDIT DEPOSIT'
+                          ? 'DEFERRED DEPOSIT'
                           : 'NO DEPOSIT'}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
                     {depStatus === 'HELD' || depStatus === 'HELD_IN_TRUST'
-                      ? (t.depositHeldDesc || 'Paid (Held safely in custodial trust)')
+                      ? (t.depositHeldDesc || 'Paid (Held safely in store trust)')
                       : isDepInCredit
-                        ? (t.depositDueDesc || 'Isolated card liability (Due on payday)')
+                        ? (t.depositDueDesc || 'Scheduled card deposit (Monthly settlement)')
                         : (t.noDepositDesc || 'No card security deposit recorded')}
                   </div>
                 </div>
@@ -1493,13 +1371,11 @@ export function KhataStatement() {
                       onClick={() => {
                         setPaymentTarget('MESS_GROUP');
                         setSelectedPaymentMessId(m.id);
-                        setPayAmount('');
                       }}
-                      className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${
-                        isSelected
+                      className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative overflow-hidden ${isSelected
                           ? 'bg-purple-950/70 border-purple-500 ring-2 ring-purple-500/30 shadow-lg shadow-purple-950/50'
                           : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
-                      }`}
+                        }`}
                     >
                       <div className="flex items-center justify-between text-xs font-bold">
                         <span className="text-purple-300 uppercase tracking-wider truncate" title={mName}>
@@ -1569,161 +1445,8 @@ export function KhataStatement() {
             </div>
           )}
 
-          {/* Settle / Payment Actions (Targeted Partial & Full Support) */}
-          {isTargetDebt ? (
-            <div className="space-y-3 no-print">
-              {/* Quick Target Filter Pills */}
-              {(account.hasMessGroup || (account.messes && account.messes.length > 0)) && (
-                <div className="flex flex-wrap gap-1.5 p-1 bg-slate-950/80 rounded-2xl border border-slate-800 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTarget('ALL');
-                      setSelectedPaymentMessId(null);
-                      setPayAmount('');
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl transition cursor-pointer ${
-                      paymentTarget === 'ALL'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-400 hover:text-white bg-slate-900'
-                    }`}
-                  >
-                    {t.allDebt || 'All Debt'} ({t.currency} {balanceNum.toFixed(3)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTarget('PERSONAL');
-                      setSelectedPaymentMessId(null);
-                      setPayAmount('');
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl transition cursor-pointer ${
-                      paymentTarget === 'PERSONAL'
-                        ? 'bg-emerald-600 text-white shadow-xs'
-                        : 'text-slate-400 hover:text-white bg-slate-900'
-                    }`}
-                  >
-                    {t.personalTab || 'Personal'} ({t.currency} {personalBal.toFixed(3)})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTarget('MESS');
-                      setSelectedPaymentMessId(null);
-                      setPayAmount('');
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl transition cursor-pointer ${
-                      paymentTarget === 'MESS'
-                        ? 'bg-indigo-600 text-white shadow-xs'
-                        : 'text-slate-400 hover:text-white bg-slate-900'
-                    }`}
-                  >
-                    {t.myMessShare || 'My Share'} ({t.currency} {messShareBal.toFixed(3)})
-                  </button>
-                  {account.messes && account.messes.map(m => {
-                    const isSelected = paymentTarget === 'MESS_GROUP' && selectedPaymentMessId === m.id;
-                    const gTotal = Number(m.groupTotal ?? m.totalBalance ?? 0);
-                    const mName = m.group_name || m.name || 'Room';
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setPaymentTarget('MESS_GROUP');
-                          setSelectedPaymentMessId(m.id);
-                          setPayAmount('');
-                        }}
-                        className={`px-2.5 py-1.5 rounded-xl transition cursor-pointer ${
-                          isSelected
-                            ? 'bg-purple-600 text-white shadow-xs'
-                            : 'text-purple-300 hover:text-white bg-slate-900 border border-purple-800/40'
-                        }`}
-                      >
-                        {t.fullMess || 'Full'} [{mName}] ({t.currency} {gTotal.toFixed(3)})
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Quick Chip Amount Selectors (BP-09) */}
-              {(() => {
-                const chips = getDynamicQuickChips(targetDebt);
-                return (
-                  <div className={`grid ${chips.length >= 3 ? 'grid-cols-4' : chips.length === 2 ? 'grid-cols-3' : chips.length === 1 ? 'grid-cols-2' : 'grid-cols-1'} gap-2 text-xs font-bold font-mono`}>
-                    {chips.map((amt) => (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => handlePayBenefitPay(amt)}
-                        disabled={paying}
-                        className="py-2.5 px-1 bg-slate-800/80 hover:bg-slate-700 active:bg-slate-600 rounded-xl border border-slate-700 text-slate-200 transition cursor-pointer"
-                      >
-                        {amt.toFixed(3)} {t.currency}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setShowCustomPay(!showCustomPay)}
-                      className={`py-2.5 px-1 rounded-xl border text-slate-200 transition cursor-pointer ${
-                        showCustomPay ? 'bg-emerald-700 border-emerald-500' : 'bg-slate-800/80 border-slate-700'
-                      }`}
-                    >
-                      {t.custom || 'Custom'}
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {/* Custom Partial Amount Field */}
-              {showCustomPay && (
-                <div className="p-3 bg-slate-950 rounded-2xl border border-slate-700 space-y-2">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={payAmount}
-                    onChange={(e) => {
-                      const raw = normalizeArabicNumerals(e.target.value).replace(/[^0-9.]/g, '');
-                      const parts = raw.split('.');
-                      const clean = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : raw;
-                      setPayAmount(clean);
-                    }}
-                    placeholder={`Min 0.100 (Max: ${targetDebt.toFixed(3)})`}
-                    className="w-full text-center py-2.5 px-3 bg-slate-900 border border-slate-700 rounded-xl text-white font-mono text-sm focus:border-emerald-500 outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handlePayBenefitPay(payAmount)}
-                    disabled={paying || !payAmount || Number(payAmount) < 0.100}
-                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 font-bold text-xs rounded-xl transition cursor-pointer"
-                  >
-                    {t.payCustomBtn || 'Pay Custom Amount'}
-                  </button>
-                </div>
-              )}
-
-              {/* Settle Full Tab Button */}
-              <button
-                onClick={() => handlePayBenefitPay(targetDebt)}
-                disabled={paying}
-                className="w-full min-h-[52px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] disabled:opacity-60 text-white font-bold py-3.5 rounded-2xl text-base shadow-lg shadow-emerald-900/40 transition flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {paying ? (
-                  <>
-                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>{t.connectingGateway}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>
-                      {t.payBenefit} • {targetName} ({t.currency} {targetDebt.toFixed(3)})
-                    </span>
-                    <span className="text-emerald-200">→</span>
-                  </>
-                )}
-              </button>
-            </div>
-          ) : (
+          {/* Settled Status Indicator when Debt is Cleared */}
+          {!isTargetDebt && (
             <div className="mt-5 w-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-bold py-3.5 rounded-2xl text-sm flex items-center justify-center gap-2">
               <CheckCircle2 className="w-4 h-4" />
               <span>{t.allSettled} ({targetName})</span>
@@ -1819,9 +1542,9 @@ export function KhataStatement() {
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                 {t.currentPin}
               </label>
-              <input 
-                type="password" 
-                placeholder="••••" 
+              <input
+                type="password"
+                placeholder="••••"
                 maxLength={4}
                 inputMode="numeric"
                 pattern="[0-9]*"
@@ -1835,9 +1558,9 @@ export function KhataStatement() {
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                 {t.newPin}
               </label>
-              <input 
-                type="password" 
-                placeholder="••••" 
+              <input
+                type="password"
+                placeholder="••••"
                 maxLength={4}
                 inputMode="numeric"
                 pattern="[0-9]*"
@@ -1847,7 +1570,7 @@ export function KhataStatement() {
               />
             </div>
 
-            <button 
+            <button
               type="submit"
               disabled={isChangingPin || oldPin.length !== 4 || newPin.length !== 4}
               className="w-full min-h-[48px] mt-1 bg-slate-800 hover:bg-slate-700 active:scale-[0.98] disabled:opacity-50 text-white font-bold py-3 rounded-2xl border border-slate-700 shadow-xs cursor-pointer text-xs transition"
@@ -1856,11 +1579,10 @@ export function KhataStatement() {
             </button>
 
             {pinMessage && (
-              <div className={`p-3 rounded-2xl text-center text-xs font-semibold ${
-                pinMessage.startsWith('✅') 
-                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' 
+              <div className={`p-3 rounded-2xl text-center text-xs font-semibold ${pinMessage.startsWith('✅')
+                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
                   : 'bg-red-500/10 text-red-400 border border-red-500/30'
-              }`}>
+                }`}>
                 {pinMessage}
               </div>
             )}
@@ -1895,17 +1617,6 @@ export function KhataStatement() {
         {t.brand} • NBR Tax Compliant Digital Statement
       </footer>
 
-      {/* BenefitPay Fawri+ Payment Modal */}
-      <BenefitPayModal
-        isOpen={showBenefitModal}
-        onClose={() => setShowBenefitModal(false)}
-        data={benefitPayData}
-        lang={lang}
-        onSuccess={() => {
-          fetchLedger(uuid, localStorage.getItem(pinKey) || '');
-        }}
-      />
-
       {/* Slide-out Hamburger Drawer */}
       <HamburgerDrawer
         isOpen={showDrawer}
@@ -1914,11 +1625,6 @@ export function KhataStatement() {
         lang={lang}
         onSelectLang={(newLang) => setLang(newLang)}
         isFrozen={account?.is_active === 0}
-        onOpenBenefitPay={() => {
-          if (account && Number(account.balance) > 0) {
-            handlePayBenefitPay(Number(account.balance));
-          }
-        }}
       />
 
       {/* Simplified Tax Invoice Receipt Modal */}

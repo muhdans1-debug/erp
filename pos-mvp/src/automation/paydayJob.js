@@ -120,7 +120,8 @@ export async function generatePaydayBatch(options = {}) {
   }
 }
 
-import { runPrePaydayBatch } from '../../services/whatsappService.js';
+import { runPrePaydayBatch, sendWhatsAppMessage } from '../../services/whatsappService.js';
+import { runCatchupDueReminders } from '../../services/khataDueSyncService.js';
 
 /**
  * Registers the monthly automated cron job.
@@ -150,6 +151,22 @@ export function startPaydayCron() {
     }
   });
 
+  // Hourly durable catch-up due-date state transition & idempotent collection sweep
+  cron.schedule('15 * * * *', async () => {
+    try {
+      const res = await runCatchupDueReminders({ sendWhatsAppFn: sendWhatsAppMessage });
+      console.log(`📆 [Khata Due-Date Catch-Up Sweep] Mode=${res.mode || 'SHADOW'} Evaluated=${res.evaluatedCustomers || 0} Transitions=${res.transitionsUpdated || 0} Queued=${res.remindersQueued || 0}`);
+    } catch (err) {
+      console.error('❌ Error during scheduled Khata due-date catch-up sweep:', err);
+    }
+  });
+
+  // Safe non-blocking catch-up sweep 22s after server boot (staggered away from 15s proof runner)
+  setTimeout(() => {
+    runCatchupDueReminders({ sendWhatsAppFn: sendWhatsAppMessage }).catch(() => {});
+  }, 22000);
+
   console.log('✅ Automated Payday Fawri+ Debt Recovery Cron Registered (Runs 28th of each month at 9:00 AM)');
   console.log('✅ Automated WhatsApp Pre-Payday Statements Cron Registered (Runs daily at 9:00 AM)');
+  console.log('✅ Durable Khata Due-Date Catch-Up Sweep Registered (Hourly at :15 + boot catch-up)');
 }

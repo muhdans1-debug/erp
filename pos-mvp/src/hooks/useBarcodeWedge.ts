@@ -1,13 +1,13 @@
-// pos-mvp/src/hooks/useBarcodeWedge.ts
 import { useEffect, useRef } from 'react';
 import { useCartStore } from '../store/cartStore';
 import { fetchProductByBarcode, lookupProductFast } from '../services/localDb';
+import { classifyExplicitScanToken } from '../../shared/scanClassifier.js';
 
 /**
  * Ultra-Speed POS Scanner Wedge Hook
  * Pillar 1: Intercepts native Android Sunmi Broadcast intents directly (< 0.1ms arrival)
- * Pillar 2: Resolves against Zero-GC in-memory catalog cache in microsecond O(1) time
- * Hardware fallback: Supports high-speed USB/Laser keyboard wedge with automatic deduplication
+ * Pillar 2: Strict Namespace Classification -> Explicit Customer/Receipt badges NEVER hit cart,
+ *           and Product SKU lookup ALWAYS runs BEFORE customer phone/legacy fallback.
  */
 export function useBarcodeWedge() {
   const buffer = useRef<string>('');
@@ -30,50 +30,42 @@ export function useBarcodeWedge() {
 
       console.log(`⚡ [UltraScan ${source}] Intercepted: ${cleanCode}`);
 
-      // Broadcast raw hardware scan event for drawers or modals (e.g. barcode binding, receiving)
-      window.dispatchEvent(new CustomEvent('hardware-barcode-scan', { detail: cleanCode }));
+      // Broadcast raw hardware scan event for modals/drawers (receiving, barcode binding); stop if claimed via preventDefault()
+      const notClaimed = window.dispatchEvent(
+        new CustomEvent('hardware-barcode-scan', { detail: cleanCode, cancelable: true })
+      );
+      if (!notClaimed) {
+        return;
+      }
 
-      // Check if cashier scanned a Return / Refund NBR invoice barcode
-      const upper = cleanCode.toUpperCase();
-      if (upper.startsWith('INV-') || upper.startsWith('REF-') || upper.startsWith('CN-')) {
+      // 1. Strict Namespace Classification (Receipts & Explicit Customer Tokens: AKC-, AKP:, /tab/, KHATA:, CUST-, UUID, NFC)
+      const explicit = classifyExplicitScanToken(cleanCode);
+      if (explicit.kind === 'RECEIPT_INVOICE') {
         window.dispatchEvent(new CustomEvent('receipt-barcode-scanned', { detail: cleanCode }));
         return;
       }
 
-      // Check if cashier scanned a Customer Digital Khata Pass / PWA tab QR code, EAN-13 In-Store Pass (Prefix 29), KHATA/CUST prefix, or Customer UUID
-      const isTabUrl = cleanCode.toLowerCase().includes('/tab/');
-      const isKhataPrefix = upper.startsWith('KHATA:') || upper.startsWith('KHATA-') || upper.startsWith('KHATA');
-      const isCustPrefix = upper.startsWith('CUST-') || upper.startsWith('CUST:') || upper.startsWith('CUST');
-      const isEanCustomer = cleanCode.length === 13 && cleanCode.startsWith('29');
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode);
-
-      if (isTabUrl || isKhataPrefix || isCustPrefix || isEanCustomer || isUuid) {
-        let extractedId = cleanCode;
-        if (isTabUrl) {
-          const match = cleanCode.match(/\/tab\/([^\/\?\#]+)/i);
-          extractedId = match ? match[1].trim() : cleanCode.split(/\/tab\//i)[1].split(/[\/?#]/)[0].trim();
-        } else if (upper.startsWith('KHATA:')) {
-          extractedId = cleanCode.slice(6).trim();
-        } else if (upper.startsWith('KHATA-')) {
-          extractedId = cleanCode.slice(6).trim();
-        } else if (upper.startsWith('KHATA')) {
-          extractedId = cleanCode.slice(5).trim();
-        } else if (upper.startsWith('CUST-')) {
-          extractedId = cleanCode.slice(5).trim();
-        } else if (upper.startsWith('CUST:')) {
-          extractedId = cleanCode.slice(5).trim();
-        } else if (upper.startsWith('CUST')) {
-          extractedId = cleanCode.slice(4).trim();
-        } else if (isEanCustomer) {
-          extractedId = String(parseInt(cleanCode.slice(2, 12), 10));
-        }
-        extractedId = extractedId.replace(/^#+|#+$/g, '');
-        console.log('💳 [Customer QR/Pass Intercepted]:', { extractedId, rawCode: cleanCode });
-        window.dispatchEvent(new CustomEvent('customer-barcode-scanned', { detail: { customerId: extractedId, rawCode: cleanCode } }));
+      if (explicit.kind === 'CUSTOMER_BADGE') {
+        console.log('💳 [Customer Pass/Badge Intercepted]:', {
+          reason: explicit.reason,
+          extractedId: explicit.normalizedToken,
+          rawCode: cleanCode
+        });
+        window.dispatchEvent(
+          new CustomEvent('customer-barcode-scanned', {
+            detail: { customerId: explicit.normalizedToken, rawCode: cleanCode }
+          })
+        );
         return;
       }
 
-      // Microsecond Fast-Path: Zero-GC in-memory catalog resolution (0.005ms)
+      // 2. Variable-weight / price Scale Barcodes (20/21/22 EAN-13) route straight to Checkout scale parser
+      if (explicit.isScaleCandidate) {
+        window.dispatchEvent(new CustomEvent('barcode-scan-miss', { detail: { scannedCode: cleanCode } }));
+        return;
+      }
+
+      // 3. Product Lookup FIRST (RAM O(1) -> SQLite/Server) so EAN-8 / UPC-A / EAN-13 (even 29...) NEVER confuse with customers
       const fastProduct = lookupProductFast(cleanCode);
       if (fastProduct) {
         useCartStore.getState().addItem(fastProduct);
@@ -81,28 +73,19 @@ export function useBarcodeWedge() {
         return;
       }
 
-      // If not a known product, check if it's a customer phone number (e.g. 8 digits like 33419279 or +973...)
-      const digitsOnly = cleanCode.replace(/\D/g, '');
-      if (digitsOnly.length >= 8 && digitsOnly.length <= 12) {
-        const phoneSuffix = digitsOnly.slice(-8);
-        console.log('💳 [Customer Phone Intercepted by Scanner Wedge]:', phoneSuffix);
-        window.dispatchEvent(new CustomEvent('customer-barcode-scanned', { detail: { customerId: phoneSuffix, rawCode: cleanCode } }));
-        return;
-      }
-
-      // Network / SQLite Fallback if not yet indexed in memory
       try {
         const product = await fetchProductByBarcode(cleanCode);
         if (product) {
           useCartStore.getState().addItem(product);
           window.dispatchEvent(new CustomEvent('barcode-scan-success', { detail: { product, scannedCode: cleanCode } }));
-        } else {
-          console.warn(`Item not found in catalog: ${cleanCode}`);
-          window.dispatchEvent(new CustomEvent('barcode-scan-miss', { detail: { scannedCode: cleanCode } }));
+          return;
         }
       } catch (err) {
         console.error('Barcode lookup fallback failed', err);
       }
+
+      // 4. Only on confirmed Product miss: forward to miss handler (checks existing customer phone/29-pass before Quick Add)
+      window.dispatchEvent(new CustomEvent('barcode-scan-miss', { detail: { scannedCode: cleanCode } }));
     };
 
     // 1. Native Sunmi Android Broadcast Receiver Listener (0.1ms arrival)

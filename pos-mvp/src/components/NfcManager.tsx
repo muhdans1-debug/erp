@@ -185,7 +185,7 @@ export default function NfcManager({
           signal: options.signal || controller.signal
         });
         clearTimeout(timeoutId);
-        if (res.ok) return res;
+        if (res.ok || res.status === 409) return res;
       } catch { }
     }
     const primaryUrl = `${(apiBase || DEFAULT_EDGE_API_URL).replace(/\/$/, '')}${path.startsWith('/') ? path : `/${path}`}`;
@@ -2433,40 +2433,61 @@ export default function NfcManager({
                 </div>
 
                 <div className="max-h-60 overflow-y-auto space-y-1.5 border border-[#2b272a] rounded-xl p-2 bg-[#0b090a]">
-                  {customersList
-                    .filter(c => !memberSearchQuery.trim() || (c.name || '').toLowerCase().includes(memberSearchQuery.toLowerCase()) || (c.cpr && c.cpr.includes(memberSearchQuery)) || (c.phone && c.phone.includes(memberSearchQuery)))
-                    .map(c => {
-                      const isChecked = editGroupMembers.includes(c.id);
-                      return (
-                        <label key={c.id} className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition text-xs border ${isChecked ? 'bg-indigo-500/15 border-indigo-500/35 font-bold' : 'bg-[#161416] border-transparent hover:bg-[#221f21] font-medium'}`}>
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="checkbox"
-                              checked={isChecked}
-                              onChange={(e) => {
-                                if (e.target.checked) setEditGroupMembers([...editGroupMembers, c.id]);
-                                else setEditGroupMembers(editGroupMembers.filter(id => id !== c.id));
-                              }}
-                              className="rounded border-[#383336] text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                            />
-                            <div>
-                              <p className="text-[#f8f9fa]">{c.name}</p>
-                              <div className="flex items-center gap-2 text-[10px] text-slate-400 font-normal">
-                                {c.phone && <span>Tel: {c.phone}</span>}
-                                {c.cpr && <span>CPR: {c.cpr}</span>}
-                                {c.batchNo && <span>Batch: {c.batchNo}</span>}
+                  {(() => {
+                    const nameCounts = new Map<string, number>();
+                    for (const cust of customersList) {
+                      const norm = String(cust.name || '').trim().toUpperCase();
+                      if (norm) nameCounts.set(norm, (nameCounts.get(norm) || 0) + 1);
+                    }
+                    return customersList
+                      .filter(c => !memberSearchQuery.trim() || (c.name || '').toLowerCase().includes(memberSearchQuery.toLowerCase()) || (c.cpr && c.cpr.includes(memberSearchQuery)) || (c.phone && c.phone.includes(memberSearchQuery)))
+                      .map(c => {
+                        const isChecked = editGroupMembers.includes(c.id);
+                        const isDupName = (nameCounts.get(String(c.name || '').trim().toUpperCase()) || 0) > 1;
+                        const cardStr = c.cardUid || c.nfcCardId;
+                        return (
+                          <label key={c.id} className={`flex items-center justify-between p-2.5 rounded-xl cursor-pointer transition text-xs border ${isChecked ? 'bg-indigo-500/15 border-indigo-500/35 font-bold' : 'bg-[#161416] border-transparent hover:bg-[#221f21] font-medium'}`}>
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  if (e.target.checked) setEditGroupMembers([...editGroupMembers, c.id]);
+                                  else setEditGroupMembers(editGroupMembers.filter(id => id !== c.id));
+                                }}
+                                className="rounded border-[#383336] text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                              />
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <p className="text-[#f8f9fa]">{c.name}</p>
+                                  {c.phone && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#221f21] text-emerald-300 font-mono font-bold border border-[#2b272a]">
+                                      {c.phone}
+                                    </span>
+                                  )}
+                                  {isDupName && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black uppercase">
+                                      Duplicate Name
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2 text-[10px] text-slate-400 font-normal mt-0.5">
+                                  {cardStr && <span className="font-mono">Card: …{String(cardStr).slice(-4)}</span>}
+                                  {c.cpr && <span>CPR: {c.cpr}</span>}
+                                  {c.batchNo && <span>Batch: {c.batchNo}</span>}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                          <div className="text-right">
-                            <span className={`text-xs ${Number(c.balance || 0) > 0 ? 'text-rose-600 font-black' : 'text-[#adb5bd] font-semibold'}`}>
-                              {Number(c.balance || 0).toFixed(3)} BHD
-                            </span>
-                            <p className="text-[10px] text-slate-400">Personal Khata</p>
-                          </div>
-                        </label>
-                      );
-                    })}
+                            <div className="text-right">
+                              <span className={`text-xs ${Number(c.balance || 0) > 0 ? 'text-rose-600 font-black' : 'text-[#adb5bd] font-semibold'}`}>
+                                {Number(c.balance || 0).toFixed(3)} BHD
+                              </span>
+                              <p className="text-[10px] text-slate-400">Personal Khata</p>
+                            </div>
+                          </label>
+                        );
+                      });
+                  })()}
                 </div>
               </div>
 

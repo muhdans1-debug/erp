@@ -1,0 +1,23 @@
+{
+  "name": "askar-control-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated Founder Control Plane API Worker & Synthetic Canary Engine",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "schema:init": "node scripts/initSchema.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "hono": "^4.7.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "typescript": "^5.5.2",
+    "wrangler": "^4.158.0"
+  }
+}

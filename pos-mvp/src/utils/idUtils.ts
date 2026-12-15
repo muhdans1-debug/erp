@@ -1,7 +1,7 @@
 /**
  * Safe UUID Generator for Secure & Insecure Contexts (LAN HTTP, Android WebView, Older Browsers)
  * In Chrome/Edge, `crypto.randomUUID` is strictly restricted to secure contexts (HTTPS or localhost).
- * Over LAN IP (e.g. http://192.168.8.7:3000), `crypto.randomUUID` is undefined in browser environments.
+ * Over LAN IP (e.g. http://192.168.8.45:3000), `crypto.randomUUID` is undefined in browser environments.
  */
 export function safeUUID(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

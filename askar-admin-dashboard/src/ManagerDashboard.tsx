@@ -1,20 +1,24 @@
-import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
-import { getAdminPin } from './utils/auth';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL } from './utils/apiConfig';
-import { fetchSalesReport, fetchFinancialMetrics } from './services/dataService';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
+import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
+import { getAdminPin, clearAdminPin } from './utils/auth';
+import {
+  getApiBaseUrl,
+  getWebSocketUrl,
+  DEFAULT_EDGE_API_URL,
+  LAN_SERVER_URL,
+  TAILSCALE_SERVER_URL,
+  setMasterEndpoint
+} from './utils/apiConfig';
 import {
   LayoutDashboard, Users, TrendingUp, Package, ArrowLeft, Receipt, X, Clock,
   CheckCircle, ShoppingCart, RefreshCw, AlertCircle, Check, Truck, PackageCheck,
   Printer, Search, FileText, Activity, MessageCircle, ShieldAlert, ArrowUpDown,
   Layers, Eye, Scale, Send, CreditCard, UserPlus, Trash2, Sliders, XCircle, RotateCcw,
-  Flame, Laptop, Smartphone, Sparkles, Banknote, MessageSquare
+  Flame, Laptop, Smartphone, Sparkles, Banknote, MessageSquare, HardDrive,
+  Bell, Settings, Lock, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { DashboardErrorBoundary } from './components/DashboardErrorBoundary';
+import FinancialOverview from './components/FinancialOverview';
 // --- LAZY-LOADED PAGES (never downloaded until the manager navigates to them) ---
-const SystemHealthPanel = lazy(() => import('./components/SystemHealthPanel'));
-const StoreAnalyticsHub = lazy(() => import('./components/StoreAnalyticsHub'));
-const ResilienceChaosHarbor = lazy(() => import('./components/ResilienceChaosHarbor'));
 const BarcodeGenerator = lazy(() => import('./BarcodeGenerator'));
 const StockManagement = lazy(() => import('./StockManagement'));
 const FinancialDashboard = lazy(() => import('./FinancialDashboard'));
@@ -28,30 +32,79 @@ const ScaleLabelStudio = lazy(() => import('./ScaleLabelStudio'));
 const EmployeeShiftReconciliation = lazy(() => import('./EmployeeShiftReconciliation'));
 const NfcManager = lazy(() => import('./NfcManager'));
 const BenefitPaySettingsPanel = lazy(() => import('./BenefitPaySettingsPanel'));
-const HealthAnalyticsView = lazy(() => import('./components/HealthAnalyticsView'));
+const OwnerWhatsAppReportPanel = lazy(() => import('./components/OwnerWhatsAppReportPanel'));
 // ---
-import { TableSkeleton, KpiCardSkeleton } from './Skeleton';
+import { TableSkeleton } from './Skeleton';
 import { useLaptopBridge } from './useLaptopBridge';
 import { UnifiedKhataJournal } from './components/UnifiedKhataJournal';
+import { KhataDueCollectionsPanel } from './components/KhataDueCollectionsPanel';
 import { WhatsAppAnalytics } from './components/WhatsAppAnalytics';
+import { useTierEntitlements } from './utils/useTierEntitlements';
+import { TierUpgradeGate } from './components/TierUpgradeGate';
 
 interface ManagerDashboardProps {
   apiBase?: string;
   onBackToPos?: () => void;
 }
 
+type DashboardTab =
+  | 'overview' | 'master' | 'pim' | 'produce'
+  | 'price_change' | 'pnl' | 'khata' | 'nfc' | 'whatsapp_analytics' | 'orders'
+  | 'stock' | 'barcodes' | 'spy' | 'vat' | 'whatsapp_po' | 'scale_labels'
+  | 'shifts' | 'benefitpay' | 'owner_reports';
+
+const TAB_TITLES: Record<DashboardTab, string> = {
+  overview: 'Overview',
+  master: 'Command Center',
+  spy: 'Register Spy',
+  pim: 'Product Catalog',
+  price_change: '60-Sec Price Change',
+  produce: 'Daily Produce',
+  barcodes: 'Barcode Labels',
+  scale_labels: 'Scale Labels',
+  orders: 'Purchase Orders',
+  stock: 'Stock & Logistics',
+  whatsapp_po: 'Distributor POs',
+  khata: 'Khata Ledgers',
+  whatsapp_analytics: 'WhatsApp Analytics',
+  nfc: 'NFC Card Manager',
+  pnl: 'Profit & Loss',
+  vat: 'NBR VAT Return',
+  shifts: 'Shift Audits',
+  benefitpay: 'BenefitPay Fawri+',
+  owner_reports: 'Owner WhatsApp Reports'
+};
+
 export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: ManagerDashboardProps) {
   const { remoteDrawerKick, remoteClearCart, remoteLockRegister } = useLaptopBridge();
-  const apiBase = propApiBase || getApiBaseUrl();
+  const [endpointOverride, setEndpointOverride] = useState<string>(() => propApiBase || getApiBaseUrl());
+  const apiBase = propApiBase || endpointOverride;
   const [selectedKhataCustomer, setSelectedKhataCustomer] = useState<any | null>(null);
   const [openBatchOnboardOnLoad, setOpenBatchOnboardOnLoad] = useState(false);
-  const [activeTab, setActiveTab] = useState<'overview' | 'master' | 'store_analytics' | 'resilience' | 'pim' | 'produce' | 'price_change' | 'pnl' | 'khata' | 'nfc' | 'whatsapp_analytics' | 'orders' | 'stock' | 'barcodes' | 'spy' | 'vat' | 'whatsapp_po' | 'scale_labels' | 'shifts' | 'benefitpay' | 'health' | 'health_analytics'>(() => {
+  const [commandSearch, setCommandSearch] = useState('');
+  const [backingUp, setBackingUp] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('askar_sidebar_collapsed') === '1';
+    }
+    return false;
+  });
+  const toggleSidebar = () => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('askar_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+  const [opsToast, setOpsToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<DashboardTab>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab') || params.get('view');
-      if (tabParam === 'health_analytics' || tabParam === 'downtime' || tabParam === 'forensics' || tabParam === 'health-analytics' || tabParam === 'hourly' || tabParam === 'sla' || tabParam === 'incident' || tabParam === 'incidents') return 'health_analytics';
-      if (tabParam === 'analytics' || tabParam === 'store_analytics' || tabParam === 'intelligence') return 'store_analytics';
-      if (tabParam === 'resilience' || tabParam === 'chaos' || tabParam === 'flight' || tabParam === 'harbor') return 'resilience';
       if (tabParam === 'price_change' || tabParam === 'price-change' || tabParam === '60s' || tabParam === 'flash-pricing') return 'price_change';
       if (tabParam === 'master' || tabParam === 'ledger' || tabParam === 'command') return 'master';
       if (tabParam === 'pim' || tabParam === 'products' || tabParam === 'catalog') return 'pim';
@@ -69,11 +122,12 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
       if (tabParam === 'scale_labels' || tabParam === 'scale') return 'scale_labels';
       if (tabParam === 'shifts' || tabParam === 'employees' || tabParam === 'reconciliation') return 'shifts';
       if (tabParam === 'benefitpay' || tabParam === 'benefit' || tabParam === 'fawri') return 'benefitpay';
-      if (tabParam === 'health' || tabParam === 'status' || tabParam === 'automation' || tabParam === 'sentinel') return 'health';
+      if (tabParam === 'owner_reports' || tabParam === 'owner-reports' || tabParam === 'owner') return 'owner_reports';
     }
     return 'overview';
   });
   const [pendingDraftsCount, setPendingDraftsCount] = useState<number>(0);
+  const { planLabel, hasEntitlement } = useTierEntitlements(apiBase);
 
   // Remote NFC Hardware Relay: Auto-detect physical NFC taps beamed from Sunmi terminal
   const [activeNfcCustomer, setActiveNfcCustomer] = useState<any | null>(null);
@@ -115,15 +169,12 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
       setActiveNfcCustomer(null);
     };
 
-    // 1. WebSocket Bridge Connection (:3000/ws)
     const connectWs = () => {
       if (unmounted) return;
+      const wsUrl = getWebSocketUrl(apiBase);
+      if (!wsUrl) return;
       try {
-        const wsHost = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
-        ws = new WebSocket(`ws://${wsHost}:3000/ws`);
-        ws.onopen = () => {
-          console.log(`⚡ [Manager Dashboard] Remote NFC Relay WebSocket connected to ws://${wsHost}:3000/ws`);
-        };
+        ws = new WebSocket(wsUrl);
         ws.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data);
@@ -168,730 +219,469 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
     return () => clearInterval(interval);
   }, [apiBase]);
 
+  const handleQuickHotBackup = async () => {
+    setBackingUp(true);
+    setOpsToast(null);
+    try {
+      const pin = getAdminPin();
+      const res = await fetch(`${apiBase}/api/system/backup/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(pin ? { 'x-manager-pin': pin } : {})
+        },
+        body: JSON.stringify({ trigger: 'HEADER_QUICK_BACKUP' })
+      });
+      if (res.ok) {
+        const d = await res.json();
+        setOpsToast({ type: 'success', msg: `Hot SQLite snapshot saved (${d.sizeMb || '?'} MB).` });
+      } else {
+        setOpsToast({ type: 'error', msg: 'Hot backup failed or requires local Master connection.' });
+      }
+    } catch (err: any) {
+      setOpsToast({ type: 'error', msg: err.message || 'Backup endpoint unreachable.' });
+    } finally {
+      setBackingUp(false);
+      setTimeout(() => setOpsToast(null), 5000);
+    }
+  };
+
+  const handleSwitchEndpoint = (url: string) => {
+    const normalized = setMasterEndpoint(url);
+    setEndpointOverride(normalized);
+    setOpsToast({ type: 'success', msg: `Switched active API target to ${normalized}` });
+    setTimeout(() => setOpsToast(null), 3500);
+  };
+
+  const navSections: Array<{
+    section: string;
+    items: Array<{
+      id: DashboardTab;
+      label: string;
+      icon: React.ReactNode;
+      badge?: string | number;
+      requiredFlag?: string;
+      requiredTier?: string;
+    }>;
+  }> = [
+    {
+      section: 'Overview & Operations',
+      items: [
+        { id: 'overview', label: 'Overview', icon: <LayoutDashboard size={17} />, requiredFlag: 'corePosAndKhata' },
+        { id: 'master', label: 'Command Center', icon: <Activity size={17} />, requiredFlag: 'counterReportsAndDatedTx' },
+        { id: 'spy', label: 'Register Spy', icon: <Eye size={17} />, requiredFlag: 'registerSpyAndRemoteCtrl', requiredTier: 'Plan 2 — Live Eye (BD 29/mo)' }
+      ]
+    },
+    {
+      section: 'Catalog & Pricing',
+      items: [
+        { id: 'pim', label: 'Product Catalog', icon: <Layers size={17} />, requiredFlag: 'catalogStockAndProduce' },
+        { id: 'price_change', label: '60-Sec Price Change', icon: <Sparkles size={17} />, requiredFlag: 'catalogStockAndProduce' },
+        { id: 'produce', label: 'Daily Produce', icon: <Package size={17} />, requiredFlag: 'catalogStockAndProduce' },
+        { id: 'barcodes', label: 'Barcode Labels', icon: <Printer size={17} />, requiredFlag: 'catalogStockAndProduce' },
+        { id: 'scale_labels', label: 'Scale Labels', icon: <Scale size={17} />, requiredFlag: 'catalogStockAndProduce' }
+      ]
+    },
+    {
+      section: 'Orders & Inventory',
+      items: [
+        { id: 'orders', label: 'Purchase Orders', icon: <ShoppingCart size={17} />, badge: pendingDraftsCount > 0 ? pendingDraftsCount : undefined, requiredFlag: 'predictiveRestockAndReceiving', requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)' },
+        { id: 'stock', label: 'Stock & Logistics', icon: <Truck size={17} />, requiredFlag: 'catalogStockAndProduce' },
+        { id: 'whatsapp_po', label: 'Distributor POs', icon: <Send size={17} />, requiredFlag: 'predictiveRestockAndReceiving', requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)' }
+      ]
+    },
+    {
+      section: 'Khata & Customers',
+      items: [
+        { id: 'khata', label: 'Khata Ledgers', icon: <Users size={17} />, requiredFlag: 'corePosAndKhata' },
+        { id: 'whatsapp_analytics', label: 'WhatsApp Analytics', icon: <MessageSquare size={17} />, badge: 'LIVE', requiredFlag: 'automatedKhataRecovery', requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)' },
+        { id: 'nfc', label: 'NFC Card Manager', icon: <CreditCard size={17} />, requiredFlag: 'corePosAndKhata' }
+      ]
+    },
+    {
+      section: 'Finance & Audits',
+      items: [
+        { id: 'pnl', label: 'Profit & Loss', icon: <TrendingUp size={17} />, requiredFlag: 'nbrVatAndLivePnl', requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)' },
+        { id: 'vat', label: 'NBR VAT Return', icon: <Receipt size={17} />, requiredFlag: 'nbrVatAndLivePnl', requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)' },
+        { id: 'shifts', label: 'Shift Audits', icon: <Clock size={17} />, requiredFlag: 'shiftCashAudit', requiredTier: 'Plan 2 — Live Eye (BD 29/mo)' },
+        { id: 'benefitpay', label: 'BenefitPay Fawri+', icon: <Banknote size={17} />, requiredFlag: 'BenefitPay' },
+        { id: 'owner_reports', label: 'Owner Reports', icon: <FileText size={17} />, badge: 'WA', requiredFlag: 'ownerWhatsappPulse', requiredTier: 'Plan 2 — Live Eye (BD 29/mo)' }
+      ]
+    }
+  ];
+
+  const matchingQuickJump = useMemo(() => {
+    const q = commandSearch.trim().toLowerCase();
+    if (!q) return [];
+    return navSections
+      .flatMap((s) => s.items)
+      .filter((item) => item.label.toLowerCase().includes(q) || item.id.includes(q))
+      .slice(0, 5);
+  }, [commandSearch]);
+
+  const activeEndpointLabel = apiBase.includes('100.105.187.46')
+    ? 'Lenovo Tailscale'
+    : apiBase.includes('192.168.8.45')
+      ? 'Shop LAN Master'
+      : apiBase.includes('workers.dev')
+        ? 'Cloudflare Edge'
+        : 'Localhost :3000';
+
+  const isEdgeLayout = activeTab === 'barcodes' || activeTab === 'pim' || activeTab === 'produce' || activeTab === 'price_change';
+
   return (
-    <div
-      style={{
-        display: 'flex',
-        height: '100vh',
-        width: '100vw',
-        backgroundColor: '#f8fafc',
-        color: '#0f172a',
-        fontFamily: 'system-ui, -apple-system, sans-serif',
-        overflow: 'hidden',
-      }}
-      className="flex h-screen w-screen bg-slate-50 text-slate-900 overflow-hidden"
-    >
-      {/* Pinned Fixed Sidebar Navigation (288px) with Full Scrolling */}
-      <div
-        className="fixed left-0 top-0 h-screen w-[288px] bg-slate-900 text-white flex flex-col shadow-2xl z-30 overflow-hidden select-none border-r border-slate-800"
+    <div className="flex h-screen w-screen bg-black text-[#F5EFE6] overflow-hidden p-2.5 gap-3">
+      {/* Collapsible Floating Noir Sidebar (Expanded: Concave Cutout Pill Tabs, Collapsed: Circular Dock) */}
+      <aside
+        className={`noir-sidebar-shell shrink-0 h-full flex flex-col z-30 overflow-hidden select-none transition-all duration-200 ${
+          isSidebarCollapsed ? "w-[74px] rounded-[28px]" : "w-[274px] rounded-[26px]"
+        }`}
       >
-        <div style={{ padding: '18px 20px', borderBottom: '1px solid #1e293b', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <div>
-            <h2 style={{ fontSize: '18px', fontWeight: 800, color: '#10b981', margin: 0, letterSpacing: '-0.02em' }}>
-              Askar Supermarket
-            </h2>
-            <p style={{ fontSize: '11px', color: '#94a3b8', margin: '2px 0 0 0', fontWeight: 600 }}>
-              Back-Office Control Center
-            </p>
-          </div>
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" title="System Online" />
-        </div>
+        {!isSidebarCollapsed && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute right-0 top-2 bottom-2 w-[12px] rounded-l-[16px] bg-[#F5EFE6] z-[1]"
+          />
+        )}
 
-        <nav
-          className="custom-sidebar-scroll flex-1 select-none"
-          style={{
-            flex: 1,
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            minHeight: 0,
-            padding: '10px 10px 30px 10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '4px',
-            scrollbarWidth: 'thin',
-            scrollbarColor: '#334155 #0f172a',
-          }}
-        >
-          <div className="px-2 pt-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Overview & Operations
-          </div>
-
-          <button
-            onClick={() => setActiveTab('overview')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'overview' ? '#059669' : 'transparent',
-              color: activeTab === 'overview' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <LayoutDashboard size={18} />
-            <span>Overview & Analytics</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('store_analytics')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'store_analytics' ? '#4f46e5' : 'transparent',
-              color: activeTab === 'store_analytics' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <TrendingUp size={18} />
-              <span>Retail Intelligence</span>
-            </div>
-            <span style={{
-              fontSize: '10px',
-              fontWeight: 800,
-              padding: '2px 6px',
-              borderRadius: '9999px',
-              backgroundColor: activeTab === 'store_analytics' ? '#ffffff' : '#312e81',
-              color: activeTab === 'store_analytics' ? '#4f46e5' : '#a5b4fc',
-            }}>
-              VIP
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('resilience')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'resilience' ? '#d97706' : 'transparent',
-              color: activeTab === 'resilience' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Flame size={18} />
-              <span>Chaos & Resilience</span>
-            </div>
-            <span style={{
-              fontSize: '10px',
-              fontWeight: 800,
-              padding: '2px 6px',
-              borderRadius: '9999px',
-              backgroundColor: activeTab === 'resilience' ? '#ffffff' : '#78350f',
-              color: activeTab === 'resilience' ? '#d97706' : '#fde68a',
-            }}>
-              PRO
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('master')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'master' ? '#059669' : 'transparent',
-              color: activeTab === 'master' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Activity size={18} />
-            <span>Command Center (Master)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('spy')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'spy' ? '#059669' : 'transparent',
-              color: activeTab === 'spy' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Eye size={18} />
-            <span>Register Spy (Till)</span>
-          </button>
-
-          <div className="px-2 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Catalog & Pricing
-          </div>
-
-          <button
-            onClick={() => setActiveTab('pim')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'pim' ? '#059669' : 'transparent',
-              color: activeTab === 'pim' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Layers size={18} />
-            <span>Product Catalog (PIM)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('price_change')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 700,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'price_change' ? '#f59e0b' : 'transparent',
-              color: activeTab === 'price_change' ? '#0f172a' : '#cbd5e1',
-            }}
-          >
-            <span style={{ fontSize: '16px' }}>⚡</span>
-            <span>60-Sec Price Change</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('produce')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'produce' ? '#059669' : 'transparent',
-              color: activeTab === 'produce' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <span style={{ fontSize: '16px' }}>🥦</span>
-            <span>Daily Produce & Veggies</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('barcodes')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'barcodes' ? '#059669' : 'transparent',
-              color: activeTab === 'barcodes' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Printer size={18} />
-            <span>Barcode Labels</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('scale_labels')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'scale_labels' ? '#059669' : 'transparent',
-              color: activeTab === 'scale_labels' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Scale size={18} />
-            <span>Scale & Produce Labels</span>
-          </button>
-
-          <div className="px-2 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Orders & Inventory
-          </div>
-
-          <button
-            onClick={() => setActiveTab('orders')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'orders' ? '#059669' : 'transparent',
-              color: activeTab === 'orders' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <ShoppingCart size={18} />
-              <span>Purchase Orders</span>
-            </div>
-            {pendingDraftsCount > 0 && (
-              <span
-                style={{
-                  backgroundColor: '#f59e0b',
-                  color: '#ffffff',
-                  fontSize: '10px',
-                  fontWeight: 'bold',
-                  padding: '2px 7px',
-                  borderRadius: '9999px',
-                }}
-              >
-                {pendingDraftsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('stock')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'stock' ? '#059669' : 'transparent',
-              color: activeTab === 'stock' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <Truck size={18} />
-              <span>Stock & Logistics</span>
-            </div>
-            {pendingDraftsCount > 0 && (
-              <span
-                style={{
-                  backgroundColor: '#f59e0b',
-                  color: '#ffffff',
-                  fontSize: '10px',
-                  fontWeight: 'bold',
-                  padding: '2px 7px',
-                  borderRadius: '9999px',
-                }}
-              >
-                {pendingDraftsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('whatsapp_po')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'whatsapp_po' ? '#059669' : 'transparent',
-              color: activeTab === 'whatsapp_po' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Send size={18} />
-            <span>WhatsApp Distributor POs</span>
-          </button>
-
-          <div className="px-2 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Khata & Customers
-          </div>
-
-          <button
-            onClick={() => setActiveTab('khata')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'khata' ? '#059669' : 'transparent',
-              color: activeTab === 'khata' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Users size={18} />
-            <span>Khata Ledgers</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('whatsapp_analytics')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'whatsapp_analytics' ? '#059669' : 'transparent',
-              color: activeTab === 'whatsapp_analytics' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <MessageSquare size={18} />
-            <span>WhatsApp Analytics</span>
-            <span style={{
-              marginLeft: 'auto',
-              fontSize: '10px',
-              fontWeight: 'bold',
-              padding: '2px 7px',
-              borderRadius: '9999px',
-              backgroundColor: activeTab === 'whatsapp_analytics' ? '#ffffff' : '#064e3b',
-              color: activeTab === 'whatsapp_analytics' ? '#065f46' : '#6ee7b7'
-            }}>
-              Live
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('nfc')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'nfc' ? '#059669' : 'transparent',
-              color: activeTab === 'nfc' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <CreditCard size={18} />
-            <span>NFC Card Manager</span>
-            <span style={{
-              marginLeft: 'auto',
-              fontSize: '10px',
-              fontWeight: 'bold',
-              padding: '2px 7px',
-              borderRadius: '9999px',
-              backgroundColor: activeTab === 'nfc' ? '#ffffff' : '#064e3b',
-              color: activeTab === 'nfc' ? '#065f46' : '#6ee7b7'
-            }}>
-              Relay
-            </span>
-          </button>
-
-          <div className="px-2 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            Finance & Audits
-          </div>
-
-          <button
-            onClick={() => setActiveTab('pnl')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'pnl' ? '#059669' : 'transparent',
-              color: activeTab === 'pnl' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <TrendingUp size={18} />
-            <span>Profit & Loss (P&L)</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('vat')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'vat' ? '#059669' : 'transparent',
-              color: activeTab === 'vat' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Receipt size={18} />
-            <span>Bahrain NBR VAT Return</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('shifts')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'shifts' ? '#059669' : 'transparent',
-              color: activeTab === 'shifts' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Clock size={18} />
-            <span>Shift & Cashier Audits</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('benefitpay')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'benefitpay' ? '#dc2626' : 'transparent',
-              color: activeTab === 'benefitpay' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <CreditCard size={18} />
-            <span>BenefitPay Account</span>
-            <span
-              style={{
-                marginLeft: 'auto',
-                fontSize: '10px',
-                fontWeight: 'bold',
-                padding: '2px 7px',
-                borderRadius: '9999px',
-                backgroundColor: activeTab === 'benefitpay' ? '#ffffff' : '#450a0a',
-                color: activeTab === 'benefitpay' ? '#dc2626' : '#fca5a5',
-              }}
-            >
-              Fawri+ ⚡
-            </span>
-          </button>
-
-          <div className="px-2 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-            System Diagnostics
-          </div>
-
-          <button
-            onClick={() => setActiveTab('health')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 600,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'health' ? '#0284c7' : 'transparent',
-              color: activeTab === 'health' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <Activity size={18} />
-            <span>System Health & Sentinel</span>
-            <span
-              style={{
-                marginLeft: 'auto',
-                fontSize: '10px',
-                fontWeight: 'bold',
-                padding: '2px 7px',
-                borderRadius: '9999px',
-                backgroundColor: activeTab === 'health' ? '#ffffff' : '#0c4a6e',
-                color: activeTab === 'health' ? '#0284c7' : '#38bdf8',
-              }}
-            >
-              LIVE
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('health_analytics')}
-            style={{
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px',
-              padding: '9px 12px',
-              borderRadius: '8px',
-              border: 'none',
-              fontWeight: 700,
-              fontSize: '13px',
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              backgroundColor: activeTab === 'health_analytics' ? '#4f46e5' : 'transparent',
-              color: activeTab === 'health_analytics' ? '#ffffff' : '#cbd5e1',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <TrendingUp size={18} />
-              <span>Downtime & Health Graphs</span>
-            </div>
-            <span
-              style={{
-                fontSize: '10px',
-                fontWeight: 'bold',
-                padding: '2px 7px',
-                borderRadius: '9999px',
-                backgroundColor: activeTab === 'health_analytics' ? '#ffffff' : '#312e81',
-                color: activeTab === 'health_analytics' ? '#4f46e5' : '#a5b4fc',
-              }}
-            >
-              24H LIVE
-            </span>
-          </button>
-        </nav>
-
-        {/* Back to POS Navigation */}
-        {onBackToPos && (
-          <div style={{ padding: '12px 14px', borderTop: '1px solid #1e293b', flexShrink: 0, backgroundColor: '#090d16' }}>
+        {/* Sidebar Header */}
+        {isSidebarCollapsed ? (
+          <div className="pt-3.5 pb-2.5 border-b border-[rgba(245,239,230,0.08)] flex flex-col items-center gap-2 shrink-0">
             <button
-              onClick={onBackToPos}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '10px 14px',
-                borderRadius: '8px',
-                backgroundColor: '#1e293b',
-                color: '#e2e8f0',
-                border: '1px solid #334155',
-                fontWeight: 'bold',
-                fontSize: '12px',
-                cursor: 'pointer',
-              }}
+              type="button"
+              onClick={toggleSidebar}
+              className="w-10 h-10 rounded-full flex items-center justify-center text-[#090807] font-black text-sm bg-gradient-to-b from-[#FFFDF9] via-[#F5EFE6] to-[#DECAA7] shadow-[0_0_20px_rgba(245,239,230,0.32)] cursor-pointer transition-transform hover:scale-105"
+              title="Expand navigation sidebar"
+              aria-label="Expand navigation sidebar"
             >
-              <ArrowLeft size={15} />
-              <span>Back to Register</span>
+              A
+            </button>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="noir-rail-pill w-7 h-7 rounded-full flex items-center justify-center cursor-pointer"
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+            >
+              <ChevronRight size={13} className="text-[#E5D3B3]" />
+            </button>
+          </div>
+        ) : (
+          <div className="pl-4 pr-6 pt-4 pb-3 border-b border-[rgba(245,239,230,0.08)] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full flex items-center justify-center text-[#090807] font-black text-xs shrink-0 bg-gradient-to-b from-[#FFFDF9] via-[#F5EFE6] to-[#DECAA7] shadow-[0_0_18px_rgba(245,239,230,0.28)]">
+                A
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-[13.5px] font-extrabold text-[#F5EFE6] m-0 tracking-tight truncate">
+                  Askar Command
+                </h2>
+                <p className="text-[10px] text-[#7C7367] m-0 font-semibold flex items-center gap-1.5 truncate">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#6EE7B7] animate-pulse shrink-0" />
+                  <span>Back-Office Control</span>
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="noir-rail-pill w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+            >
+              <ChevronLeft size={14} className="text-[#F5EFE6]" />
             </button>
           </div>
         )}
-      </div>
 
-      {/* Main Content Area with ml-[288px] and max-w-7xl containment */}
-      <main className={`ml-[288px] flex-1 h-screen overflow-y-auto bg-slate-50 ${activeTab === 'barcodes' || activeTab === 'pim' || activeTab === 'produce' || activeTab === 'price_change' ? 'p-0' : 'p-6 lg:p-8'}`}>
-        <div className={activeTab === 'barcodes' || activeTab === 'pim' || activeTab === 'produce' || activeTab === 'price_change' ? 'w-full h-full' : 'max-w-7xl mx-auto w-full'}>
-          {/* Sleek Toast when an NFC Card is tapped on Sunmi while on another tab */}
-          {activeTab !== 'nfc' && (activeNfcCustomer || unknownNfcTag) && (
-            <div className="mb-5 px-5 py-3.5 bg-slate-900 border-2 border-emerald-500 rounded-2xl shadow-xl flex items-center justify-between gap-4 text-white animate-in slide-in-from-top-3">
-              <div className="flex items-center gap-3">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold">
-                    {activeNfcCustomer
-                      ? `⚡ Sunmi Tap: ${activeNfcCustomer.name} (Debt: ${(Number(activeNfcCustomer.balance || activeNfcCustomer.outstanding_balance || 0)).toFixed(3)} BHD)`
-                      : `⚠️ Unregistered Card Tapped on Sunmi: ${unknownNfcTag}`
-                    }
-                  </span>
+        {/* Navigation Items */}
+        {isSidebarCollapsed ? (
+          <nav className="noir-scrollbar-hidden flex-1 px-2 py-2.5 space-y-2.5">
+            {navSections.map((group, groupIdx) => (
+              <div key={group.section} className="space-y-1.5">
+                {groupIdx > 0 && (
+                  <div className="w-6 h-px bg-[rgba(245,239,230,0.10)] mx-auto my-1.5" />
+                )}
+                {group.items.map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      title={item.label}
+                      aria-label={item.label}
+                      className={`relative w-[42px] h-[42px] mx-auto rounded-full flex items-center justify-center cursor-pointer transition-all ${
+                        isActive ? "noir-rail-circle-active" : "noir-rail-pill"
+                      }`}
+                    >
+                      {item.icon}
+                      {item.badge !== undefined && (
+                        <span
+                          className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-[#090808] ${
+                            isActive ? "bg-[#090807]" : "bg-[#6EE7B7]"
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+        ) : (
+          <nav className="noir-scrollbar-hidden flex-1 pl-3 pr-0 py-3.5 space-y-4">
+            {navSections.map((group) => (
+              <div key={group.section}>
+                <div className="px-3.5 pr-6 pb-1.5 text-[10px] font-bold uppercase tracking-[0.11em] text-[#7C7367]">
+                  {group.section}
                 </div>
+                <div className="space-y-1.5">
+                  {group.items.map((item) => {
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setActiveTab(item.id)}
+                        className={
+                          isActive
+                            ? "w-full flex items-center justify-between gap-2 pl-3.5 pr-6 py-2.5 text-[12.5px] font-extrabold cursor-pointer transition-all noir-tab-cutout"
+                            : "w-[calc(100%-20px)] flex items-center justify-between gap-2 px-3.5 py-2 rounded-full text-[12.5px] font-semibold cursor-pointer noir-rail-pill"
+                        }
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className={isActive ? "text-[#090807]" : "text-[#C6BDB0]"}>{item.icon}</span>
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {!hasEntitlement(item.requiredFlag) ? (
+                          <Lock size={12} className="text-amber-400 shrink-0" />
+                        ) : item.badge !== undefined ? (
+                          <span
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                              isActive
+                                ? "bg-[#090807] text-[#F5EFE6]"
+                                : "bg-[#090808] border border-[rgba(245,239,230,0.16)] text-[#E5D3B3]"
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+        )}
+
+        {/* Bottom Master Endpoint Switcher & Lock Utility */}
+        {isSidebarCollapsed ? (
+          <div className="py-3 px-2 border-t border-[rgba(245,239,230,0.08)] flex flex-col items-center gap-2 shrink-0">
+            {onBackToPos && (
+              <button
+                type="button"
+                onClick={onBackToPos}
+                className="noir-rail-pill w-[38px] h-[38px] rounded-full flex items-center justify-center cursor-pointer"
+                title="Back to POS"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearAdminPin();
+                window.location.reload();
+              }}
+              className="noir-rail-pill w-[38px] h-[38px] rounded-full flex items-center justify-center cursor-pointer"
+              title="Lock Console"
+            >
+              <Lock size={14} className="text-[#E5D3B3]" />
+            </button>
+          </div>
+        ) : (
+          <div className="pl-3 pr-6 py-3 border-t border-[rgba(245,239,230,0.08)] space-y-2 shrink-0">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7C7367] mb-1 px-1">
+                Master Server Target
+              </label>
+              <select
+                value={apiBase}
+                onChange={(e) => handleSwitchEndpoint(e.target.value)}
+                className="w-full bg-[#0D0C0B] border border-[rgba(245,239,230,0.12)] rounded-full px-3 py-1.5 text-[11px] font-semibold text-[#F5EFE6] focus:outline-none focus:border-[#E5D3B3]"
+              >
+                <option value={TAILSCALE_SERVER_URL}>Lenovo Tailscale (100.105.187.46)</option>
+                <option value={LAN_SERVER_URL}>Shop LAN (192.168.8.45)</option>
+                <option value="http://localhost:3000">Localhost (:3000)</option>
+                <option value={DEFAULT_EDGE_API_URL}>Cloudflare Edge (Failover)</option>
+              </select>
+            </div>
+
+            <div className="flex gap-2">
+              {onBackToPos && (
+                <button
+                  type="button"
+                  onClick={onBackToPos}
+                  className="flex-1 noir-rail-pill rounded-full px-2.5 py-2 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowLeft size={13} />
+                  <span>POS</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  clearAdminPin();
+                  window.location.reload();
+                }}
+                className="flex-1 noir-rail-pill rounded-full px-2.5 py-2 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Lock Admin Console"
+              >
+                <Lock size={13} className="text-[#E5D3B3]" />
+                <span>Lock Console</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      {/* Main Content Area */}
+      <main className={`flex-1 h-full overflow-y-auto bg-black rounded-[22px] ${isEdgeLayout ? "p-0" : "p-3 lg:p-5"}`}>
+        <div className={isEdgeLayout ? "w-full h-full" : "max-w-[1380px] mx-auto w-full space-y-4"}>
+          {!isEdgeLayout && (
+            <header className="space-y-3.5 pb-1">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl lg:text-[28px] font-extrabold tracking-tight text-[#F5EFE6] m-0">
+                    Askar Command, <span className="text-[#E5D3B3]">{TAB_TITLES[activeTab]}</span>
+                  </h1>
+                  <p className="text-xs text-[#7C7367] mt-0.5 m-0">
+                    Live Bahrain Retail & Khata Telemetry • {activeEndpointLabel} ({apiBase.replace(/^https?:\/\//, "")})
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleQuickHotBackup}
+                    disabled={backingUp}
+                    className="noir-pill w-9 h-9 flex items-center justify-center cursor-pointer"
+                    title="Trigger Hot SQLite Backup on Master Server"
+                  >
+                    <HardDrive size={15} className={backingUp ? "animate-pulse text-[#E5D3B3]" : "text-[#C6BDB0]"} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("orders")}
+                    className="noir-pill w-9 h-9 flex items-center justify-center cursor-pointer"
+                    title="Purchase Orders"
+                  >
+                    <Bell size={15} className="text-[#C6BDB0]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("shifts")}
+                    className="noir-pill w-9 h-9 flex items-center justify-center cursor-pointer"
+                    title="Shift Audits"
+                  >
+                    <Settings size={15} className="text-[#C6BDB0]" />
+                  </button>
+                  <div className="noir-tile px-3.5 py-1.5 rounded-full flex items-center gap-2 text-xs">
+                    <span className="w-2 h-2 rounded-full bg-[#6EE7B7]" />
+                    <span className="font-bold text-[#F5EFE6]">Manager</span>
+                    <span className="text-[#E5D3B3] hidden md:inline">• {planLabel}</span>
+                    <span className="text-[#7C7367] hidden sm:inline">• {activeEndpointLabel}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Secondary Capsule Strip + Quick-Jump Command Search */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#060607] border border-[rgba(245,239,230,0.08)]">
+                  {[
+                    { id: "overview" as DashboardTab, label: "Overview" },
+                    { id: "khata" as DashboardTab, label: "Khata" },
+                    { id: "stock" as DashboardTab, label: "Stock" },
+                    { id: "pnl" as DashboardTab, label: "P&L" },
+                    { id: "master" as DashboardTab, label: "Command" }
+                  ].map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setActiveTab(pill.id)}
+                      className={`px-3.5 py-1.5 text-xs font-bold cursor-pointer ${
+                        activeTab === pill.id ? "noir-pill-active" : "text-[#7C7367] hover:text-[#F5EFE6]"
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-80">
+                  <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#7C7367]" />
+                  <input
+                    type="text"
+                    value={commandSearch}
+                    onChange={(e) => setCommandSearch(e.target.value)}
+                    placeholder="Jump to module (e.g. khata, vat, stock)..."
+                    className="w-full bg-[#0F0E0D] border border-[rgba(245,239,230,0.10)] rounded-full pl-9 pr-4 py-1.5 text-xs text-[#F5EFE6] placeholder:text-[#7C7367] focus:outline-none focus:border-[#E5D3B3]"
+                  />
+                  {matchingQuickJump.length > 0 && (
+                    <div className="noir-tooltip absolute right-0 left-0 mt-1.5 p-1.5 z-50 space-y-0.5">
+                      {matchingQuickJump.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveTab(m.id);
+                            setCommandSearch("");
+                          }}
+                          className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold text-[#F5EFE6] hover:bg-[#0F0E0D] flex items-center gap-2 cursor-pointer"
+                        >
+                          <span className="text-[#E5D3B3]">{m.icon}</span>
+                          <span>{m.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {opsToast && (
+                <div className={`px-4 py-2.5 rounded-xl text-xs font-bold border flex items-center justify-between ${
+                  opsToast.type === "success"
+                    ? "bg-[#6EE7B7]/10 border-[#6EE7B7]/30 text-[#6EE7B7]"
+                    : "bg-[#F87171]/10 border-[#F87171]/30 text-[#F87171]"
+                }`}>
+                  <span>{opsToast.msg}</span>
+                  <button type="button" onClick={() => setOpsToast(null)} className="cursor-pointer"><X size={14} /></button>
+                </div>
+              )}
+            </header>
+          )}
+
+          {/* Sleek Toast when an NFC Card is tapped on Sunmi while on another tab */}
+          {activeTab !== "nfc" && (activeNfcCustomer || unknownNfcTag) && (
+            <div className="noir-card px-5 py-3.5 border-[rgba(229,211,179,0.45)] flex items-center justify-between gap-4 text-[#F5EFE6]">
+              <div className="flex items-center gap-3">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#6EE7B7] animate-pulse shrink-0" />
+                <span className="text-xs font-bold">
+                  {activeNfcCustomer
+                    ? `Sunmi Tap: ${activeNfcCustomer.name} (Debt: ${(Number(activeNfcCustomer.balance || activeNfcCustomer.outstanding_balance || 0)).toFixed(3)} BHD)`
+                    : `Unregistered Card Tapped on Sunmi: ${unknownNfcTag}`}
+                </span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => {
-                    setActiveTab('nfc');
+                    setActiveTab("nfc");
                     setActiveNfcCustomer(null);
                     setUnknownNfcTag(null);
                   }}
-                  className="px-4 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs rounded-xl shadow transition flex items-center gap-1.5 cursor-pointer"
+                  className="noir-cta-cream px-4 py-1.5 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <CreditCard size={14} />
                   <span>Open in NFC Manager</span>
@@ -901,7 +691,7 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
                     setActiveNfcCustomer(null);
                     setUnknownNfcTag(null);
                   }}
-                  className="p-1.5 hover:bg-slate-800 text-slate-400 hover:text-white rounded-lg transition cursor-pointer"
+                  className="p-1.5 hover:bg-[#0F0E0D] text-[#7C7367] hover:text-[#F5EFE6] rounded-lg transition cursor-pointer"
                 >
                   <X size={15} />
                 </button>
@@ -909,62 +699,97 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
             </div>
           )}
 
-          {activeTab === 'overview' && <FinancialOverview apiBase={apiBase} />}
+          {activeTab === "overview" && (
+            <FinancialOverview
+              apiBase={apiBase}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+            />
+          )}
           <DashboardErrorBoundary fallbackTitle="Dashboard Module Error">
-            <Suspense fallback={<div className="flex items-center justify-center h-64 text-slate-500 font-bold text-sm">Loading...</div>}>
-              {activeTab === 'master' && <MasterReport apiBase={apiBase} />}
-              {activeTab === 'pim' && <ProductManagement apiBase={apiBase} />}
-              {activeTab === 'produce' && <ProducePriceCommander apiBase={apiBase} initialMode="catalog" />}
-              {activeTab === 'price_change' && <ProducePriceCommander apiBase={apiBase} initialMode="60s" />}
-              {activeTab === 'pnl' && <FinancialDashboard apiBase={apiBase} />}
-              {activeTab === 'khata' && (
-                <KhataLedger
-                  apiBase={apiBase}
-                  initialCustomer={selectedKhataCustomer}
-                  onOpenWhatsAppAnalytics={() => {
-                    setOpenBatchOnboardOnLoad(true);
-                    setActiveTab('whatsapp_analytics');
-                    // Reset flag after a tick so the effect only fires once
-                    setTimeout(() => setOpenBatchOnboardOnLoad(false), 500);
-                  }}
-                />
-              )}
-              {activeTab === 'whatsapp_analytics' && (
-                <WhatsAppAnalytics apiBase={apiBase} autoOpenBatchModal={openBatchOnboardOnLoad} />
-              )}
-              {activeTab === 'nfc' && (
-                <NfcManager
-                  apiBase={apiBase}
-                  onNavigateToKhata={() => {
-                    setSelectedKhataCustomer(null);
-                    setActiveTab('khata');
-                  }}
-                  onOpenCustomerStatement={(cust) => {
-                    setSelectedKhataCustomer(cust);
-                    setActiveTab('khata');
-                  }}
-                />
-              )}
-              {activeTab === 'orders' && <PendingOrders apiBase={apiBase} onOrdersUpdated={fetchDraftsCount} />}
-              {activeTab === 'stock' && <StockManagement apiBase={apiBase} />}
-              {activeTab === 'barcodes' && <BarcodeGenerator apiBase={apiBase} />}
-              {activeTab === 'spy' && (
-                <RegisterSpyWidget
-                  apiBase={apiBase}
-                  onDrawerKick={remoteDrawerKick}
-                  onClearCart={remoteClearCart}
-                  onLockRegister={remoteLockRegister}
-                />
-              )}
-              {activeTab === 'vat' && <FinancialsVatReturn apiBase={apiBase} />}
-              {activeTab === 'whatsapp_po' && <ProcurementLogistics apiBase={apiBase} />}
-              {activeTab === 'scale_labels' && <ScaleLabelStudio />}
-              {activeTab === 'shifts' && <EmployeeShiftReconciliation apiBase={apiBase} />}
-              {activeTab === 'benefitpay' && <BenefitPaySettingsPanel apiBase={apiBase} />}
-              {activeTab === 'store_analytics' && <StoreAnalyticsHub apiBase={apiBase} />}
-              {activeTab === 'resilience' && <ResilienceChaosHarbor apiBase={apiBase} />}
-              {activeTab === 'health' && <SystemHealthPanel apiBase={apiBase} />}
-              {activeTab === 'health_analytics' && <HealthAnalyticsView apiBase={apiBase} />}
+            <Suspense fallback={<div className="flex items-center justify-center h-64 text-[#7C7367] font-bold text-sm">Loading module...</div>}>
+              <div className={activeTab === "overview" ? "hidden" : "noir-legacy-bridge"}>
+                {activeTab === "master" && <MasterReport apiBase={apiBase} />}
+                {activeTab === "pim" && <ProductManagement apiBase={apiBase} />}
+                {activeTab === "produce" && <ProducePriceCommander apiBase={apiBase} initialMode="catalog" />}
+                {activeTab === "price_change" && <ProducePriceCommander apiBase={apiBase} initialMode="60s" />}
+                {activeTab === "pnl" && (
+                  hasEntitlement('nbrVatAndLivePnl') ? <FinancialDashboard apiBase={apiBase} /> : (
+                    <TierUpgradeGate featureName="Live Profit & Loss Analytics" description="Full FIFO COGS, net margin, and operating expense P&L unlock on Plan 3 Auto-Pilot." requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "khata" && (
+                  <KhataLedger
+                    apiBase={apiBase}
+                    initialCustomer={selectedKhataCustomer}
+                    onOpenWhatsAppAnalytics={() => {
+                      setOpenBatchOnboardOnLoad(true);
+                      setActiveTab("whatsapp_analytics");
+                      setTimeout(() => setOpenBatchOnboardOnLoad(false), 500);
+                    }}
+                  />
+                )}
+                {activeTab === "whatsapp_analytics" && (
+                  hasEntitlement('automatedKhataRecovery') ? (
+                    <WhatsAppAnalytics apiBase={apiBase} autoOpenBatchModal={openBatchOnboardOnLoad} />
+                  ) : (
+                    <TierUpgradeGate featureName="Automated Khata Recovery & WhatsApp Analytics" description="Automated payday reminders, FIFO aging collection radar, and WhatsApp delivery analytics unlock on Plan 3 Auto-Pilot." requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "nfc" && (
+                  <NfcManager
+                    apiBase={apiBase}
+                    onNavigateToKhata={() => {
+                      setSelectedKhataCustomer(null);
+                      setActiveTab("khata");
+                    }}
+                    onOpenCustomerStatement={(cust) => {
+                      setSelectedKhataCustomer(cust);
+                      setActiveTab("khata");
+                    }}
+                  />
+                )}
+                {activeTab === "orders" && (
+                  hasEntitlement('predictiveRestockAndReceiving') ? <PendingOrders apiBase={apiBase} onOrdersUpdated={fetchDraftsCount} /> : (
+                    <TierUpgradeGate featureName="Predictive Restock & Purchase Orders" description="AI 7-day sales velocity reorder drafts and one-click distributor PO dispatching unlock on Plan 3 Auto-Pilot." requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "stock" && <StockManagement apiBase={apiBase} />}
+                {activeTab === "barcodes" && <BarcodeGenerator apiBase={apiBase} />}
+                {activeTab === "spy" && (
+                  hasEntitlement('registerSpyAndRemoteCtrl') ? (
+                    <RegisterSpyWidget
+                      apiBase={apiBase}
+                      onDrawerKick={remoteDrawerKick}
+                      onClearCart={remoteClearCart}
+                      onLockRegister={remoteLockRegister}
+                    />
+                  ) : (
+                    <TierUpgradeGate featureName="Live Register Spy & Remote Control" description="Live item-by-item counter mirroring, remote cart clear, and terminal lock unlock on Plan 2 Live Eye." requiredTier="Plan 2 — Live Eye (BD 29/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "vat" && (
+                  hasEntitlement('nbrVatAndLivePnl') ? <FinancialsVatReturn apiBase={apiBase} /> : (
+                    <TierUpgradeGate featureName="Bahrain NBR 10% VAT Return Engine" description="Output vs Input VAT reconciliation and quarterly NBR tax schedules unlock on Plan 3 Auto-Pilot." requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "whatsapp_po" && (
+                  hasEntitlement('predictiveRestockAndReceiving') ? <ProcurementLogistics apiBase={apiBase} /> : (
+                    <TierUpgradeGate featureName="Distributor Logistics & WhatsApp POs" description="Distributor MOV tracking, WhatsApp replenishment dispatch, and supplier receiving unlock on Plan 3 Auto-Pilot." requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "scale_labels" && <ScaleLabelStudio />}
+                {activeTab === "shifts" && (
+                  hasEntitlement('shiftCashAudit') ? <EmployeeShiftReconciliation apiBase={apiBase} /> : (
+                    <TierUpgradeGate featureName="Blind Shift Reconciliation & Cashier Audits" description="Blind end-of-shift cash variance auditing and cashier performance tracking unlock on Plan 2 Live Eye." requiredTier="Plan 2 — Live Eye (BD 29/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+                {activeTab === "benefitpay" && <BenefitPaySettingsPanel apiBase={apiBase} />}
+                {activeTab === "owner_reports" && (
+                  hasEntitlement('ownerWhatsappPulse') ? <OwnerWhatsAppReportPanel apiBase={apiBase} /> : (
+                    <TierUpgradeGate featureName="Owner WhatsApp Daily & Closing Pulse" description="Automated shift-close and midnight owner WhatsApp KPI summaries unlock on Plan 2 Live Eye." requiredTier="Plan 2 — Live Eye (BD 29/mo)" currentTierLabel={planLabel} onBack={() => setActiveTab('overview')} />
+                  )
+                )}
+              </div>
             </Suspense>
           </DashboardErrorBoundary>
         </div>
@@ -972,494 +797,7 @@ export default function ManagerDashboard({ apiBase: propApiBase, onBackToPos }: 
     </div>
   );
 }
-
 // --- SUB-COMPONENTS ---
-
-function FinancialOverview({ apiBase }: { apiBase: string }) {
-  const [period, setPeriod] = useState<'day' | 'month' | 'year'>('day');
-  const [metrics, setMetrics] = useState({
-    revenue: '0.000',
-    cogs: '0.000',
-    netProfit: '0.000',
-    profitMargin: '0%',
-  });
-  const [chartData, setChartData] = useState<any[]>([
-    { name: 'Week 1', profit: 120.500 },
-    { name: 'Week 2', profit: 210.250 },
-    { name: 'Week 3', profit: 180.000 },
-    { name: 'Week 4', profit: 240.750 },
-  ]);
-
-  const [sales, setSales] = useState<any[]>([]);
-  const [loadingSales, setLoadingSales] = useState(false);
-  const [fleetTerminals, setFleetTerminals] = useState<any[]>([]);
-  const [desktopPosDetected, setDesktopPosDetected] = useState(false);
-  const [sunmiDetected, setSunmiDetected] = useState(false);
-
-  const chartContainerRef = useRef<HTMLDivElement>(null);
-  const [chartWidth, setChartWidth] = useState(860);
-  const [loading, setLoading] = useState(true);
-
-  const fetchSales = useCallback(async () => {
-    setLoadingSales(true);
-    try {
-      const salesList = await fetchSalesReport(apiBase);
-      setSales(salesList);
-    } catch (err) {
-      console.warn('Sales report fetch notice:', err);
-    } finally {
-      setLoadingSales(false);
-    }
-  }, [apiBase]);
-
-  const fetchFleetStatus = useCallback(async () => {
-    try {
-      const res = await fetch(`${apiBase}/api/health/deep`, {
-        signal: AbortSignal.timeout(3000)
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const terms = data?.components?.webSocket?.terminals || [];
-        setFleetTerminals(terms);
-        const hasDesktop = terms.some((t: any) => t.terminalId === 'T3' || t.ip === '127.0.0.1' || String(t.name || '').toLowerCase().includes('register'));
-        const hasSunmi = terms.some((t: any) => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1' || String(t.ip || '').startsWith('192.168.'));
-        setDesktopPosDetected(hasDesktop);
-        setSunmiDetected(hasSunmi);
-      }
-    } catch (e) {
-      console.warn('Fleet status fetch notice:', e);
-    }
-  }, [apiBase]);
-
-  const loadFinancials = useCallback(async () => {
-    try {
-      const data = await fetchFinancialMetrics(apiBase, period);
-      if (data) {
-        if (data.metrics) {
-          setMetrics(data.metrics);
-        } else if (data.financials) {
-          const rev = Number(data.financials.grossRevenue || 0);
-          const cogs = Number(data.financials.cogs || (rev * 0.78));
-          const profit = Number(data.financials.netProfit || (rev - cogs));
-          setMetrics({
-            revenue: rev.toFixed(3),
-            cogs: cogs.toFixed(3),
-            netProfit: profit.toFixed(3),
-            profitMargin: rev > 0 ? `${((profit / rev) * 100).toFixed(1)}%` : '0%'
-          });
-        }
-        if (Array.isArray(data.chartData) && data.chartData.length > 0) {
-          setChartData(data.chartData);
-        }
-      }
-    } catch (err) {
-      console.warn('Financials report notice:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, period]);
-
-  useEffect(() => {
-    fetchSales();
-    fetchFleetStatus();
-    const interval = setInterval(() => {
-      fetchSales();
-      fetchFleetStatus();
-    }, 20000);
-
-    const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(`ws://${host}:3000/ws`);
-      ws.onmessage = (e) => {
-        try {
-          const d = JSON.parse(e.data);
-          const refreshEvents = [
-            'SALE_COMPLETED',
-            'PAYMENT_RECEIVED',
-            'KHATA_SETTLED',
-            'KHATA_PAYMENT',
-            'REFUND_COMPLETED',
-            'SHIFT_CLOSED',
-            'TERMINAL_HEARTBEAT',
-            'SYNC_COMPLETED'
-          ];
-          if (refreshEvents.includes(d.type)) {
-            fetchSales();
-            loadFinancials();
-            fetchFleetStatus();
-          }
-        } catch { }
-      };
-    } catch { }
-
-    return () => {
-      clearInterval(interval);
-      ws?.close();
-    };
-  }, [apiBase, fetchSales, fetchFleetStatus, loadFinancials]);
-
-  useEffect(() => {
-    const measure = () => {
-      if (chartContainerRef.current && chartContainerRef.current.clientWidth > 0) {
-        setChartWidth(chartContainerRef.current.clientWidth);
-      }
-    };
-    measure();
-    const t = setTimeout(measure, 150);
-    window.addEventListener('resize', measure);
-    return () => {
-      clearTimeout(t);
-      window.removeEventListener('resize', measure);
-    };
-  }, []);
-
-  useEffect(() => {
-    setLoading(true);
-    loadFinancials();
-    const interval = setInterval(loadFinancials, 30000);
-    return () => clearInterval(interval);
-  }, [loadFinancials]);
-
-  return (
-    <div style={{ maxWidth: '1200px', margin: '0 auto' }}>
-      {/* Top Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '28px' }}>
-        <div>
-          <h1 style={{ fontSize: '28px', fontWeight: 'bold', color: '#0f172a', margin: 0 }}>
-            Financial Reports
-          </h1>
-          <p style={{ fontSize: '14px', color: '#64748b', margin: '4px 0 0 0' }}>
-            Live revenue, COGS, and profit margin analytics
-          </p>
-        </div>
-
-        {/* Period Selector Tabs */}
-        <div
-          style={{
-            display: 'flex',
-            backgroundColor: '#ffffff',
-            borderRadius: '10px',
-            border: '1px solid #e2e8f0',
-            padding: '4px',
-            boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-            gap: '4px',
-          }}
-        >
-          {(['day', 'month', 'year'] as const).map((p) => {
-            const isActive = period === p;
-            return (
-              <button
-                key={p}
-                onClick={() => setPeriod(p)}
-                style={{
-                  padding: '8px 18px',
-                  borderRadius: '8px',
-                  fontWeight: isActive ? 'bold' : '500',
-                  fontSize: '13px',
-                  textTransform: 'capitalize',
-                  border: 'none',
-                  cursor: 'pointer',
-                  backgroundColor: isActive ? '#ecfdf5' : 'transparent',
-                  color: isActive ? '#065f46' : '#64748b',
-                  transition: 'all 0.15s ease',
-                }}
-              >
-                {p === 'day' ? 'Today' : `This ${p}`}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Hardware Fleet & Active POS Terminal Bar */}
-      <div className="mb-6 bg-slate-900 text-white rounded-2xl p-4 shadow-sm border border-slate-800">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-slate-800 text-emerald-400 border border-slate-700">
-              <Activity size={20} className="animate-pulse" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h4 className="text-sm font-black tracking-wide uppercase text-white">
-                  Active POS Fleet Detection
-                </h4>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  REAL-TIME SYNC
-                </span>
-              </div>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Automatically discovering local desktop register & handheld Sunmi counter via live WebSocket
-              </p>
-            </div>
-          </div>
-
-          {/* Connected Terminals Badges */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* T3 Desktop POS Badge */}
-            <div className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition ${desktopPosDetected || fleetTerminals.some(t => t.terminalId === 'T3')
-                ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
-                : 'bg-slate-800/80 border-slate-700 text-slate-400'
-              }`}>
-              <Laptop size={16} className={desktopPosDetected || fleetTerminals.some(t => t.terminalId === 'T3') ? 'text-amber-400' : 'text-slate-500'} />
-              <div>
-                <div className="flex items-center gap-1.5 leading-none">
-                  <span>T3 Desktop POS</span>
-                  <span className={`w-2 h-2 rounded-full ${desktopPosDetected || fleetTerminals.some(t => t.terminalId === 'T3')
-                      ? 'bg-amber-400 animate-ping'
-                      : 'bg-slate-600'
-                    }`}></span>
-                </div>
-                <span className="text-[10px] opacity-75 font-mono">127.0.0.1 • Counter Checkout</span>
-              </div>
-              <span className={`ml-1 text-[10px] px-2 py-0.5 rounded font-black ${desktopPosDetected || fleetTerminals.some(t => t.terminalId === 'T3')
-                  ? 'bg-amber-500/30 text-amber-300'
-                  : 'bg-slate-700 text-slate-400'
-                }`}>
-                {desktopPosDetected || fleetTerminals.some(t => t.terminalId === 'T3') ? 'ONLINE' : 'DETECTING'}
-              </span>
-            </div>
-
-            {/* T1 Sunmi Terminal Badge */}
-            <div className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-bold transition ${sunmiDetected || fleetTerminals.some(t => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1')
-                ? 'bg-indigo-950/40 border-indigo-500/40 text-indigo-200'
-                : 'bg-slate-800/80 border-slate-700 text-slate-400'
-              }`}>
-              <Smartphone size={16} className={sunmiDetected || fleetTerminals.some(t => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1') ? 'text-indigo-400' : 'text-slate-500'} />
-              <div>
-                <div className="flex items-center gap-1.5 leading-none">
-                  <span>T1 Sunmi V2 Pro</span>
-                  <span className={`w-2 h-2 rounded-full ${sunmiDetected || fleetTerminals.some(t => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1')
-                      ? 'bg-indigo-400 animate-ping'
-                      : 'bg-slate-600'
-                    }`}></span>
-                </div>
-                <span className="text-[10px] opacity-75 font-mono">192.168.8.12 • Express Lane</span>
-              </div>
-              <span className={`ml-1 text-[10px] px-2 py-0.5 rounded font-black ${sunmiDetected || fleetTerminals.some(t => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1')
-                  ? 'bg-indigo-500/30 text-indigo-300'
-                  : 'bg-slate-700 text-slate-400'
-                }`}>
-                {sunmiDetected || fleetTerminals.some(t => t.terminalId === 'REG-01-COUNTER' || t.terminalId === 'T1') ? 'ONLINE' : 'STANDBY'}
-              </span>
-            </div>
-
-            <button
-              onClick={() => { fetchFleetStatus(); fetchSales(); loadFinancials(); }}
-              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition cursor-pointer"
-              title="Refresh Fleet Status"
-            >
-              <RefreshCw size={14} className={loadingSales ? 'animate-spin' : ''} />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* KPI Cards Grid - F-Pattern: Most critical metric (Net Profit) at top-left */}
-      {loading ? (
-        <KpiCardSkeleton count={4} />
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-8">
-          <KpiCard
-            title="Net Profit"
-            value={`BD ${metrics.netProfit}`}
-            icon={<TrendingUp size={24} className="text-emerald-600" />}
-            iconBg="#ecfdf5"
-            highlight="emerald"
-          />
-          <KpiCard
-            title="Total Revenue"
-            value={`BD ${metrics.revenue}`}
-            icon={<TrendingUp size={24} className="text-blue-600" />}
-            iconBg="#eff6ff"
-          />
-          <KpiCard
-            title="COGS (Cost of Goods)"
-            value={`BD ${metrics.cogs}`}
-            icon={<Package size={24} className="text-amber-600" />}
-            iconBg="#fffbeb"
-          />
-          <KpiCard
-            title="Profit Margin"
-            value={metrics.profitMargin}
-            icon={<LayoutDashboard size={24} className="text-purple-600" />}
-            iconBg="#f5f3ff"
-          />
-        </div>
-      )}
-
-      {/* Recharts Profit Trend Container */}
-      <div
-        style={{
-          backgroundColor: '#ffffff',
-          padding: '24px',
-          borderRadius: '16px',
-          border: '1px solid #e2e8f0',
-          boxShadow: '0 2px 6px rgba(0,0,0,0.04)',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-          <h3 style={{ fontSize: '17px', fontWeight: 'bold', color: '#1e293b', margin: 0 }}>
-            Profit Trend
-          </h3>
-          <span style={{ fontSize: '12px', fontWeight: 600, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            {period === 'day' ? 'Hourly Performance' : period === 'month' ? 'Weekly Performance' : 'Monthly Performance'}
-          </span>
-        </div>
-
-        <div ref={chartContainerRef} style={{ width: '100%', height: '320px' }}>
-          <BarChart width={chartWidth} height={320} data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-            <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-            <XAxis dataKey="name" axisLine={false} tickLine={false} stroke="#64748b" fontSize={12} />
-            <YAxis
-              axisLine={false}
-              tickLine={false}
-              stroke="#64748b"
-              fontSize={12}
-              tickFormatter={(val) => `BD ${val}`}
-            />
-            <Tooltip
-              cursor={{ fill: '#f8fafc' }}
-              formatter={(value: any) => [`BD ${Number(value).toFixed(3)}`, 'Net Profit']}
-              contentStyle={{ borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 4px 6px rgba(0,0,0,0.05)' }}
-            />
-            <Bar dataKey="profit" fill="#10B981" radius={[6, 6, 0, 0]} maxBarSize={60} />
-          </BarChart>
-        </div>
-      </div>
-
-      {/* Live Sales Activity Table (From Cloudflare Edge API /api/reports/sales) */}
-      <div className="mt-8 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h3 className="font-bold text-slate-900 text-base">Recent Register Sales</h3>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                MULTI-LANE LIVE
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Live transactions synchronized across Desktop POS (T3), Sunmi Express Counter (T1) & Mobile Khata (T2)
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-              <Laptop size={12} className="text-amber-700" />
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-              T3 Desktop POS
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-100">
-              <Smartphone size={12} className="text-indigo-600" />
-              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-              T1 Express (Sunmi)
-            </span>
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-cyan-50 text-cyan-700 border border-cyan-100">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-500 animate-pulse"></span>
-              T2 Khata (F100)
-            </span>
-            <button
-              onClick={() => { fetchSales(); loadFinancials(); fetchFleetStatus(); }}
-              disabled={loadingSales}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
-            >
-              <RefreshCw size={14} className={loadingSales ? 'animate-spin' : ''} />
-              <span>Refresh</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500 font-bold">
-                <th className="py-3 px-4">Invoice #</th>
-                <th className="py-3 px-4">Register</th>
-                <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4">Payment Method</th>
-                <th className="py-3 px-4 text-right">Total Amount</th>
-                <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-right">Date / Time</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loadingSales && sales.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400 font-medium">Loading sales from server...</td>
-                </tr>
-              ) : sales.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400 font-medium">No sales recorded yet.</td>
-                </tr>
-              ) : (
-                sales.slice(0, 30).map((sale) => {
-                  const invStr = String(sale.invoice_number || sale.invoiceNo || sale.id || '').toUpperCase();
-                  const termId = String(sale.terminalId || '').toUpperCase();
-                  const isDesktop = termId === 'T3' || termId === 'DESKTOP' || termId === 'LOCAL' || invStr.includes('INV-T3') || invStr.startsWith('INV-82');
-                  const isT2 = termId === 'T2' || invStr.includes('T2') || invStr.includes('INV-OFF');
-
-                  return (
-                    <tr key={sale.id || sale.invoice_number || sale.invoiceNo} className="hover:bg-slate-50/80 transition">
-                      <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                        #{sale.invoice_number || sale.invoiceNo || sale.id}
-                      </td>
-                      <td className="py-3 px-4">
-                        {isDesktop ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 shadow-xs">
-                            <Laptop size={12} className="text-amber-700" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                            T3 DESKTOP POS
-                          </span>
-                        ) : isT2 ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyan-50 text-cyan-800 border border-cyan-200">
-                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-600 animate-pulse"></span>
-                            T2 KHATA (F100)
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
-                            <Smartphone size={12} className="text-indigo-600" />
-                            <span className="w-1.5 h-1.5 rounded-full bg-indigo-600"></span>
-                            T1 EXPRESS (Sunmi)
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-700">
-                        {sale.customerName || sale.customer_name || 'Walk-in Cash Customer'}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${(sale.payment_type || sale.paymentType) === 'MESS_KHATA'
-                            ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                            : (sale.payment_type || sale.paymentType) === 'CREDIT'
-                              ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                              : (sale.payment_type || sale.paymentType) === 'CARD'
-                                ? 'bg-blue-100 text-blue-800 border border-blue-200'
-                                : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                          }`}>
-                          {sale.payment_type || sale.paymentType || 'CASH'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-black text-slate-900">
-                        BD {Number(sale.total || sale.grandTotal || sale.totalAmount || 0).toFixed(3)}
-                      </td>
-                      <td className="py-3 px-4 text-center">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
-                          {sale.status || 'COMPLETED'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right text-xs text-slate-500 font-mono">
-                        {sale.created_at || sale.createdAt ? new Date(sale.created_at || sale.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Just now'}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function KhataLedger({
   apiBase = getApiBaseUrl(),
@@ -1471,7 +809,7 @@ function KhataLedger({
   onOpenWhatsAppAnalytics?: () => void;
 }) {
   const { sendStatementPrintRequest } = useLaptopBridge();
-  const [khataViewMode, setKhataViewMode] = useState<'JOURNAL' | 'PARTIES'>('JOURNAL');
+  const [khataViewMode, setKhataViewMode] = useState<'JOURNAL' | 'PARTIES' | 'COLLECTIONS'>('JOURNAL');
   const [customers, setCustomers] = useState<any[]>([]);
   const [agingReport, setAgingReport] = useState<any | null>(null);
   const [agingFilter, setAgingFilter] = useState<'ALL' | 'CURRENT' | 'WARNING' | 'DELINQUENT'>('ALL');
@@ -1679,7 +1017,8 @@ function KhataLedger({
     const targetBase = (apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl();
     const candidates = [
       targetBase,
-      'http://192.168.8.7:3000',
+      TAILSCALE_SERVER_URL,
+      LAN_SERVER_URL,
       'http://localhost:3000',
       DEFAULT_EDGE_API_URL
     ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
@@ -1720,9 +1059,12 @@ function KhataLedger({
     txId: string;
     saleId?: string;
     invoiceNo?: string;
+    reference?: string;
     amount: number;
     customerName: string;
     type: string;
+    subledgerType?: string;
+    isDeposit?: boolean;
   } | null>(null);
   const [voidPin, setVoidPin] = useState('');
   const [voidReason, setVoidReason] = useState('Customer Mistake / Wrong Items');
@@ -2000,7 +1342,8 @@ function KhataLedger({
     const targetBase = (apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl();
     const candidates = [
       targetBase,
-      'http://192.168.8.7:3000',
+      TAILSCALE_SERVER_URL,
+      LAN_SERVER_URL,
       'http://localhost:3000',
       DEFAULT_EDGE_API_URL
     ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
@@ -2197,7 +1540,8 @@ function KhataLedger({
       const targetBase = (apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl();
       const candidates = [
         targetBase,
-        'http://192.168.8.7:3000',
+        TAILSCALE_SERVER_URL,
+        LAN_SERVER_URL,
         'http://localhost:3000',
         DEFAULT_EDGE_API_URL
       ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
@@ -2273,7 +1617,7 @@ function KhataLedger({
   const handleExecuteWriteOff = async () => {
     if (!writeOffCustomer) return;
     const adminPin = getAdminPin();
-    if (writeOffPin !== adminPin && writeOffPin !== '1234' && writeOffPin !== '9999') {
+    if (!adminPin || writeOffPin !== adminPin) {
       alert('Unauthorized: Invalid Manager PIN.');
       return;
     }
@@ -2338,7 +1682,8 @@ function KhataLedger({
       const targetBase = (apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl();
       const candidates = [
         targetBase,
-        'http://192.168.8.7:3000',
+        TAILSCALE_SERVER_URL,
+        LAN_SERVER_URL,
         'http://localhost:3000',
         DEFAULT_EDGE_API_URL
       ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
@@ -2523,6 +1868,18 @@ function KhataLedger({
             <Users size={15} />
             <span>👥 Customer Accounts & Debtors</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setKhataViewMode('COLLECTIONS')}
+            className={`px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+              khataViewMode === 'COLLECTIONS'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Clock size={15} />
+            <span>⏰ Due Dates & Collections</span>
+          </button>
         </div>
 
         {khataViewMode === 'PARTIES' && (
@@ -2586,6 +1943,14 @@ function KhataLedger({
           onOpenInvoice={(invoiceNo, saleId) => {
             openInvoiceModal(invoiceNo, saleId);
           }}
+          onSettleCustomer={(cust) => {
+            setSettleCustomer(cust);
+            setSettleAmount('');
+          }}
+        />
+      ) : khataViewMode === 'COLLECTIONS' ? (
+        <KhataDueCollectionsPanel
+          apiBase={(apiBase && !apiBase.includes('askar-khata-pwa.vercel.app')) ? apiBase : getApiBaseUrl()}
           onSettleCustomer={(cust) => {
             setSettleCustomer(cust);
             setSettleAmount('');
@@ -3626,7 +2991,7 @@ function KhataLedger({
                       : `Khata Statement: ${statementCustomer.name}`}
                   </h3>
                   <span className="text-[11px] bg-rose-100 text-rose-800 border border-rose-300 px-2 py-0.5 rounded-full font-black">
-                    🛡️ Void & Bill Actions Active (PIN: 9999)
+                    🛡️ Void & Bill Actions Active
                   </span>
                   {(statementMessGroup || statementCustomer.messName || statementCustomer.mess_name || statementCustomer.mess_id) && (
                     <span className="text-[11px] bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded-full font-bold">
@@ -4140,7 +3505,7 @@ function KhataLedger({
                   <div>
                     <div className="font-black text-slate-900 flex items-center gap-2">
                       <span>Customer Statement & Mistakes Correction</span>
-                      <span className="text-[10px] bg-rose-600 text-white px-1.5 py-0.5 rounded font-mono font-bold">PIN: 9999</span>
+                      <span className="text-[10px] bg-rose-600 text-white px-1.5 py-0.5 rounded font-mono font-bold">MANAGER PIN</span>
                     </div>
                     <div className="text-[11px] text-slate-600 mt-0.5">
                       Click the blue <span className="bg-blue-600 text-white font-black px-1.5 py-0.5 rounded text-[10px]">📄 Bill</span> button to inspect line items. Click the red <span className="bg-rose-600 text-white font-black px-1.5 py-0.5 rounded text-[10px]">❌ Void</span> button on any row to reverse the charge, restore customer balance, and restock inventory.
@@ -4275,7 +3640,7 @@ function KhataLedger({
                                     type="button"
                                     onClick={() => handleRequestVoid(tx, statementCustomer?.name || 'Customer')}
                                     className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white rounded-lg text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all shadow-xs hover:shadow-md"
-                                    title="Void this receipt/transaction and reverse balance with PIN 9999"
+                                    title="Void this receipt/transaction and reverse balance with Manager PIN"
                                   >
                                     <RotateCcw size={13} />
                                     <span>Void</span>
@@ -4434,7 +3799,7 @@ function KhataLedger({
                         );
                       }}
                       className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-all shadow-xs active:scale-95 hover:shadow-md"
-                      title="Void this invoice/receipt and reverse customer balance with Manager PIN 9999"
+                      title="Void this invoice/receipt and reverse customer balance with Manager PIN"
                     >
                       <RotateCcw size={14} />
                       <span>❌ Void Bill & Reverse Debt</span>
@@ -4547,7 +3912,7 @@ function KhataLedger({
                   type="password"
                   value={voidPin}
                   onChange={(e) => setVoidPin(e.target.value)}
-                  placeholder="Enter Manager PIN (9999)"
+                  placeholder="Enter Manager PIN"
                   className="w-full text-xl font-mono font-bold p-2.5 bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-rose-500 text-center tracking-widest"
                   maxLength={6}
                 />
@@ -4737,7 +4102,7 @@ function KhataLedger({
                   type="password"
                   value={adjustPin}
                   onChange={(e) => setAdjustPin(e.target.value)}
-                  placeholder="Enter Manager PIN (9999)"
+                  placeholder="Enter Manager PIN"
                   className="w-full text-xl font-mono font-bold p-2.5 bg-white border-2 border-slate-300 rounded-xl outline-none focus:border-amber-500 text-center tracking-widest"
                   maxLength={6}
                 />
@@ -5035,41 +4400,6 @@ function KhataLedger({
             </div>
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-function KpiCard({
-  title,
-  value,
-  icon,
-  iconBg,
-  highlight,
-}: {
-  title: string;
-  value: string;
-  icon: React.ReactNode;
-  iconBg: string;
-  highlight?: 'emerald' | 'blue' | 'amber';
-}) {
-  return (
-    <div className={`bg-white p-6 lg:p-8 rounded-2xl border transition-all duration-200 shadow-xs hover:shadow-sm flex items-center justify-between gap-4 ${highlight === 'emerald' ? 'border-emerald-200/80 bg-emerald-50/10' : 'border-slate-200/90'
-      }`}>
-      <div className="space-y-1.5 flex-1 min-w-0">
-        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider truncate">
-          {title}
-        </h4>
-        <p className={`text-2xl lg:text-3xl font-black font-mono tabular-nums truncate tracking-tight ${highlight === 'emerald' ? 'text-emerald-700' : 'text-slate-900'
-          }`}>
-          {value}
-        </p>
-      </div>
-      <div
-        className="w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 shadow-2xs"
-        style={{ backgroundColor: iconBg }}
-      >
-        {icon}
       </div>
     </div>
   );

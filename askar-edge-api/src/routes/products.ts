@@ -1,7 +1,19 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
+import { getRequestDb, type Env } from '../db.ts';
 import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
-import { requirePosOrManagerAuth } from '../middleware/auth.ts';
+
+function strictProductTenantSql(tenantId: string, defaultTenantId: string, alias = 'p'): string {
+  const col = alias ? `${alias}.tenantId` : 'tenantId';
+  if (tenantId === defaultTenantId) {
+    return `(${col} = ? OR ${col} = 'tenant_1' OR ${col} IS NULL)`;
+  }
+  return `(${col} = ?)`;
+}
+import { requirePosOrManagerAuth, requireManagerAuth } from '../middleware/auth.ts';
+import {
+  ensureStockMovementTable,
+  buildStockMovementInsert
+} from '../utils/stockMovement.ts';
 
 export const productsRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -13,7 +25,7 @@ productsRouter.use('*', tenantMiddleware);
  * Returns items deleted within the last 30 days (or since a specific timestamp)
  */
 productsRouter.get('/deleted', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const since = c.req.query('since');
 
@@ -37,8 +49,9 @@ productsRouter.get('/deleted', async (c) => {
  * Fetch Multi-Store Catalog (Global Master + Branch Overrides)
  */
 productsRouter.get('/', async (c) => {
-  const db = getDb(c.env);
-  const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const db = getRequestDb(c);
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -63,7 +76,7 @@ productsRouter.get('/', async (c) => {
           COALESCE(si.maxThreshold, p.maxThreshold) as maxThreshold
         FROM Product p
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
-        WHERE (p.tenantId = ? OR p.tenantId IS NULL)
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
         ORDER BY p.name ASC
       `,
       args: [storeId, tenantId]
@@ -81,7 +94,9 @@ productsRouter.get('/', async (c) => {
  * If empty, returns [] so the user has an empty canvas to add their specific items.
  */
 productsRouter.get('/quick-products', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -99,9 +114,10 @@ productsRouter.get('/quick-products', async (c) => {
         FROM QuickProduct qp
         JOIN Product p ON qp.productId = p.id OR (p.barcode IS NOT NULL AND qp.productId = p.barcode)
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
         ORDER BY qp.sortOrder ASC, p.name ASC
       `,
-      args: [storeId]
+      args: [storeId, tenantId]
     });
 
     return c.json({ success: true, products: res.rows || [] });
@@ -114,7 +130,7 @@ productsRouter.get('/quick-products', async (c) => {
  * Add / Update Quick Product
  */
 productsRouter.post('/quick-products/update', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
     const body = await c.req.json();
     const id = body.id || body.productId || body.barcode;
@@ -152,7 +168,7 @@ productsRouter.post('/quick-products/update', requirePosOrManagerAuth, async (c)
  * Remove Quick Product
  */
 productsRouter.post('/quick-products/remove', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
     const body = await c.req.json();
     const id = body.id || body.productId || body.barcode;
@@ -172,7 +188,7 @@ productsRouter.post('/quick-products/remove', requirePosOrManagerAuth, async (c)
  * Swap Quick Products positions
  */
 productsRouter.post('/quick-products/swap', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
     const body = await c.req.json();
     const { sourceId, targetId } = body;
@@ -211,7 +227,7 @@ productsRouter.post('/quick-products/swap', requirePosOrManagerAuth, async (c) =
  * Quick Categories
  */
 productsRouter.get('/quick-categories', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   try {
     const res = await db.execute(`
       SELECT DISTINCT category FROM QuickProduct WHERE category IS NOT NULL AND category != ''
@@ -230,8 +246,10 @@ productsRouter.get('/quick-categories', async (c) => {
  * Text Search Endpoint (/api/products/search?q=...)
  */
 productsRouter.get('/search', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const q = (c.req.query('q') || '').trim();
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -245,11 +263,12 @@ productsRouter.get('/search', async (c) => {
           COALESCE(si.unitCost, p.unitCost) as unitCost
         FROM Product p
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
-        WHERE p.name LIKE ? OR p.barcode LIKE ? OR p.id LIKE ?
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
+          AND (p.name LIKE ? OR p.barcode LIKE ? OR p.id LIKE ?)
         ORDER BY p.name ASC
         LIMIT 50
       `,
-      args: [storeId, `%${q}%`, `%${q}%`, `%${q}%`]
+      args: [storeId, tenantId, `%${q}%`, `%${q}%`, `%${q}%`]
     });
 
     return c.json({ success: true, products: res.rows, data: res.rows });
@@ -262,8 +281,10 @@ productsRouter.get('/search', async (c) => {
  * Direct Barcode Lookup Endpoint (/api/products/barcode/:barcode)
  */
 productsRouter.get('/barcode/:barcode', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const barcode = c.req.param('barcode');
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -277,10 +298,11 @@ productsRouter.get('/barcode/:barcode', async (c) => {
           COALESCE(si.unitCost, p.unitCost) as unitCost
         FROM Product p
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
-        WHERE p.barcode = ? OR p.id = ?
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
+          AND (p.barcode = ? OR p.id = ?)
         LIMIT 1
       `,
-      args: [storeId, barcode, barcode]
+      args: [storeId, tenantId, barcode, barcode]
     });
 
     if (!res.rows || res.rows.length === 0) {
@@ -298,7 +320,9 @@ productsRouter.get('/barcode/:barcode', async (c) => {
  * Returns all produce, weighed items, and vegetables with their yesterday's prices & margins
  */
 productsRouter.get('/produce', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -341,13 +365,14 @@ productsRouter.get('/produce', async (c) => {
           ) as lastPriceChangeDate
         FROM Product p
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
-        WHERE (p.is_weighed_item = 1 OR p.is_weighed_item = true)
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
+          AND (p.is_weighed_item = 1 OR p.is_weighed_item = true)
         ORDER BY 
           CASE WHEN p.plu_code IS NOT NULL AND p.plu_code != '' THEN 0 ELSE 1 END,
           CAST(p.plu_code AS INTEGER) ASC,
           p.name ASC
       `,
-      args: [storeId]
+      args: [storeId, tenantId]
     });
 
     const items = (res.rows || []).map((row: any) => {
@@ -394,7 +419,7 @@ productsRouter.get('/produce', async (c) => {
  * High-Speed Batch Daily Produce Price & Wastage Update
  */
 productsRouter.post('/produce/batch-update', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -489,7 +514,7 @@ productsRouter.post('/produce/batch-update', requirePosOrManagerAuth, async (c) 
  * Single Item Fast Update for Short Code (PLU), Picture, Arabic Name & Weighted Status
  */
 productsRouter.post('/produce/update-item', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -559,7 +584,7 @@ productsRouter.post('/produce/update-item', requirePosOrManagerAuth, async (c) =
  * 1-Click Quick Add Produce Item
  */
 productsRouter.post('/produce/add', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -580,6 +605,13 @@ productsRouter.post('/produce/add', requirePosOrManagerAuth, async (c) => {
     const category = 'PRODUCE';
     const vatRate = 0.0; // Zero VAT on basic food in Bahrain
 
+    await ensureStockMovementTable(db, storeId);
+    const existingProdRes = await db.execute({
+      sql: `SELECT id, stockQuantity FROM Product WHERE id = ? LIMIT 1`,
+      args: [id]
+    });
+    const existingProd = existingProdRes.rows?.[0] || null;
+
     await db.execute({
       sql: `INSERT INTO Product (id, tenantId, barcode, name, name_ar, plu_code, image_url, sellingPrice, purchasePrice, unitCost, stockQuantity, minThreshold, maxThreshold, category, vatRate, is_weighed_item, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 9999, 10, 100, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -598,6 +630,20 @@ productsRouter.post('/produce/add', requirePosOrManagerAuth, async (c) => {
               updatedAt = CURRENT_TIMESTAMP`,
       args: [id, tenantId, barcode, name, nameAr, pluCode, imageUrl, sellingPrice, purchasePrice, unitCost, category, vatRate, isWeighed ? 1 : 0]
     });
+
+    if (!existingProd) {
+      const smStmt = buildStockMovementInsert({
+        tenantId,
+        storeId,
+        productId: id,
+        balanceBefore: 0,
+        balanceAfter: 9999,
+        reasonCode: 'ADJUSTMENT',
+        refType: 'PRODUCE_ADD',
+        actorId: 'Manager'
+      });
+      await db.execute(smStmt).catch(() => {});
+    }
 
     if (pluCode && isWeighed) {
       await db.execute({
@@ -647,11 +693,12 @@ productsRouter.post('/produce/add', requirePosOrManagerAuth, async (c) => {
  * Bulk Upsert Products - Protected & High-Speed Batched LibSQL execution
  */
 productsRouter.post('/bulk-upsert', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
+    await ensureStockMovementTable(db, storeId);
     const body = await c.req.json();
     const products: any[] = body.products || [];
     const batchStatements: { sql: string; args: any[] }[] = [];
@@ -707,6 +754,21 @@ productsRouter.post('/bulk-upsert', requirePosOrManagerAuth, async (c) => {
                 updated_at = CURRENT_TIMESTAMP`,
         args: [`si_${storeId}_${id}`, tenantId, storeId, id, stockQuantity, sellingPrice, unitCost, minThreshold, maxThreshold]
       });
+
+      if (stockQuantity !== 0) {
+        batchStatements.push(
+          buildStockMovementInsert({
+            tenantId,
+            storeId,
+            productId: id,
+            balanceBefore: 0,
+            balanceAfter: stockQuantity,
+            reasonCode: 'RECEIVE',
+            refType: 'BULK_UPSERT',
+            actorId: 'Manager'
+          })
+        );
+      }
     }
 
     // Execute in atomic chunks of 100 statements
@@ -726,7 +788,7 @@ productsRouter.post('/bulk-upsert', requirePosOrManagerAuth, async (c) => {
  * Bulk Update Products - Protected & High-Speed Batched LibSQL execution
  */
 productsRouter.post('/bulk-update', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -784,7 +846,7 @@ productsRouter.post('/bulk-update', requirePosOrManagerAuth, async (c) => {
  * Bulk Delete Products - Protected & High-Speed Batched LibSQL execution
  */
 productsRouter.post('/bulk-delete', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   try {
     const body = await c.req.json();
@@ -825,7 +887,7 @@ productsRouter.post('/bulk-delete', requirePosOrManagerAuth, async (c) => {
  * Create New Product (Global Master + Branch Inventory Allocation)
  */
 productsRouter.post('/', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -848,38 +910,54 @@ productsRouter.post('/', requirePosOrManagerAuth, async (c) => {
       args: [id, barcode]
     });
 
-    // 1. Insert into Master Product Catalog
-    await db.execute({
-      sql: `INSERT INTO Product (
-              id, tenantId, barcode, name, sellingPrice, purchasePrice,
-              unitCost, stockQuantity, category, vatRate, is_weighed_item, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              barcode = excluded.barcode,
-              sellingPrice = excluded.sellingPrice,
-              unitCost = excluded.unitCost,
-              purchasePrice = excluded.purchasePrice,
-              stockQuantity = excluded.stockQuantity,
-              category = excluded.category,
-              vatRate = excluded.vatRate,
-              is_weighed_item = excluded.is_weighed_item,
-              updatedAt = CURRENT_TIMESTAMP`,
-      args: [id, tenantId, barcode, name, sellingPrice, purchasePrice, unitCost, stockQuantity, category, vatRate, isWeighed ? 1 : 0]
-    });
-
-    // 2. Insert into StoreInventory for active store
-    await db.execute({
-      sql: `INSERT INTO StoreInventory (
-              id, tenantId, storeId, productId, stockQuantity, sellingPrice, unitCost, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(storeId, productId) DO UPDATE SET
-              stockQuantity = excluded.stockQuantity,
-              sellingPrice = excluded.sellingPrice,
-              unitCost = excluded.unitCost,
-              updated_at = CURRENT_TIMESTAMP`,
-      args: [`si_${storeId}_${id}`, tenantId, storeId, id, stockQuantity, sellingPrice, unitCost]
-    });
+    // 1. Insert into Master Product Catalog + StoreInventory + StockMovement atomically
+    await ensureStockMovementTable(db, storeId);
+    const createStatements: { sql: string; args: any[] }[] = [
+      {
+        sql: `INSERT INTO Product (
+                id, tenantId, barcode, name, sellingPrice, purchasePrice,
+                unitCost, stockQuantity, category, vatRate, is_weighed_item, updatedAt
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                barcode = excluded.barcode,
+                sellingPrice = excluded.sellingPrice,
+                unitCost = excluded.unitCost,
+                purchasePrice = excluded.purchasePrice,
+                stockQuantity = excluded.stockQuantity,
+                category = excluded.category,
+                vatRate = excluded.vatRate,
+                is_weighed_item = excluded.is_weighed_item,
+                updatedAt = CURRENT_TIMESTAMP`,
+        args: [id, tenantId, barcode, name, sellingPrice, purchasePrice, unitCost, stockQuantity, category, vatRate, isWeighed ? 1 : 0]
+      },
+      {
+        sql: `INSERT INTO StoreInventory (
+                id, tenantId, storeId, productId, stockQuantity, sellingPrice, unitCost, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(storeId, productId) DO UPDATE SET
+                stockQuantity = excluded.stockQuantity,
+                sellingPrice = excluded.sellingPrice,
+                unitCost = excluded.unitCost,
+                updated_at = CURRENT_TIMESTAMP`,
+        args: [`si_${storeId}_${id}`, tenantId, storeId, id, stockQuantity, sellingPrice, unitCost]
+      }
+    ];
+    if (stockQuantity !== 0) {
+      createStatements.push(
+        buildStockMovementInsert({
+          tenantId,
+          storeId,
+          productId: id,
+          balanceBefore: 0,
+          balanceAfter: stockQuantity,
+          reasonCode: 'ADJUSTMENT',
+          refType: 'PRODUCT_CREATE',
+          actorId: 'Cashier / Manager'
+        })
+      );
+    }
+    await db.batch(createStatements, 'write');
 
     // 3. Auto-register into QuickProduct so it immediately appears in the POS grid
     try {
@@ -906,7 +984,7 @@ productsRouter.post('/', requirePosOrManagerAuth, async (c) => {
  * Product Thresholds
  */
 productsRouter.put('/:identifier/thresholds', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const storeId = String(c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01');
   const id = String(c.req.param('identifier') || '');
   try {
@@ -940,7 +1018,7 @@ productsRouter.get('/:identifier/price-history', async (c) => {
  * Update Product Handler
  */
 const handleUpdateProduct = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const id = c.req.param('identifier');
 
@@ -958,6 +1036,8 @@ const handleUpdateProduct = async (c: any) => {
       return c.json({ error: 'Product not found', success: false }, 404);
     }
     const realId = String(existingRes.rows[0].id);
+    const prevStock = Number(existingRes.rows[0].stockQuantity || 0);
+    const tenantId = String(existingRes.rows[0].tenantId || c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01');
 
     // Update Product table fields if present
     if (body.name !== undefined) { updates.push('name = ?'); args.push(body.name); }
@@ -1015,6 +1095,25 @@ const handleUpdateProduct = async (c: any) => {
       });
     }
 
+    if (body.stockQuantity !== undefined) {
+      const nextStock = Number(body.stockQuantity);
+      if (!Number.isNaN(nextStock) && Math.abs(nextStock - prevStock) > 0.0001) {
+        await ensureStockMovementTable(db, storeId);
+        await db.execute(
+          buildStockMovementInsert({
+            tenantId,
+            storeId,
+            productId: realId,
+            balanceBefore: prevStock,
+            balanceAfter: nextStock,
+            reasonCode: 'ADJUSTMENT',
+            refType: 'PRODUCT_UPDATE',
+            actorId: String(body.changedBy || 'Manager')
+          })
+        ).catch(() => {});
+      }
+    }
+
     // Return the updated product
     const updatedRes = await db.execute({
       sql: `
@@ -1044,7 +1143,7 @@ const handleUpdateProduct = async (c: any) => {
  * Delete Product Handler
  */
 const handleDeleteProduct = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const id = c.req.param('identifier');
 
@@ -1100,7 +1199,7 @@ const handleDeleteProduct = async (c: any) => {
  * Bind Barcode to Existing Product
  */
 const handleBindBarcode = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const productId = c.req.param('identifier');
   try {
     const body = await c.req.json();
@@ -1129,6 +1228,375 @@ const handleBindBarcode = async (c: any) => {
   }
 };
 
+async function ensureImportJobTable(db: any) {
+  await db.execute(`CREATE TABLE IF NOT EXISTS "ImportJob" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "tenantId" TEXT NOT NULL DEFAULT 'tenant_1',
+    "storeId" TEXT,
+    "filename" TEXT,
+    "status" TEXT NOT NULL DEFAULT 'PENDING',
+    "totalRows" INTEGER NOT NULL DEFAULT 0,
+    "insertedRows" INTEGER NOT NULL DEFAULT 0,
+    "updatedRows" INTEGER NOT NULL DEFAULT 0,
+    "errorRows" INTEGER NOT NULL DEFAULT 0,
+    "errorCsv" TEXT,
+    "errorsJson" TEXT,
+    "createdBy" TEXT,
+    "createdAt" TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    "completedAt" TEXT
+  )`).catch(() => {});
+}
+
+function escapeCsvCellEdge(val: any): string {
+  const s = val === null || val === undefined ? '' : String(val);
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+function parseCsvRowsEdge(rawCsv: string): string[][] {
+  const clean = String(rawCsv || '').replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const next = clean[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        currentCell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentCell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      currentRow.push(currentCell.trim());
+      currentCell = '';
+    } else if (ch === '\r' && next === '\n') {
+      currentRow.push(currentCell.trim());
+      if (currentRow.some((c) => c !== '')) rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      currentRow.push(currentCell.trim());
+      if (currentRow.some((c) => c !== '')) rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+    } else {
+      currentCell += ch;
+    }
+  }
+  currentRow.push(currentCell.trim());
+  if (currentRow.some((c) => c !== '')) rows.push(currentRow);
+  return rows;
+}
+
+/**
+ * Async/Batch CSV Product Importer with ImportJob & downloadable error-row CSV
+ */
+productsRouter.post('/import-csv', requireManagerAuth, async (c) => {
+  const db = getRequestDb(c);
+  const tenantId = (c.get('tenantId') as string) || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const storeId = (c.get('storeId') as string) || c.env.DEFAULT_STORE_ID || 'store_askar_01';
+
+  try {
+    await ensureImportJobTable(db);
+    await ensureStockMovementTable(db, storeId);
+
+    const contentType = c.req.header('content-type') || '';
+    let parsedInputRows: any[] = [];
+    let filename = 'catalog-import.csv';
+    let isAsync = c.req.query('async') === 'true' || c.req.query('async') === '1';
+    let createdBy = 'Manager';
+
+    if (contentType.includes('text/csv')) {
+      const text = await c.req.text();
+      const matrix = parseCsvRowsEdge(text);
+      if (matrix.length < 2) {
+        return c.json({ success: false, error: 'CSV must include header row and at least one data row.' }, 400);
+      }
+      const headers = matrix[0].map((h) => h.trim());
+      parsedInputRows = matrix.slice(1).map((cols) => {
+        const obj: Record<string, string> = {};
+        headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
+        return obj;
+      });
+    } else {
+      const body = await c.req.json().catch(() => ({}));
+      filename = String(body?.filename || filename);
+      if (body?.async !== undefined) isAsync = Boolean(body.async);
+      if (body?.createdBy) createdBy = String(body.createdBy);
+
+      if (Array.isArray(body?.rows)) {
+        parsedInputRows = body.rows;
+      } else if (typeof body?.csv === 'string') {
+        const matrix = parseCsvRowsEdge(body.csv);
+        if (matrix.length < 2) {
+          return c.json({ success: false, error: 'CSV must include header row and at least one data row.' }, 400);
+        }
+        const headers = matrix[0].map((h) => h.trim());
+        parsedInputRows = matrix.slice(1).map((cols) => {
+          const obj: Record<string, string> = {};
+          headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
+          return obj;
+        });
+      }
+    }
+
+    if (parsedInputRows.length === 0) {
+      return c.json({ success: false, error: 'Provide csv string or rows array to import.' }, 400);
+    }
+
+    const jobId = `imp_${crypto.randomUUID()}`;
+    const nowIso = new Date().toISOString();
+
+    await db.execute({
+      sql: `INSERT INTO ImportJob (id, tenantId, storeId, filename, status, totalRows, createdBy, createdAt)
+            VALUES (?, ?, ?, ?, 'PROCESSING', ?, ?, ?)`,
+      args: [jobId, tenantId, storeId, filename, parsedInputRows.length, createdBy, nowIso]
+    });
+
+    const runImport = async () => {
+      const validRecords: any[] = [];
+      const errorEntries: any[] = [];
+
+      for (let idx = 0; idx < parsedInputRows.length; idx++) {
+        const r = parsedInputRows[idx] || {};
+        const rowNum = idx + 2;
+        const name = String(r.name ?? r.product_name ?? r.title ?? '').trim();
+        const barcode = r.barcode !== undefined ? String(r.barcode).trim() : (r.sku !== undefined ? String(r.sku).trim() : '');
+        const rawPrice = r.price ?? r.sellingPrice ?? r.selling_price ?? r.retail_price;
+        const rawCost = r.cost ?? r.purchasePrice ?? r.unitCost ?? r.cost_price ?? 0;
+        const rawStock = r.stock ?? r.stockQuantity ?? r.qty ?? r.quantity ?? 0;
+        const rawVat = r.vatRate ?? r.vat_rate ?? r.vat ?? r.taxRate ?? 10;
+
+        const price = Number(rawPrice);
+        const cost = rawCost === '' || rawCost === undefined ? 0 : Number(rawCost);
+        const stock = rawStock === '' || rawStock === undefined ? 0 : Number(rawStock);
+        const vatRate = rawVat === '' || rawVat === undefined ? 10 : Number(rawVat);
+
+        const errs: string[] = [];
+        if (!name) errs.push('Missing product name');
+        if (rawPrice === undefined || rawPrice === '' || Number.isNaN(price) || price < 0) errs.push('Invalid selling price');
+        if (Number.isNaN(cost) || cost < 0) errs.push('Invalid cost');
+        if (Number.isNaN(stock) || stock < 0) errs.push('Invalid stock quantity');
+        if (Number.isNaN(vatRate) || vatRate < 0 || vatRate > 100) errs.push('Invalid vatRate');
+
+        if (errs.length > 0) {
+          errorEntries.push({
+            rowNumber: rowNum,
+            error: errs.join('; '),
+            barcode,
+            name,
+            cost: rawCost ?? '',
+            price: rawPrice ?? '',
+            stock: rawStock ?? '',
+            vatRate: rawVat ?? ''
+          });
+          continue;
+        }
+
+        const id = String(r.id || barcode || `imp_${Date.now()}_${idx}`).trim();
+        validRecords.push({
+          id,
+          barcode: barcode || id,
+          name,
+          cost: Number(cost.toFixed(3)),
+          price: Number(price.toFixed(3)),
+          stock: Number(stock.toFixed(3)),
+          vatRate: Number(vatRate.toFixed(2)),
+          taxRate: Number((vatRate / 100).toFixed(4)),
+          category: String(r.category || 'GROCERY').toUpperCase(),
+          isWeighed: (r.is_weighed_item === true || r.is_weighed_item === 1 || r.is_weighed_item === '1' || r.is_weighed_item === 'true') ? 1 : 0
+        });
+      }
+
+      let insertedRows = 0;
+      let updatedRows = 0;
+      const CHUNK_SIZE = 30;
+      const execIso = new Date().toISOString();
+
+      for (let i = 0; i < validRecords.length; i += CHUNK_SIZE) {
+        const chunk = validRecords.slice(i, i + CHUNK_SIZE);
+        const stmts: { sql: string; args: any[] }[] = [];
+
+        for (const item of chunk) {
+          const exRes = await db.execute({
+            sql: `SELECT id, stockQuantity FROM Product WHERE id = ? OR (barcode IS NOT NULL AND barcode = ?) LIMIT 1`,
+            args: [item.id, item.barcode]
+          });
+          const ex = exRes.rows?.[0];
+          const targetId = ex ? String(ex.id) : item.id;
+          const beforeQty = ex ? Number(ex.stockQuantity || 0) : 0;
+
+          stmts.push({
+            sql: `INSERT INTO Product (id, tenantId, barcode, name, sellingPrice, purchasePrice, unitCost, stockQuantity, taxRate, vatRate, category, is_weighed_item, updatedAt)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    barcode = excluded.barcode,
+                    sellingPrice = excluded.sellingPrice,
+                    purchasePrice = excluded.purchasePrice,
+                    unitCost = excluded.unitCost,
+                    stockQuantity = excluded.stockQuantity,
+                    taxRate = excluded.taxRate,
+                    vatRate = excluded.vatRate,
+                    category = excluded.category,
+                    is_weighed_item = excluded.is_weighed_item,
+                    updatedAt = excluded.updatedAt`,
+            args: [targetId, tenantId, item.barcode, item.name, item.price, item.cost, item.cost, item.stock, item.taxRate, item.vatRate, item.category, item.isWeighed, execIso]
+          });
+          stmts.push({
+            sql: `INSERT INTO StoreInventory (id, tenantId, storeId, productId, stockQuantity, sellingPrice, unitCost, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(storeId, productId) DO UPDATE SET
+                    stockQuantity = excluded.stockQuantity,
+                    sellingPrice = excluded.sellingPrice,
+                    unitCost = excluded.unitCost,
+                    updated_at = excluded.updated_at`,
+            args: [`si_${storeId}_${targetId}`, tenantId, storeId, targetId, item.stock, item.price, item.cost, execIso]
+          });
+
+          if (!ex) {
+            insertedRows++;
+            if (item.stock !== 0) {
+              stmts.push(buildStockMovementInsert({
+                tenantId,
+                storeId,
+                productId: targetId,
+                balanceBefore: 0,
+                balanceAfter: item.stock,
+                reasonCode: 'RECEIVE',
+                refType: 'IMPORT_JOB',
+                refId: jobId,
+                actorId: createdBy,
+                createdAt: execIso
+              }));
+            }
+          } else {
+            updatedRows++;
+            if (Math.abs(item.stock - beforeQty) > 0.0001) {
+              stmts.push(buildStockMovementInsert({
+                tenantId,
+                storeId,
+                productId: targetId,
+                balanceBefore: beforeQty,
+                balanceAfter: item.stock,
+                reasonCode: 'ADJUSTMENT',
+                refType: 'IMPORT_JOB',
+                refId: jobId,
+                actorId: createdBy,
+                createdAt: execIso
+              }));
+            }
+          }
+        }
+
+        if (stmts.length > 0) {
+          await db.batch(stmts, 'write');
+        }
+      }
+
+      const errorCsvLines = ['row_number,error,barcode,name,cost,price,stock,vatRate'];
+      for (const err of errorEntries) {
+        errorCsvLines.push([
+          err.rowNumber,
+          escapeCsvCellEdge(err.error),
+          escapeCsvCellEdge(err.barcode),
+          escapeCsvCellEdge(err.name),
+          escapeCsvCellEdge(err.cost),
+          escapeCsvCellEdge(err.price),
+          escapeCsvCellEdge(err.stock),
+          escapeCsvCellEdge(err.vatRate)
+        ].join(','));
+      }
+      const errorCsv = errorEntries.length > 0 ? errorCsvLines.join('\n') : '';
+      const finalStatus = errorEntries.length > 0
+        ? ((insertedRows + updatedRows) > 0 ? 'COMPLETED_WITH_ERRORS' : 'FAILED')
+        : 'COMPLETED';
+      const completedAt = new Date().toISOString();
+
+      await db.execute({
+        sql: `UPDATE ImportJob
+              SET status = ?, insertedRows = ?, updatedRows = ?, errorRows = ?,
+                  errorCsv = ?, errorsJson = ?, completedAt = ?
+              WHERE id = ?`,
+        args: [finalStatus, insertedRows, updatedRows, errorEntries.length, errorCsv, JSON.stringify(errorEntries), completedAt, jobId]
+      });
+
+      return {
+        jobId,
+        status: finalStatus,
+        totalRows: parsedInputRows.length,
+        insertedRows,
+        updatedRows,
+        errorRows: errorEntries.length,
+        errorCsv,
+        errors: errorEntries,
+        completedAt
+      };
+    };
+
+    if (isAsync && c.executionCtx?.waitUntil) {
+      c.executionCtx.waitUntil(runImport());
+      return c.json({
+        success: true,
+        jobId,
+        status: 'PROCESSING',
+        totalRows: parsedInputRows.length,
+        statusUrl: `/api/products/import-jobs/${jobId}`,
+        errorCsvUrl: `/api/products/import-jobs/${jobId}/errors.csv`
+      }, 202);
+    }
+
+    const summary = await runImport();
+    return c.json({
+      success: true,
+      ...summary,
+      statusUrl: `/api/products/import-jobs/${jobId}`,
+      errorCsvUrl: `/api/products/import-jobs/${jobId}/errors.csv`
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'CSV import failed', details: err?.message }, 500);
+  }
+});
+
+productsRouter.get('/import-jobs/:jobId', requireManagerAuth, async (c) => {
+  const db = getRequestDb(c);
+  const jobId = String(c.req.param('jobId') || '');
+  try {
+    await ensureImportJobTable(db);
+    const res = await db.execute({ sql: `SELECT * FROM ImportJob WHERE id = ? LIMIT 1`, args: [jobId] });
+    if (!res.rows || res.rows.length === 0) return c.json({ success: false, error: 'ImportJob not found' }, 404);
+    return c.json({ success: true, job: res.rows[0] });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+});
+
+productsRouter.get('/import-jobs/:jobId/errors.csv', requireManagerAuth, async (c) => {
+  const db = getRequestDb(c);
+  const jobId = String(c.req.param('jobId') || '');
+  try {
+    await ensureImportJobTable(db);
+    const res = await db.execute({ sql: `SELECT errorCsv FROM ImportJob WHERE id = ? LIMIT 1`, args: [jobId] });
+    if (!res.rows || res.rows.length === 0) return c.json({ success: false, error: 'ImportJob not found' }, 404);
+    const csvBody = String(res.rows[0].errorCsv || 'row_number,error,barcode,name,cost,price,stock,vatRate\n');
+    return c.text(csvBody, 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="errors-${jobId}.csv"`
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: err?.message }, 500);
+  }
+});
+
 productsRouter.post('/:identifier/bind-barcode', requirePosOrManagerAuth, handleBindBarcode);
 productsRouter.put('/:identifier', requirePosOrManagerAuth, handleUpdateProduct);
 productsRouter.post('/:identifier', requirePosOrManagerAuth, handleUpdateProduct);
@@ -1137,11 +1605,79 @@ productsRouter.delete('/:identifier', requirePosOrManagerAuth, handleDeleteProdu
 productsRouter.post('/:identifier/delete', requirePosOrManagerAuth, handleDeleteProduct);
 
 /**
+ * Immutable Stock Movement History Logbook (Plan 1 Stock & Qty + Audit)
+ */
+productsRouter.get('/stock-movements', requireManagerAuth, async (c) => {
+  const db = getRequestDb(c);
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const defaultStore = c.env.DEFAULT_STORE_ID || 'store_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
+  const storeId = c.req.query('storeId') || c.get('storeId') || defaultStore;
+  const productId = c.req.query('productId');
+  const reasonCode = c.req.query('reasonCode');
+  const maxRows = Math.min(Math.max(parseInt(c.req.query('limit') || '150', 10) || 150, 1), 500);
+
+  try {
+    await ensureStockMovementTable(db, storeId);
+    const conditions: string[] = [strictProductTenantSql(tenantId, defaultTenant, 'sm')];
+    const args: any[] = [tenantId];
+    if (storeId && storeId !== 'all') {
+      conditions.push(storeId === defaultStore ? '(sm.storeId = ? OR sm.storeId IS NULL)' : 'sm.storeId = ?');
+      args.push(storeId);
+    }
+    if (productId) {
+      conditions.push('sm.productId = ?');
+      args.push(String(productId).trim());
+    }
+    if (reasonCode && String(reasonCode).toUpperCase() !== 'ALL') {
+      conditions.push('sm.reasonCode = ?');
+      args.push(String(reasonCode).toUpperCase().trim());
+    }
+    args.push(maxRows);
+
+    const res = await db.execute({
+      sql: `
+        SELECT
+          sm.id,
+          sm.productId,
+          COALESCE(p.name, sm.productId) as productName,
+          p.barcode as barcode,
+          sm.deltaQty,
+          sm.balanceBefore,
+          sm.balanceAfter,
+          sm.reasonCode,
+          sm.refType,
+          sm.refId,
+          sm.actorId,
+          sm.terminalId,
+          sm.createdAt
+        FROM StockMovement sm
+        LEFT JOIN Product p ON p.id = sm.productId
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY sm.createdAt DESC
+        LIMIT ?
+      `,
+      args
+    });
+
+    return c.json({
+      success: true,
+      count: (res.rows || []).length,
+      movements: res.rows || []
+    });
+  } catch (err: any) {
+    return c.json({ success: false, error: 'Failed to fetch stock movements', details: err?.message }, 500);
+  }
+});
+
+/**
  * Fetch Single Product by Barcode or ID
  */
 productsRouter.get('/:identifier', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const identifier = c.req.param('identifier');
+  const defaultTenant = c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const tenantId = c.get('tenantId') || defaultTenant;
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
   try {
@@ -1155,10 +1691,11 @@ productsRouter.get('/:identifier', async (c) => {
           COALESCE(si.unitCost, p.unitCost) as unitCost
         FROM Product p
         LEFT JOIN StoreInventory si ON p.id = si.productId AND si.storeId = ?
-        WHERE p.id = ? OR p.barcode = ?
+        WHERE ${strictProductTenantSql(tenantId, defaultTenant, 'p')}
+          AND (p.id = ? OR p.barcode = ?)
         LIMIT 1
       `,
-      args: [storeId, identifier, identifier]
+      args: [storeId, tenantId, identifier, identifier]
     });
 
     if (!res.rows || res.rows.length === 0) {

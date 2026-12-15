@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import LoginScreen from './pages/LoginScreen';
 import CheckoutScreen from './pages/CheckoutScreen';
 import StartShiftModal from './components/StartShiftModal';
@@ -14,28 +14,33 @@ const MobileKhataScreen = lazy(() => import('./pages/MobileKhataScreen'));
 const MobileTapPad = lazy(() => import('./pages/MobileTapPad'));
 const ProducePriceCommander = lazy(() => import('./pages/ProducePriceCommander'));
 const KhataLedger = lazy(() => import('./pages/KhataLedger'));
+const StoreActivationWizard = lazy(() => import('./components/StoreActivationWizard'));
 import { useDisasterRecovery } from './hooks/useDisasterRecovery';
 import { useNetworkSync } from './hooks/useNetworkSync';
-import { initOTA } from './utils/otaUpdater';
+import { initOTA, syncCapgoOtaChannel } from './utils/otaUpdater';
+import { useCartStore } from './store/cartStore';
 import { printNativeSunmiReceipt, printKhataStatement, showToast } from './utils/printer';
 import { playNfcChime } from './utils/sound';
 import { openCashDrawer } from './services/cashDrawerService';
 import { Printer } from 'capacitor-sunmi-printer';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { initNativeOfflineStorage } from './utils/nativeDb';
-import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL } from './utils/apiConfig';
+import { getApiBaseUrl, getServerIp, getActiveStoreId, DEFAULT_EDGE_API_URL, filterIsolatedApiCandidates } from './utils/apiConfig';
 import { syncClockWithMasterServer, updateClockOffsetFromHeartbeat } from './utils/time';
 import { useBarcodeWedge } from './hooks/useBarcodeWedge';
 import { setManagerSessionPin, clearManagerSessionPin } from './utils/authUtils';
 import { initPushNotifications, requestNotificationPermission, getNotificationPermissionStatus, showTransactionNotification, triggerTestTransactionNotification } from './utils/pushNotification';
 import { initGlobalKeyboardAutoScroll } from './utils/keyboardAware';
 import { Bell, X as CloseIcon } from 'lucide-react';
+import { useTierEntitlements } from './hooks/useTierEntitlements';
+import { TierUpgradeGate } from './components/TierUpgradeGate';
 
 const CustomerDisplay = registerPlugin<any>('CustomerDisplay');
 
 export default function App() {
   // Ultra-Speed Hardware Barcode Scanner & Sunmi Native Broadcast Wedge
   useBarcodeWedge();
+  const { planLabel, hasEntitlement } = useTierEntitlements(getApiBaseUrl());
 
   // Initialize global keyboard-aware auto-scrolling (eliminates blind typing on Sunmi 1280x800)
   useEffect(() => {
@@ -122,6 +127,42 @@ export default function App() {
     new URLSearchParams(window.location.search).get('view') === 'khata-ledger' ||
     new URLSearchParams(window.location.search).get('view') === 'radar'
   );
+
+  // All-in-One First-Run Guided Setup check (runs only on primary POS/Login view when unconfigured)
+  const [needsActivationWizard, setNeedsActivationWizard] = useState(false);
+  useEffect(() => {
+    const isSpecialRoute =
+      isCustomerDisplayRoute ||
+      isStatementRoute ||
+      isSponsorRoute ||
+      isTapPadRoute ||
+      isProduceRoute ||
+      isPriceChangeRoute ||
+      isKhataLedgerRoute;
+    if (isSpecialRoute) return;
+    let cancelled = false;
+    const targetApi = getApiBaseUrl();
+    if (!targetApi) return;
+    fetch(`${targetApi.replace(/\/$/, '')}/api/setup/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && data.success && data.configured === false) {
+          setNeedsActivationWizard(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isCustomerDisplayRoute,
+    isStatementRoute,
+    isSponsorRoute,
+    isTapPadRoute,
+    isProduceRoute,
+    isPriceChangeRoute,
+    isKhataLedgerRoute
+  ]);
 
   // Feitian F100 Handheld Terminal Detection (Terminal 02 Profile)
   const isF100Device = typeof window !== 'undefined' && (
@@ -215,9 +256,9 @@ export default function App() {
         })();
 
         // Query live fleet to avoid colliding with an already active Counter 3 (Desktop 1)
-        const candidateBases = [apiBase, DEFAULT_EDGE_API_URL].filter(Boolean);
-        const firstBase = candidateBases[0] || 'https://askar-edge-api.layali-askar-pos.workers.dev';
-        fetch(`${firstBase}/api/register/cart/live`, { signal: AbortSignal.timeout(3000) })
+        const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
+        const firstBase = candidateBases[0] || apiBase;
+        if (firstBase) fetch(`${firstBase}/api/register/cart/live`, { signal: AbortSignal.timeout(3000) })
           .then(r => r.json())
           .then(data => {
             const t3 = (data.registers || []).find((r: any) => r.terminalId === 'T3');
@@ -313,6 +354,15 @@ export default function App() {
   useEffect(() => {
     initOTA();
     initPushNotifications().catch(() => { });
+    if (Capacitor.isNativePlatform()) {
+      syncCapgoOtaChannel({
+        storeId: getActiveStoreId(),
+        isCheckoutActive: () => {
+          const st = useCartStore.getState();
+          return (st.items?.length || 0) > 0 || (st.carts || []).some((c) => (c.items?.length || 0) > 0);
+        }
+      }).catch(() => { });
+    }
   }, []);
 
   // ⚡ Native Android SQLite Initialization (immunizes offline transactions against browser cache evictions)
@@ -359,8 +409,8 @@ export default function App() {
     }
   }, []);
 
-  // Single Connection State (Dispatched via useNetworkSync over WebSocket)
-  useNetworkSync(getServerIp());
+  // Single Connection Coordinator (Dispatched via useNetworkSync over WebSocket + Counter Bridge)
+  useNetworkSync(getServerIp(), undefined, { enableTransport: true });
   const [activeLock, setActiveLock] = useState<any>(null);
   const [managerScanLocked, setManagerScanLocked] = useState(false);
   const [managerScanMessage, setManagerScanMessage] = useState("");
@@ -682,7 +732,7 @@ export default function App() {
     } catch { }
 
     // Single authoritative relay destination (no duplicate concurrent POSTs)
-    const targetBase = apiBase || DEFAULT_EDGE_API_URL;
+    const targetBase = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL])[0] || apiBase;
     fetch(`${targetBase}/api/nfc/relay`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
@@ -803,9 +853,7 @@ export default function App() {
       status: (cart && cart.length > 0) ? 'ACTIVE_CART' : (isF100Device && f100Mode === 'pim' ? 'PIM_ACTIVE' : 'IDLE'),
       updatedAt: new Date().toISOString()
     };
-    const candidateBases = [apiBase, DEFAULT_EDGE_API_URL].filter(
-      (v, i, a): v is string => Boolean(v) && a.indexOf(v) === i
-    );
+    const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
     for (const base of candidateBases) {
       fetch(`${base}/api/register/cart/live`, {
         method: 'POST',
@@ -826,9 +874,7 @@ export default function App() {
       if (typeof document !== 'undefined' && document.hidden) return;
       const { resolvedTerminalId, resolvedTerminalName, cashierName } = getResolvedTerminalInfo();
       const current = latestCartRef.current || {};
-      const candidateBases = [apiBase, DEFAULT_EDGE_API_URL].filter(
-        (v, i, a): v is string => Boolean(v) && a.indexOf(v) === i
-      );
+      const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
       const myClientUuid = (typeof window !== 'undefined' && localStorage.getItem('pos_browser_client_uuid')) || undefined;
       const heartbeatPayload = {
         terminalId: resolvedTerminalId,
@@ -973,9 +1019,7 @@ export default function App() {
 
         // Acknowledge print completion to central server
         if (payload.jobId) {
-          const candidateBases = [apiBase, DEFAULT_EDGE_API_URL].filter(
-            (v, i, a): v is string => Boolean(v) && a.indexOf(v) === i
-          );
+          const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
           for (const base of candidateBases) {
             fetch(`${base}/api/print/complete`, {
               method: 'POST',
@@ -1164,6 +1208,17 @@ export default function App() {
 
   // --- VIEW 0B: CORPORATE SPONSOR B2B FLEET DASHBOARD (/sponsor) ---
   if (isSponsorRoute) {
+    if (!hasEntitlement('automatedKhataRecovery')) {
+      return (
+        <TierUpgradeGate
+          featureName="Corporate B2B Sponsor Fleet Portal"
+          description="Automated consolidated company invoicing, payroll credit cap enforcement, and WhatsApp due reminders unlock on Plan 3."
+          requiredTier="Plan 3 — Auto-Pilot (BD 69/mo)"
+          currentTierLabel={planLabel}
+          onBack={() => { window.location.href = '/'; }}
+        />
+      );
+    }
     return (
       <Suspense fallback={<div className="min-h-screen bg-slate-900 text-white flex items-center justify-center font-bold">Loading B2B Portal...</div>}>
         {renderGlobalNotifBanner()}
@@ -1242,6 +1297,20 @@ export default function App() {
   };
 
   // --- VIEW 1: THE SECURE LOGIN LOCK (For POS Terminal :5173) ---
+  if (needsActivationWizard) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-white flex items-center justify-center font-bold">Loading Askar One Setup...</div>}>
+        <StoreActivationWizard
+          apiBase={apiBase}
+          onActivated={(info) => {
+            setNeedsActivationWizard(false);
+            window.location.href = `/?store=${encodeURIComponent(info.storeId)}`;
+          }}
+        />
+      </Suspense>
+    );
+  }
+
   if (userRole === 'NONE') {
     return (
       <>

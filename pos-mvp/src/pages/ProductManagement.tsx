@@ -24,7 +24,8 @@ import {
   Edit2,
   Save,
   MoreVertical,
-  Trash2
+  Trash2,
+  ArrowLeft
 } from 'lucide-react';
 
 export interface ProductItem {
@@ -64,9 +65,10 @@ export interface PriceHistoryRecord {
 
 interface ProductManagementProps {
   apiBase?: string;
+  onBackToPos?: () => void;
 }
 
-export default function ProductManagement({ apiBase: propApiBase }: ProductManagementProps) {
+export default function ProductManagement({ apiBase: propApiBase, onBackToPos }: ProductManagementProps) {
   // Dynamic API Base resolution (vital for Sunmi terminal & LAN IP access)
   const resolveApiBase = () => {
     if (typeof window === 'undefined') return propApiBase || CLOUD_GATEWAY_URL;
@@ -973,6 +975,16 @@ export default function ProductManagement({ apiBase: propApiBase }: ProductManag
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
+              {onBackToPos && (
+                <button
+                  type="button"
+                  onClick={onBackToPos}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-lg border border-slate-700 transition cursor-pointer shrink-0"
+                >
+                  <ArrowLeft size={15} />
+                  <span>Back to POS</span>
+                </button>
+              )}
               <span className="p-2 bg-emerald-500/20 text-emerald-400 rounded-lg">
                 <Layers size={22} />
               </span>

@@ -1,7 +1,7 @@
 // pos-mvp/src/hooks/useNetworkSync.ts
 import { useEffect, useState, useRef } from 'react';
-import { pushOfflineSales } from '../services/syncService';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, discoverMasterServerIp } from '../utils/apiConfig';
+import { pushOfflineSales, scheduleOutboxFlush } from '../services/syncService';
+import { getApiBaseUrl, getResilientApiCandidates, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, discoverMasterServerIp, isLocalPosBackendOrigin, isIsolatedNonFlagshipStore } from '../utils/apiConfig';
 import { syncClockWithMasterServer, updateClockOffsetFromHeartbeat } from '../utils/time';
 import { showTransactionNotification } from '../utils/pushNotification';
 
@@ -29,7 +29,40 @@ const fetchWithTimeout = async (url: string, timeoutMs: number = 2500, options?:
  * offline sales synchronization from the React UI render tree.
  * Automatically initiates a 60-second outage watchdog to offer Cloudflare Emergency Mode.
  */
-export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void) => {
+export const updateCounterArrivalState = async (
+  id: string,
+  status: 'DELIVERED' | 'LINKED' | 'DISMISSED',
+  terminalId?: string
+): Promise<void> => {
+  if (!id) return;
+  const term = terminalId || (typeof localStorage !== 'undefined' ? (localStorage.getItem('terminal_id') || 'T1') : 'T1');
+  const candidates = getResilientApiCandidates();
+  const payload = JSON.stringify({ status, terminalId: term });
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-pos-client': 'store-pos'
+  };
+  await Promise.allSettled(
+    candidates.map((base) =>
+      fetchWithTimeout(`${base}/api/khata/counter-queue/${encodeURIComponent(id)}/state`, 2500, {
+        method: 'POST',
+        headers,
+        body: payload
+      }).catch(() => null)
+    )
+  );
+};
+
+export interface UseNetworkSyncOptions {
+  enableTransport?: boolean;
+}
+
+export const useNetworkSync = (
+  masterIp: string,
+  onMessage?: (data: any) => void,
+  options: UseNetworkSyncOptions = {}
+) => {
+  const enableTransport = options.enableTransport !== false;
   const [isServerOnline, setIsServerOnline] = useState(true);
   const [isCloudModeActive, setIsCloudModeActive] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
@@ -54,12 +87,11 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
   }
 
   const getProbeCandidates = () => {
-    return [
-      getApiBaseUrl(),
-      CLOUD_GATEWAY_URL,
-      DEFAULT_EDGE_API_URL,
-      LAN_SERVER_URL
-    ].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    const resilient = getResilientApiCandidates();
+    if (isCloudModeActive) {
+      return [DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, ...resilient].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+    }
+    return resilient;
   };
 
   const checkServerHealth = async (): Promise<boolean> => {
@@ -80,6 +112,32 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
   };
 
   useEffect(() => {
+    // Non-transport subscribers (e.g. CheckoutScreen) listen to the singleton coordinator's window bus
+    // instead of opening duplicate WebSockets or racing on /present-at-counter ACKs.
+    if (!enableTransport) {
+      if (typeof window === 'undefined') return;
+      const forwardEvent = (ev: Event) => {
+        const detail = (ev as CustomEvent)?.detail;
+        if (detail) onMessageRef.current?.(detail);
+      };
+      const forwardCounterQueue = (ev: Event) => {
+        const detail = (ev as CustomEvent)?.detail;
+        if (detail) onMessageRef.current?.({ ...detail, type: 'COUNTER_QUEUE_SYNC' });
+      };
+      const forwardFreeze = (ev: Event) => {
+        const detail = (ev as CustomEvent)?.detail;
+        if (detail) onMessageRef.current?.({ ...detail, type: 'CUSTOMER_FREEZE_CHANGED' });
+      };
+      window.addEventListener('master-ws-message', forwardEvent);
+      window.addEventListener('counter-queue-sync', forwardCounterQueue);
+      window.addEventListener('customer-freeze-changed', forwardFreeze);
+      return () => {
+        window.removeEventListener('master-ws-message', forwardEvent);
+        window.removeEventListener('counter-queue-sync', forwardCounterQueue);
+        window.removeEventListener('customer-freeze-changed', forwardFreeze);
+      };
+    }
+
     let isMounted = true;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
 
@@ -95,13 +153,14 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
         if (isEdgeGateway) {
           // If host is Cloudflare Edge, connect WS to current browser host or LAN Master POS
           if (typeof window !== 'undefined' && window.location.hostname && !window.location.hostname.includes('workers.dev')) {
-            wsTarget = window.location.port === '3000' ? window.location.host : `${window.location.hostname}:3000`;
+            wsTarget = isLocalPosBackendOrigin() ? window.location.host : `${window.location.hostname}:3000`;
           } else {
-            wsTarget = '192.168.8.7:3000';
+            wsTarget = isIsolatedNonFlagshipStore() ? '' : '192.168.8.45:3000';
           }
         } else if (!wsTarget.includes(':')) {
           wsTarget = `${wsTarget}:3000`;
         }
+        if (!wsTarget) return;
 
         const isSecureWs = typeof window !== 'undefined' && window.location.protocol === 'https:' && !wsTarget.startsWith('192.168.') && !wsTarget.startsWith('localhost');
         const wsUrl = `${isSecureWs ? 'wss:' : 'ws:'}//${wsTarget.replace(/^wss?:\/\//, '')}/ws`;
@@ -248,6 +307,14 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
               } else if (isTargetedToUs && (data.type === 'FLEET_RELOAD_COMMAND' || data.type === 'CLIENT_RELOAD' || data.type === 'FLEET_RELOAD' || data.type === 'RELOAD')) {
                 console.log('🔄 [WS NetworkSync] Received remote reload trigger via Unified WS Bus, refreshing...');
                 window.location.reload();
+              } else if (data.type === 'COUNTER_QUEUE_SYNC' && Array.isArray(data.queue)) {
+                window.dispatchEvent(new CustomEvent('counter-queue-sync', { detail: data }));
+              } else if (data.type === 'CUSTOMER_AT_COUNTER' && data.customer) {
+                window.dispatchEvent(new CustomEvent('customer-at-counter', { detail: data }));
+              } else if (data.type === 'BIND_REQUESTS_SYNC' && Array.isArray(data.requests)) {
+                window.dispatchEvent(new CustomEvent('bind-requests-sync', { detail: data }));
+              } else if (data.type === 'CUSTOMER_FREEZE_CHANGED' && data.customerId) {
+                window.dispatchEvent(new CustomEvent('customer-freeze-changed', { detail: data }));
               }
             }
             onMessageRef.current?.(data);
@@ -268,7 +335,7 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
       }
     };
 
-    // 1b. Initiate WebSocket bus connection (auto-routes to local LAN master 192.168.8.7:3000 if edge gateway is configured)
+    // 1b. Initiate WebSocket bus connection (auto-routes to local LAN master 192.168.8.45:3000 if edge gateway is configured)
     connectWs();
 
     // 2. Background Offline Sync Polling (10 seconds)
@@ -284,7 +351,7 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
       }
     }, 10000);
 
-    // 2b. Background HTTP Heartbeat (30s) to keep status accurate without burning cloud request quotas
+    // 2b. Background HTTP Heartbeat (20s) + LAN Auto-Heal (never stay trapped on Edge after temporary blip)
     const checkHealth = async () => {
       if (!isMounted) return;
       const isHealthy = await checkServerHealth();
@@ -295,83 +362,146 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
           clearTimeout(disconnectTimer.current);
           disconnectTimer.current = null;
         }
+        // If not intentionally in Cloud DR mode (and not isolated sandbox/tenant), heal sticky Edge override back to fast LAN master
+        if (!isCloudModeActive && !isIsolatedNonFlagshipStore() && typeof window !== 'undefined') {
+          const currentMaster = localStorage.getItem('master_server_url') || '';
+          if (currentMaster.includes('.workers.dev')) {
+            try {
+              const lanRes = await fetchWithTimeout(`${LAN_SERVER_URL}/api/health`, 1200);
+              if (lanRes.ok) {
+                localStorage.setItem('master_server_url', LAN_SERVER_URL);
+                localStorage.setItem('server_ip', '192.168.8.45');
+                console.log('⚡ [LAN Auto-Heal] Switched active endpoint back to fast LAN master:', LAN_SERVER_URL);
+              }
+            } catch {}
+          }
+        }
       } else {
         setIsServerOnline(false);
       }
     };
     checkHealth();
-    const httpHealthInterval = setInterval(checkHealth, 30000);
+    const httpHealthInterval = setInterval(checkHealth, 20000);
 
-    // 2c. Background Customer At Counter Beacon Poller (2.5 seconds)
-    // Listens for mobile 4G/5G customers announcing presence at counter
+    const handleOnlineFlush = () => {
+      scheduleOutboxFlush(150);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnlineFlush);
+    }
+
+    // 2c. Authoritative Counter Arrival Queue & Fallback Poller (3.5 seconds)
+    // Never stops early on empty local response unless local Lenovo bridge explicitly confirms Edge is synced.
     let lastCounterBeaconTs = 0;
+    const seenDeliveredIds = new Set<string>();
     const pollCounterBeacon = async () => {
       if (!isMounted || (typeof document !== 'undefined' && document.hidden)) return;
       const candidates = getProbeCandidates();
+      const term = (typeof localStorage !== 'undefined' ? localStorage.getItem('terminal_id') : null) || 'T1';
+      const posHeaders = { 'x-pos-client': 'store-pos' };
+
+      const enrichCustomerLocal = async (cust: any) => {
+        if (!cust?.id || (cust.messes && cust.messes.length > 0)) return cust;
+        try {
+          const localRes = await fetchWithTimeout(`${getApiBaseUrl()}/api/customers/by-card/${encodeURIComponent(cust.id)}`, 1500);
+          if (localRes.ok) {
+            const localData = await localRes.json();
+            const localCust = localData?.customer || localData;
+            if (localCust && (localCust.hasMessGroup || (localCust.messes && localCust.messes.length > 0))) {
+              return {
+                ...localCust,
+                ...cust,
+                messes: localCust.messes || cust.messes,
+                hasMessGroup: localCust.hasMessGroup !== undefined ? localCust.hasMessGroup : cust.hasMessGroup,
+                isDual: localCust.isDual !== undefined ? localCust.isDual : cust.isDual,
+                isMultiMess: localCust.isMultiMess !== undefined ? localCust.isMultiMess : cust.isMultiMess,
+                messGroup: localCust.messGroup || cust.messGroup,
+                group_name: localCust.group_name || cust.group_name,
+                messName: localCust.messName || cust.messName,
+                mess_id: localCust.mess_id || cust.mess_id,
+                members: localCust.members || cust.members,
+                memberCount: localCust.memberCount || cust.memberCount,
+                messShare: localCust.messShare !== undefined ? localCust.messShare : cust.messShare,
+                personalBalance: localCust.personalBalance !== undefined ? localCust.personalBalance : cust.personalBalance
+              };
+            }
+          }
+        } catch {}
+        return cust;
+      };
+
       for (const base of candidates) {
         try {
-          const res = await fetchWithTimeout(`${base}/api/khata/present-at-counter/latest?t=${Date.now()}`, 2000);
-          if (res.ok) {
-            const data = await res.json();
-            const beacon = data?.beacon;
-            if (beacon && beacon.customer && Number(beacon.timestamp || 0) > lastCounterBeaconTs) {
-              lastCounterBeaconTs = Number(beacon.timestamp);
-              // Acknowledge beacon on cloud/master edge
-              fetchWithTimeout(`${base}/api/khata/present-at-counter/ack`, 2000, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: 'active_beacon' })
-              }).catch(() => {});
+          let res = await fetchWithTimeout(`${base}/api/khata/counter-queue/pending?t=${Date.now()}`, 2200, { headers: posHeaders });
+          if (res.status === 404) {
+            // Legacy N-1 endpoint fallback
+            res = await fetchWithTimeout(`${base}/api/khata/present-at-counter/latest?t=${Date.now()}`, 2000, { headers: posHeaders });
+          }
+          if (!res.ok) continue;
 
-              let resolvedCustomer = beacon.customer;
-              // Dual-Wallet Resilience: If cloud beacon customer lacks mess details, enrich locally via POS registry
-              if (resolvedCustomer.id && (!resolvedCustomer.messes || resolvedCustomer.messes.length === 0)) {
-                try {
-                  const localRes = await fetchWithTimeout(`${getApiBaseUrl()}/api/customers/by-card/${encodeURIComponent(resolvedCustomer.id)}`, 1500);
-                  if (localRes.ok) {
-                    const localData = await localRes.json();
-                    const localCust = localData?.customer || localData;
-                    if (localCust && (localCust.hasMessGroup || (localCust.messes && localCust.messes.length > 0))) {
-                      resolvedCustomer = {
-                        ...localCust,
-                        ...resolvedCustomer,
-                        messes: localCust.messes || resolvedCustomer.messes,
-                        hasMessGroup: localCust.hasMessGroup !== undefined ? localCust.hasMessGroup : resolvedCustomer.hasMessGroup,
-                        isDual: localCust.isDual !== undefined ? localCust.isDual : resolvedCustomer.isDual,
-                        isMultiMess: localCust.isMultiMess !== undefined ? localCust.isMultiMess : resolvedCustomer.isMultiMess,
-                        messGroup: localCust.messGroup || resolvedCustomer.messGroup,
-                        group_name: localCust.group_name || resolvedCustomer.group_name,
-                        messName: localCust.messName || resolvedCustomer.messName,
-                        mess_id: localCust.mess_id || resolvedCustomer.mess_id,
-                        members: localCust.members || resolvedCustomer.members,
-                        memberCount: localCust.memberCount || resolvedCustomer.memberCount,
-                        messShare: localCust.messShare !== undefined ? localCust.messShare : resolvedCustomer.messShare,
-                        personalBalance: localCust.personalBalance !== undefined ? localCust.personalBalance : resolvedCustomer.personalBalance
-                      };
-                    }
-                  }
-                } catch {}
+          const data = await res.json().catch(() => ({}));
+          const rawQueue: any[] = Array.isArray(data?.queue)
+            ? data.queue
+            : (data?.beacon?.customer ? [{ id: data.beacon.id || 'active_beacon', customer: data.beacon.customer, terminalId: data.beacon.terminalId || 'T1', timestamp: data.beacon.timestamp || Date.now(), status: data.beacon.status || 'PENDING' }] : []);
+
+          if (rawQueue.length > 0) {
+            const enrichedQueue: any[] = [];
+            for (const qItem of rawQueue) {
+              if (!qItem?.customer) continue;
+              const enrichedCust = await enrichCustomerLocal(qItem.customer);
+              const itemId = String(qItem.id || `bcn_${qItem.timestamp || Date.now()}`);
+              const normalizedItem = { ...qItem, id: itemId, customer: enrichedCust };
+              enrichedQueue.push(normalizedItem);
+
+              const tsNum = Number(qItem.timestamp || 0);
+              if (!seenDeliveredIds.has(itemId) && qItem.status === 'PENDING') {
+                seenDeliveredIds.add(itemId);
+                if (tsNum > lastCounterBeaconTs) lastCounterBeaconTs = tsNum;
+                fetchWithTimeout(`${base}/api/khata/counter-queue/${encodeURIComponent(itemId)}/state`, 2000, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
+                  body: JSON.stringify({ status: 'DELIVERED', terminalId: term })
+                }).catch(() => {});
+
+                const eventData = {
+                  type: 'CUSTOMER_AT_COUNTER',
+                  id: itemId,
+                  customer: enrichedCust,
+                  terminalId: qItem.terminalId || 'T1',
+                  timestamp: tsNum
+                };
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('customer-at-counter', { detail: eventData }));
+                  window.dispatchEvent(new CustomEvent('master-ws-message', { detail: eventData }));
+                }
+                onMessageRef.current?.(eventData);
               }
-
-              const eventData = {
-                type: 'CUSTOMER_AT_COUNTER',
-                customer: resolvedCustomer,
-                terminalId: beacon.terminalId || 'T1',
-                timestamp: beacon.timestamp
-              };
-
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('master-ws-message', { detail: eventData }));
-              }
-              onMessageRef.current?.(eventData);
             }
-            // Candidate successfully responded: break immediately to avoid redundant requests across secondary candidates
+
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('counter-queue-sync', { detail: { queue: enrichedQueue } }));
+            }
+            break;
+          }
+
+          // Only stop scanning secondary candidates if this server's Edge bridge is confirmed healthy or we reached Edge itself
+          const isEdgeHost = base.includes('.workers.dev') || base === DEFAULT_EDGE_API_URL;
+          const bridgeHealthy = Boolean(data?.bridgeMeta?.edgeHealthy);
+          if (isEdgeHost || bridgeHealthy) {
             break;
           }
         } catch {}
       }
     };
-    const counterBeaconInterval = setInterval(pollCounterBeacon, 4000);
+    const counterBeaconInterval = setInterval(pollCounterBeacon, 3500);
+    const onVisibilityWake = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        pollCounterBeacon().catch(() => {});
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityWake);
+    }
 
     // 3. Cleanup on unmount
     return () => {
@@ -388,8 +518,14 @@ export const useNetworkSync = (masterIp: string, onMessage?: (data: any) => void
       clearInterval(syncInterval);
       clearInterval(httpHealthInterval);
       clearInterval(counterBeaconInterval);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', handleOnlineFlush);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityWake);
+      }
     };
-  }, [cleanIp, isCloudModeActive]);
+  }, [cleanIp, isCloudModeActive, enableTransport]);
 
   // Determine active API base dynamically from unified config
   const activeApiBase = getApiBaseUrl();

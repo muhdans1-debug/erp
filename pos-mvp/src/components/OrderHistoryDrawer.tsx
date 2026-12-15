@@ -40,6 +40,9 @@ export interface SaleRecord {
   subtotal?: number;
   paymentType: string;
   customerName?: string | null;
+  messName?: string | null;
+  groupName?: string | null;
+  shopperName?: string | null;
   status: 'COMPLETED' | 'VOIDED' | string;
   createdAt: string;
   items?: SaleItem[];
@@ -213,11 +216,11 @@ export default function OrderHistoryDrawer({
       if (res.ok && data.success) {
         playBeep(true);
         setStatusMessage({
-          text: `🧾 Bill #${sale.invoiceNo} VOIDED. Credit Note issued & items returned to stock.`,
+          text: `🧾 Bill #${sale.invoiceNo} CANCELLED. Items returned to stock & cancel slip printed.`,
           type: 'success'
         });
 
-        // Trigger thermal print of Bahrain NBR-compliant Void Credit Note (Elder-First 900-Black)
+        // Trigger thermal print of Bahrain NBR-compliant Cancel Bill Slip (Elder-First 900-Black)
         const isCreditOrder = /CREDIT|KHATA|MESS/i.test(String(sale.paymentType || ''));
         printCreditNote({
           slipType: 'VOID',
@@ -228,12 +231,14 @@ export default function OrderHistoryDrawer({
           date: new Date().toISOString(),
           cashierName: 'Manager (PIN Verified)',
           customerName: sale.customerName || null,
+          messName: sale.messName || sale.groupName || null,
+          shopperName: sale.shopperName || null,
           originalPaymentMode: sale.paymentType || 'CASH',
           ledgerAction: isCreditOrder
-            ? `Khata Debt Reduced: -BD ${Number(sale.totalAmount || sale.total || 0).toFixed(3)}`
-            : 'Drawer Cash / Payment Reversed • Stock Returned',
+            ? `Khata Debt Removed: -BD ${Number(sale.totalAmount || sale.total || 0).toFixed(3)}`
+            : 'Cash Returned From Till • Stock Returned',
           items: sale.items || []
-        }).catch((err) => console.warn('Credit note print error:', err));
+        }).catch((err) => console.warn('Cancel bill slip print error:', err));
 
         // Refresh sales list and catalog inventory
         await fetchTodaySales();
@@ -242,14 +247,14 @@ export default function OrderHistoryDrawer({
       } else {
         playBeep(false);
         setStatusMessage({
-          text: data.error || 'Failed to void bill.',
+          text: data.error || 'Failed to cancel bill.',
           type: 'error'
         });
       }
     } catch (err: any) {
       playBeep(false);
       setStatusMessage({
-        text: err.message || 'Network error executing void.',
+        text: err.message || 'Network error cancelling bill.',
         type: 'error'
       });
     } finally {
@@ -278,7 +283,7 @@ export default function OrderHistoryDrawer({
                 </span>
               )}
             </h2>
-            <p className="text-[11px] text-[#adb5bd]">Receipts Journal &amp; NBR Void / Credit Notes</p>
+            <p className="text-[11px] text-[#adb5bd]">Today's Bills &amp; Cancel Bill (Full Returns)</p>
           </div>
         </div>
 
@@ -302,7 +307,7 @@ export default function OrderHistoryDrawer({
             </div>
             <h3 className="text-base font-bold text-[#f8f9fa] mb-1">Manager Access Required</h3>
             <p className="text-xs text-[#adb5bd] text-center mb-6">
-              Enter Manager PIN to view transaction history and authorize NBR invoice voids.
+              Enter Manager PIN to view bills or cancel a bill &amp; return stock.
             </p>
 
             {/* PIN Dots */}
@@ -457,12 +462,12 @@ export default function OrderHistoryDrawer({
                     <Ban size={22} />
                   </div>
                   <div className="flex-1">
-                    <h4 className="text-sm font-black text-[#f8f9fa]">Authorize Void & Issue Credit Note?</h4>
+                    <h4 className="text-sm font-black text-[#f8f9fa]">Cancel This Bill? (Manager PIN)</h4>
                     <p className="text-xs text-rose-300 mt-1">
-                      Are you sure you want to void <strong className="text-[#f8f9fa]">#{confirmSale.invoiceNo}</strong> (BD {Number(confirmSale.totalAmount || confirmSale.total || 0).toFixed(3)})?
+                      Are you sure you want to cancel bill <strong className="text-[#f8f9fa]">#{confirmSale.invoiceNo}</strong> (BD {Number(confirmSale.totalAmount || confirmSale.total || 0).toFixed(3)})?
                     </p>
                     <p className="text-[11px] text-[#adb5bd] mt-1">
-                      This will legally reverse the 10% VAT, restore all items to physical inventory, and output a paper Credit Note on the thermal printer.
+                      This will reverse the 10% VAT, return all items to stock, remove Khata debt (if credit), and print a Cancel Bill slip.
                     </p>
                     <div className="flex items-center gap-2 mt-3.5">
                       <button
@@ -472,14 +477,14 @@ export default function OrderHistoryDrawer({
                         className="px-4 py-2 bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs rounded-lg transition-all cursor-pointer flex items-center gap-1.5"
                       >
                         <Ban size={14} />
-                        {voidingSaleId === confirmSale.id ? 'Voiding in SQLite...' : 'Confirm & Void Bill'}
+                        {voidingSaleId === confirmSale.id ? 'Cancelling Bill...' : 'Yes, Cancel Bill'}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmSale(null)}
                         className="px-3 py-2 bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] font-bold text-xs rounded-lg transition-colors cursor-pointer"
                       >
-                        Cancel
+                        Keep Bill
                       </button>
                     </div>
                   </div>
@@ -493,7 +498,7 @@ export default function OrderHistoryDrawer({
                 <Receipt size={36} className="text-[#adb5bd] mb-2" />
                 <h4 className="text-sm font-bold text-[#f8f9fa] mb-1">No Transactions Today</h4>
                 <p className="text-xs text-[#adb5bd] max-w-xs">
-                  Ring up customer sales on the register to view receipt history and void bills here.
+                  Ring up customer sales on the register to view receipt history and cancel bills here.
                 </p>
               </div>
             ) : (
@@ -526,7 +531,7 @@ export default function OrderHistoryDrawer({
                                   : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                               }`}
                             >
-                              {isVoided ? 'VOIDED / REFUNDED' : 'COMPLETED'}
+                              {isVoided ? 'CANCELLED' : 'COMPLETED'}
                             </span>
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#221f21] border border-[#383336] text-[#ced4da]">
                               {sale.paymentType}
@@ -564,28 +569,40 @@ export default function OrderHistoryDrawer({
                               onClick={() => setConfirmSale(sale)}
                               disabled={voidingSaleId === sale.id}
                               className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-95 text-white font-black text-xs cursor-pointer transition-all flex items-center gap-1.5"
-                              title="Void Bill & Restore Inventory (Requires Manager PIN)"
+                              title="Cancel Bill & Return Items to Stock (Requires Manager PIN)"
                             >
                               <Ban size={13} />
-                              Void Bill
+                              Cancel Bill
                             </button>
                           ) : (
                             <button
                               type="button"
                               onClick={() => {
+                                const isCreditOrder = /CREDIT|KHATA|MESS/i.test(String(sale.paymentType || ''));
                                 printCreditNote({
+                                  slipType: 'VOID',
                                   invoiceNo: sale.invoiceNo,
+                                  creditNoteNo: `CN-${sale.invoiceNo}-V`,
                                   totalAmount: total,
                                   vatAmount: vat,
                                   date: sale.createdAt,
+                                  cashierName: 'Manager (PIN Verified)',
+                                  customerName: sale.customerName || null,
+                                  messName: sale.messName || sale.groupName || null,
+                                  shopperName: sale.shopperName || null,
+                                  originalPaymentMode: sale.paymentType || 'CASH',
+                                  ledgerAction: isCreditOrder
+                                    ? `Khata Debt Removed: -BD ${total.toFixed(3)}`
+                                    : 'Cash Returned From Till • Stock Returned',
+                                  isReprint: true,
                                   items: sale.items || []
                                 });
                               }}
                               className="px-2.5 py-1.5 rounded-lg bg-[#221f21] hover:bg-[#2b272a] border border-[#383336] text-[#ced4da] hover:text-[#f8f9fa] font-bold text-[11px] cursor-pointer transition-colors flex items-center gap-1"
-                              title="Reprint Credit Note"
+                              title="Reprint Cancel Bill Slip"
                             >
                               <PrinterIcon size={12} />
-                              Reprint CN
+                              Reprint Cancel Slip
                             </button>
                           )}
                         </div>

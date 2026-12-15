@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { db } from '../db.js';
 import { DeadlockResolver } from '../services/deadlockResolver.js';
 
+const API_BASE = (process.env.AUDIT_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
+
 describe('Engine 7: Dual-Card Mess Room Deadlock & Collision Resolver Test Suite', () => {
   const testMessId = `mess_deadlock_${Date.now()}`;
   const memberAId = `cust_a_${Date.now()}`;
@@ -99,12 +101,12 @@ describe('Engine 7: Dual-Card Mess Room Deadlock & Collision Resolver Test Suite
 
     // Simulate two roommates simultaneously tapping NFC cards for the exact same cart
     const [res1, res2] = await Promise.all([
-      fetch('http://localhost:3000/api/sales/mess-checkout', {
+      fetch(`${API_BASE}/api/sales/mess-checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(checkoutPayload)
       }),
-      fetch('http://localhost:3000/api/sales/mess-checkout', {
+      fetch(`${API_BASE}/api/sales/mess-checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -155,7 +157,7 @@ describe('Engine 7: Dual-Card Mess Room Deadlock & Collision Resolver Test Suite
     ];
     const totalAmount = 3.000;
 
-    const res = await fetch('http://localhost:3000/api/sales/mess-checkout', {
+    const res = await fetch(`${API_BASE}/api/sales/mess-checkout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

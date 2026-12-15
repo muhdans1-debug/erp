@@ -53,6 +53,7 @@ import {
   FileText,
   ShoppingCart
 } from 'lucide-react';
+import { shouldFlipCardOnPointerEnd, formatPaymentChannelLabel } from '../utils/cardGestures';
 
 /**
  * MOCK ENTERPRISE CUSTOMERS
@@ -62,7 +63,7 @@ import {
 const MOCK_CUSTOMERS = {
   mohammed: {
     id: 'CUST-8492',
-    name: 'Mohammed Al-Doseri',
+    name: 'Preview Account',
     nameAr: 'محمد الدوسري',
     nameMl: 'മുഹമ്മദ് അൽ ദോസരി',
     phone: '+973 3920 1842',
@@ -74,9 +75,9 @@ const MOCK_CUSTOMERS = {
       {
         id: 'card-personal',
         type: 'PERSONAL',
-        title: 'Personal Credit Card',
-        titleAr: 'بطاقة الائتمان الشخصي',
-        titleMl: 'പേഴ്സണൽ ക്രെഡിറ്റ് കാർഡ്',
+        title: 'Personal Member Card',
+        titleAr: 'بطاقة العضو الشخصية',
+        titleMl: 'പേഴ്സണൽ മെമ്പർ കാർഡ്',
         cardTier: 'OBSIDIAN TITANIUM',
         accountCode: 'KHT-8492-OB',
         balance: 45.200,
@@ -87,7 +88,7 @@ const MOCK_CUSTOMERS = {
         gradient: 'from-[#1C1C1C] via-[#141414] to-[#0D0D0D]',
         borderGlow: 'border-[#0071E3]/40 shadow-[0_4px_12px_rgba(0,0,0,0.6),0_16px_36px_rgba(0,0,0,0.8),0_36px_80px_rgba(0,0,0,0.95),0_20px_50px_rgba(0,113,227,0.32)]',
         chipColor: 'from-[#0071E3] via-[#0077ED] to-[#003d7a]',
-        aiInsight: 'Personal grocery spending is 4% below your monthly average. Safe runway till payday.',
+        aiInsight: 'Personal grocery spending is 4% below your monthly average. Safe runway for your monthly tab.',
         transactions: [
           {
             id: 'tx_p01',
@@ -124,7 +125,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -20.000,
             runningBalance: 40.800,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             items: []
           },
           {
@@ -172,7 +173,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -15.000,
             runningBalance: 51.700,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             items: []
           },
           {
@@ -236,7 +237,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -30.000,
             runningBalance: 53.250,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             items: []
           },
           {
@@ -286,7 +287,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -25.000,
             runningBalance: 70.050,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             items: []
           }
         ]
@@ -311,12 +312,12 @@ const MOCK_CUSTOMERS = {
         chipColor: 'from-slate-200 via-slate-400 to-slate-500',
         aiInsight: 'Room Mess #12 is 67% settled. 4 of 6 roommates paid their BHD 34.525 share.',
         roommates: [
-          { name: 'Mohammed Al-Doseri (You)', nameAr: 'محمد الدوسري (أنت)', share: 34.525, status: 'PENDING' },
-          { name: 'Rajesh Kumar', nameAr: 'راجيش كومار', share: 34.525, status: 'PAID', channel: 'BenefitPay' },
+          { name: 'Your Share', nameAr: 'حصتك', share: 34.525, status: 'PENDING' },
+          { name: 'Rajesh Kumar', nameAr: 'راجيش كومار', share: 34.525, status: 'PAID', channel: 'Counter' },
           { name: 'Suresh Nair', nameAr: 'سوريش ناير', share: 34.525, status: 'PAID', channel: 'Cash Counter' },
           { name: 'Ali Hassan', nameAr: 'علي حسن', share: 34.525, status: 'PENDING' },
-          { name: 'Bilal Khan', nameAr: 'بلال خان', share: 34.525, status: 'PAID', channel: 'BenefitPay' },
-          { name: 'Tariq Aziz', nameAr: 'طارق عزيز', share: 34.525, status: 'PAID', channel: 'Fawri+' }
+          { name: 'Bilal Khan', nameAr: 'بلال خان', share: 34.525, status: 'PAID', channel: 'Counter' },
+          { name: 'Tariq Aziz', nameAr: 'طارق عزيز', share: 34.525, status: 'PAID', channel: 'Counter' }
         ],
         transactions: [
           {
@@ -369,10 +370,10 @@ const MOCK_CUSTOMERS = {
         chipColor: 'from-amber-200 via-amber-400 to-yellow-600',
         aiInsight: 'Shift tea pantry supplies last restocked 3 days ago. 1 member pending.',
         roommates: [
-          { name: 'Mohammed Al-Doseri (You)', nameAr: 'محمد الدوسري (أنت)', share: 8.200, status: 'PENDING' },
-          { name: 'Haroon Rashid', nameAr: 'هارون رشيد', share: 8.200, status: 'PAID', channel: 'BenefitPay' },
+          { name: 'Your Share', nameAr: 'حصتك', share: 8.200, status: 'PENDING' },
+          { name: 'Haroon Rashid', nameAr: 'هارون رشيد', share: 8.200, status: 'PAID', channel: 'Counter' },
           { name: 'Deepak Sharma', nameAr: 'ديباك شارما', share: 8.200, status: 'PAID', channel: 'Cash' },
-          { name: 'Mansoor Khan', nameAr: 'منصور خان', share: 8.200, status: 'PAID', channel: 'BenefitPay' }
+          { name: 'Mansoor Khan', nameAr: 'منصور خان', share: 8.200, status: 'PAID', channel: 'Counter' }
         ],
         transactions: [
           {
@@ -447,7 +448,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -20.000,
             runningBalance: 76.555,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             accountLabel: 'Personal Payment',
             items: []
           },
@@ -482,7 +483,7 @@ const MOCK_CUSTOMERS = {
       {
         id: 'card-personal-rajesh',
         type: 'PERSONAL',
-        title: 'Personal Grocery Credit',
+        title: 'Personal Member Tab',
         titleAr: 'الحساب الشخصي',
         titleMl: 'പേഴ്സണൽ അക്കൗണ്ട്',
         cardTier: 'OBSIDIAN TITANIUM',
@@ -495,7 +496,7 @@ const MOCK_CUSTOMERS = {
         gradient: 'from-[#1C1C1C] via-[#141414] to-[#0D0D0D]',
         borderGlow: 'border-[#0071E3]/40 shadow-[0_4px_12px_rgba(0,0,0,0.6),0_16px_36px_rgba(0,0,0,0.8),0_36px_80px_rgba(0,0,0,0.95),0_20px_50px_rgba(0,113,227,0.32)]',
         chipColor: 'from-[#0071E3] via-[#0077ED] to-[#003d7a]',
-        aiInsight: 'Low debt utilization: only 24% of credit limit utilized. Excellent standing.',
+        aiInsight: 'Low tab utilization: only 24% of monthly tab limit used. Excellent standing.',
         transactions: [
           {
             id: 'tx_r01',
@@ -528,7 +529,7 @@ const MOCK_CUSTOMERS = {
       {
         id: 'card-personal-ali',
         type: 'PERSONAL',
-        title: 'Personal Credit Card',
+        title: 'Personal Member Card',
         titleAr: 'الحساب الشخصي',
         titleMl: 'പേഴ്സണൽ അക്കൗണ്ട്',
         cardTier: 'OBSIDIAN TITANIUM',
@@ -550,7 +551,7 @@ const MOCK_CUSTOMERS = {
             type: 'PAYMENT',
             amount: -35.200,
             runningBalance: 0.000,
-            channel: 'BenefitPay Fawri+',
+            channel: 'Counter Settlement',
             items: []
           }
         ]
@@ -630,8 +631,6 @@ export default function CustomerTabPreview() {
 
   const [lang, setLang] = useState('en');
   const [hideBalance, setHideBalance] = useState(false);
-  const [showBenefitModal, setShowBenefitModal] = useState(false);
-  const [benefitAmount, setBenefitAmount] = useState(0);
   const [showRoommateModal, setShowRoommateModal] = useState(false);
   const [showPassModal, setShowPassModal] = useState(false);
   const [filterType, setFilterType] = useState('ALL');
@@ -771,7 +770,7 @@ export default function CustomerTabPreview() {
 
   const handleShareWhatsAppLedger = () => {
     const balStr = Number(activeCard?.balance || 0).toFixed(3);
-    const msg = `*LAYALI SUPERMARKET — KHATA STATEMENT*\nCustomer: ${customer.name} (CPR ${customer.cpr})\nCard: ${activeCard.title}\nOutstanding Balance: BHD ${balStr}\n\nSettle online via BenefitPay Fawri+:\nhttps://askar-khata-pwa.vercel.app/preview`;
+    const msg = `*LAYALI SUPERMARKET — KHATA STATEMENT*\nCustomer: ${customer.name} (CPR ${customer.cpr})\nCard: ${activeCard.title}\nOutstanding Balance: BHD ${balStr}\n\nView statement:\nhttps://askar-khata-pwa.vercel.app/preview`;
     window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
   };
 
@@ -1050,16 +1049,30 @@ export default function CustomerTabPreview() {
       return;
     }
 
-    // 2. VERTICAL INTENT: Let page scroll naturally without forced collapse
+    // 2. VERTICAL INTENT / TAP: Let page scroll naturally or flip on clean tap
     setCardDragX(0);
+
+    if (shouldFlipCardOnPointerEnd({
+      deltaX,
+      deltaY,
+      durationMs: duration,
+      intent,
+      target: e.target,
+      isCompact
+    })) {
+      lastTouchFlipAtRef.current = Date.now();
+      handleToggleCardFlip();
+    }
   };
 
   // Mouse Drag Swiping for Desktop users testing without touch
   const isMouseDownRef = useRef(false);
   const cardMouseStartXRef = useRef(0);
   const cardMouseStartYRef = useRef(0);
+  const lastTouchFlipAtRef = useRef(0);
 
   const handleCardMouseDown = (e) => {
+    if (e.button !== 0) return;
     isMouseDownRef.current = true;
     cardMouseStartXRef.current = e.clientX;
     cardMouseStartYRef.current = e.clientY;
@@ -1077,6 +1090,8 @@ export default function CustomerTabPreview() {
       if (Math.abs(deltaX) > 6 && Math.abs(deltaX) > Math.abs(deltaY)) {
         cardGestureIntentRef.current = 'HORIZONTAL';
         setIsDraggingCard(true);
+      } else if (Math.abs(deltaY) > 7 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        cardGestureIntentRef.current = 'VERTICAL';
       }
     }
 
@@ -1119,6 +1134,20 @@ export default function CustomerTabPreview() {
     }
 
     setCardDragX(0);
+
+    if (
+      Date.now() - lastTouchFlipAtRef.current > 450 &&
+      shouldFlipCardOnPointerEnd({
+        deltaX,
+        deltaY,
+        durationMs: duration,
+        intent,
+        target: e.target,
+        isCompact
+      })
+    ) {
+      handleToggleCardFlip();
+    }
   };
 
   const handleCardMouseLeave = () => {
@@ -1299,12 +1328,6 @@ export default function CustomerTabPreview() {
   const handleReturnToBalance = () => {
     setActiveFocus('BALANCE');
     setPromotedTx(null);
-  };
-
-  // Open BenefitPay Fawri+ modal for specific card or consolidated amount
-  const handleTriggerPayment = (amount) => {
-    setBenefitAmount(amount);
-    setShowBenefitModal(true);
   };
 
   const localizedCustomerName = useMemo(() => {
@@ -1535,7 +1558,7 @@ export default function CustomerTabPreview() {
                     {[
                       { id: 'ALL', labelEn: 'All', labelAr: 'الكل' },
                       { id: 'PURCHASE', labelEn: 'Bills & Purchases', labelAr: 'الفواتير والمشتريات' },
-                      { id: 'PAYMENT', labelEn: 'Fawri+ Payments', labelAr: 'مدفوعات فوري+' }
+                      { id: 'PAYMENT', labelEn: 'Payments', labelAr: 'المدفوعات' }
                     ].map(t => (
                       <button
                         key={t.id}
@@ -1641,7 +1664,7 @@ export default function CustomerTabPreview() {
 
                                     <div className="min-w-0">
                                       <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
-                                        <span className="font-mono">{isPurchase ? `#${tx.invoiceNo}` : (tx.channel || 'BenefitPay Fawri+')}</span>
+                                        <span className="font-mono">{isPurchase ? `#${tx.invoiceNo}` : formatPaymentChannelLabel(tx.channel, 'Counter Settlement')}</span>
                                         {allTxCardScope === 'ALL_CARDS' && tx.cardTitle && (
                                           <span className="text-[9px] bg-white/10 text-neutral-300 px-1.5 py-0.2 rounded font-normal font-sans">
                                             {tx.cardTitle}
@@ -1723,14 +1746,6 @@ export default function CustomerTabPreview() {
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>{lang === 'ar' ? 'الرجوع للمحفظة' : 'Back to Wallet'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleTriggerPayment(activeCard.balance)}
-                  className="flex-1 py-2.5 px-4 bg-[#0071E3] hover:bg-[#0077ED] active:scale-[0.98] text-white font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer shadow-md"
-                >
-                  <CreditCard className="w-3.5 h-3.5" />
-                  <span>{lang === 'ar' ? 'السداد عبر فوري+' : `Settle Fawri+`}</span>
-                </button>
               </div>
             </>
           ) : (
@@ -1760,7 +1775,7 @@ export default function CustomerTabPreview() {
                       LAYALI <span className="text-[#0071E3]">AL-KHARIF</span>
                     </span>
                     <span className="text-[8px] font-mono uppercase bg-white/10 text-[#FFFAFA] px-1.5 py-0.5 rounded font-bold shrink-0">
-                      CBB V1.4
+                      STORE PASS
                     </span>
                   </div>
                 </div>
@@ -1872,7 +1887,15 @@ export default function CustomerTabPreview() {
                     <section
                       role="group"
                       aria-roledescription="slide"
-                      aria-label={`Card ${activeCardIndex + 1} of ${cards.length}: ${activeCard.title}, Balance BHD ${Number(activeCard.balance).toFixed(3)}`}
+                      aria-label={`Card ${activeCardIndex + 1} of ${cards.length}: ${activeCard.title}, Balance BHD ${Number(activeCard.balance).toFixed(3)}. Tap card to flip`}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          if (isCompact) handleExpandToBig();
+                          else handleToggleCardFlip();
+                        }
+                      }}
                       onTouchStart={handleCardTouchStart}
                       onTouchMove={handleCardTouchMove}
                       onTouchEnd={handleCardTouchEnd}
@@ -1880,7 +1903,7 @@ export default function CustomerTabPreview() {
                       onMouseMove={handleCardMouseMove}
                       onMouseUp={handleCardMouseUp}
                       onMouseLeave={handleCardMouseLeave}
-                      onClick={(e) => { if (isCompact) handleExpandToBig(); }}
+                      onClick={() => { if (isCompact) handleExpandToBig(); }}
                       style={{
                         transition: isDraggingCard
                           ? 'none'
@@ -1891,9 +1914,9 @@ export default function CustomerTabPreview() {
                         backfaceVisibility: 'hidden',
                         WebkitBackfaceVisibility: 'hidden'
                       }}
-                      className={`overflow-hidden backdrop-blur-2xl border relative z-20 ${isCompact
+                      className={`overflow-hidden backdrop-blur-2xl border relative z-20 outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3] ${isCompact
                         ? 'w-full h-[132px] rounded-2xl bg-[#090D18]/95 border-white/20 shadow-[0_20px_45px_rgba(0,0,0,0.85)] p-3 cursor-pointer'
-                        : `h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-grab active:cursor-grabbing select-none ${cards.length > 1
+                        : `h-[475px] rounded-[32px] bg-gradient-to-b ${activeCard.gradient} ${activeCard.borderGlow} p-5 flex flex-col justify-between cursor-pointer active:cursor-grabbing select-none ${cards.length > 1
                           ? 'w-[calc(100%-24px)] mx-auto'
                           : 'w-full'
                         }`
@@ -1965,11 +1988,11 @@ export default function CustomerTabPreview() {
                               WebkitBackfaceVisibility: 'hidden'
                             }}
                           >
-                            {/* Top Action Row: Clean Card Tier Label & Flip QR Button */}
+                            {/* Top Action Row: Clean Card Tier Label */}
                             <div className="flex items-center justify-between pt-1">
                               <div className="flex items-center gap-2">
                                 <span className="text-[10px] font-bold font-mono tracking-wider uppercase text-neutral-400">
-                                  {activeCard.type === 'MASTER' ? (lang === 'ar' ? 'الإجمالي وتقسيم الميس' : 'TOTAL & MESS SPLIT') : activeCard.type === 'MESS' ? (lang === 'ar' ? 'حساب ميس' : 'MESS ACCOUNT') : (lang === 'ar' ? 'الائتمان الأساسي' : 'PRIMARY CREDIT')}
+                                  {activeCard.type === 'MASTER' ? (lang === 'ar' ? 'الإجمالي وتقسيم الميس' : 'TOTAL & MESS SPLIT') : activeCard.type === 'MESS' ? (lang === 'ar' ? 'حساب ميس' : 'MESS ACCOUNT') : (lang === 'ar' ? 'العضو الأساسي' : 'PRIMARY MEMBER')}
                                 </span>
                                 {isCurrentCardFrozen && (
                                   <span className="text-[9px] font-mono font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded-full flex items-center gap-1 animate-pulse">
@@ -1978,16 +2001,6 @@ export default function CustomerTabPreview() {
                                   </span>
                                 )}
                               </div>
-
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                                className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-[#FFFAFA] border border-white/15 flex items-center gap-1.5 text-xs font-bold transition cursor-pointer shadow-xs"
-                                title="Flip Card for POS QR Scanner"
-                              >
-                                <QrCode className="w-3.5 h-3.5 text-[#0071E3]" />
-                                <span>{lang === 'ar' ? 'قلب للباركود' : 'Flip QR'}</span>
-                              </button>
                             </div>
 
                             {/* Big Live Balance Centerpiece */}
@@ -1998,7 +2011,7 @@ export default function CustomerTabPreview() {
                                   <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
                                     {activeCard.type === 'MESS'
                                       ? (lang === 'ar' ? 'حصتك الفردية في الميس' : 'Your Individual Mess Share')
-                                      : (lang === 'ar' ? 'رصيد الحساب الشخصي المستحق' : 'Personal Outstanding Balance')}
+                                      : (lang === 'ar' ? 'رصيد حساب المتجر الشخصي' : 'Personal Store Tab Balance')}
                                   </span>
                                 </div>
                                 {activeCard.type === 'MESS' && (
@@ -2062,7 +2075,7 @@ export default function CustomerTabPreview() {
                                     <span>
                                       {activeCard.type === 'MESS'
                                         ? `${activeCard.membersPaid || 0} of ${activeCard.membersCount || 0} roommates settled`
-                                        : `Limit: BHD ${activeCard.creditLimit?.toFixed(3)}`}
+                                        : `Tab Limit: BHD ${activeCard.creditLimit?.toFixed(3)}`}
                                     </span>
                                     <span>
                                       {activeCard.type === 'MESS'
@@ -2112,14 +2125,10 @@ export default function CustomerTabPreview() {
                             <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10 shrink-0">
 
                               {/* Pay Button - Prominently expanded (Primary Action Button in #0071E3) */}
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); handleTriggerPayment(activeCard.balance); }}
-                                className="flex-1 min-h-[42px] px-6 py-2.5 rounded-full font-semibold text-xs sm:text-[13px] tracking-[-0.01em] flex items-center justify-center gap-2 bg-[#0071E3] hover:bg-[#0077ED] active:bg-[#0062C4] active:scale-[0.97] text-[#FFFAFA] transition-all duration-200 cursor-pointer border-t border-white/25 shadow-[0_4px_16px_rgba(0,113,227,0.38)] hover:shadow-[0_6px_22px_rgba(0,113,227,0.48)] focus-visible:ring-2 focus-visible:ring-[#0071E3] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0D0D0D]"
-                              >
-                                <CreditCard className="w-4 h-4 text-[#FFFAFA]" />
-                                <span>{activeCard.type === 'MASTER' ? (lang === 'ar' ? 'سداد المجموع بالكامل • فوري+' : 'Settle Total Balance • Fawri+') : (lang === 'ar' ? 'سداد فوري (Fawri+)' : 'Pay Fawri+')}</span>
-                              </button>
+                              <div className="flex-1 flex items-center gap-1.5 text-[11px] font-semibold text-neutral-300/90 pointer-events-none">
+                                <QrCode className="w-3.5 h-3.5 text-[#0071E3]" />
+                                <span>{lang === 'ar' ? 'اضغط على البطاقة لعرض الباركود' : 'Tap card for Counter QR Pass'}</span>
+                              </div>
 
                               {/* Roommate Split Button on Mess Cards */}
                               {activeCard.type === 'MESS' && (
@@ -2155,7 +2164,7 @@ export default function CustomerTabPreview() {
                                 <span className="text-xs font-black text-[#FFFAFA] uppercase tracking-wider block font-mono">
                                   {isCounterActive
                                     ? (lang === 'ar' ? 'جاهز للمسح عند الكاشير' : 'COUNTER SCANNER ACTIVE')
-                                    : (lang === 'ar' ? 'رمز مسح بطاقة الائتمان' : 'OFFICIAL CREDIT QR PASS')}
+                                    : (lang === 'ar' ? 'رمز مسح بطاقة المتجر' : 'OFFICIAL STORE QR PASS')}
                                 </span>
                                 <span className="text-[9px] text-neutral-400 font-mono">
                                   Station #01 Ready • Instant 0.1s Scan
@@ -2169,15 +2178,9 @@ export default function CustomerTabPreview() {
                                     <span>{counterSecondsLeft}s</span>
                                   </div>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                                  className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-[#FFFAFA] border border-white/15 flex items-center gap-1.5 text-xs font-bold transition cursor-pointer shadow-xs"
-                                  title="Flip Back to Balance"
-                                >
-                                  <RotateCw className="w-3.5 h-3.5 text-[#0071E3]" />
-                                  <span>{lang === 'ar' ? 'الرجوع للرصيد' : 'Flip Back'}</span>
-                                </button>
+                                <span className="text-[10px] font-semibold text-neutral-400 pointer-events-none">
+                                  {lang === 'ar' ? 'اضغط للرجوع' : 'Tap card to flip'}
+                                </span>
                               </div>
                             </div>
 
@@ -2318,22 +2321,6 @@ export default function CustomerTabPreview() {
                     )}
                   </div>
 
-                  {/* ─────────────────────────────────────────────────────
-                  FLIP BACK TO BALANCE ACTION (Under Personal Credit Card Section)
-                  ───────────────────────────────────────────────────── */}
-                  {isCardFlipped && (
-                    <div className="pt-2.5 pb-0.5 px-2">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); handleToggleCardFlip(); }}
-                        className="w-full py-2.5 px-4 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.98] text-[#FFFAFA] font-bold text-xs flex items-center justify-center gap-2 border border-white/15 transition cursor-pointer shadow-lg hover:border-[#0071E3]/50"
-                      >
-                        <RotateCw className="w-3.5 h-3.5 text-[#0071E3]" />
-                        <span>{lang === 'ar' ? 'الرجوع إلى الرصيد' : 'Flip Back to Balance'}</span>
-                      </button>
-                    </div>
-                  )}
-
                   {/* ═════════════════════════════════════════════════════
                   D. GOOGLE PAY RECENT ACTIVITY (LAST 10 ONLY)
                   ═════════════════════════════════════════════════════ */}
@@ -2389,7 +2376,7 @@ export default function CustomerTabPreview() {
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
                                     <span className="text-xs font-bold text-white font-mono truncate">
-                                      {isPurchase ? `#${tx.invoiceNo}` : (tx.channel || 'BenefitPay Fawri+')}
+                                      {isPurchase ? `#${tx.invoiceNo}` : formatPaymentChannelLabel(tx.channel, 'Counter Settlement')}
                                     </span>
                                     {isPurchase && tx.itemCount && (
                                       <span className="text-[10px] text-neutral-400 bg-white/5 border border-white/5 px-1.5 py-0.2 rounded-md font-sans">
@@ -2457,17 +2444,6 @@ export default function CustomerTabPreview() {
               5. FLOATING CYBER-DOCK (Enterprise Bottom Thumb Zone)
               ───────────────────────────────────────────────────────── */}
               <div className="p-4 bg-[#0D0D0D]/95 border-t border-white/[0.08] shrink-0 space-y-2 backdrop-blur-2xl z-20">
-                <button
-                  type="button"
-                  onClick={() => handleTriggerPayment(activeCard.balance)}
-                  className="w-full min-h-[48px] py-3 px-6 bg-[#0071E3] hover:bg-[#0077ED] active:bg-[#0062C4] active:scale-[0.98] text-[#FFFAFA] font-semibold text-sm tracking-[-0.01em] rounded-full transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer border-t border-white/25 shadow-[0_6px_22px_rgba(0,113,227,0.42)] hover:shadow-[0_8px_28px_rgba(0,113,227,0.52)] focus-visible:ring-2 focus-visible:ring-[#0071E3]"
-                >
-                  <CreditCard className="w-4 h-4 text-[#FFFAFA] shrink-0" />
-                  <span>
-                    {lang === 'ar' ? 'السداد عبر بنفت بي (فوري+)' : `Settle ${activeCard.title} • Fawri+`}
-                  </span>
-                </button>
-
                 <div className="grid grid-cols-2 gap-2 text-center text-xs">
                   <button
                     type="button"
@@ -2478,7 +2454,7 @@ export default function CustomerTabPreview() {
                     <span>Counter Pass</span>
                   </button>
                   <a
-                    href="https://wa.me/97339000000"
+                    href="https://wa.me/97333419252"
                     target="_blank"
                     rel="noreferrer"
                     className="py-2 px-3 bg-white/5 hover:bg-white/10 border border-white/10 text-[#FFFAFA] font-bold rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5"
@@ -2492,36 +2468,6 @@ export default function CustomerTabPreview() {
           )}
         </div>
       </main>
-
-      {/* ─────────────────────────────────────────────────────────────
-          MODAL 1: BENEFITPAY FAWRI+ PAYMENT GATEWAY
-          ───────────────────────────────────────────────────────────── */}
-      {showBenefitModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#141414] border border-white/15 rounded-[32px] p-6 max-w-sm w-full text-center space-y-4 shadow-2xl animate-in zoom-in-95 text-[#FFFAFA]">
-            <div className="w-12 h-12 bg-[#0071E3]/20 text-[#0071E3] rounded-2xl flex items-center justify-center mx-auto border border-[#0071E3]/30">
-              <CreditCard className="w-6 h-6" />
-            </div>
-            <h3 className="text-lg font-black text-[#FFFAFA]">BenefitPay Fawri+ Settle</h3>
-            <p className="text-xs text-neutral-300 leading-relaxed">
-              Scan Bahrain EMVCo QR code using your BenefitPay app to settle your account balance directly.
-            </p>
-            <div className="p-4 bg-white rounded-2xl inline-block mx-auto shadow-inner">
-              <QrCode className="w-40 h-40 text-black mx-auto" />
-            </div>
-            <div className="font-mono text-base font-bold text-[#0071E3]">
-              Amount: BHD {Number(benefitAmount).toFixed(3)}
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowBenefitModal(false)}
-              className="w-full py-3 bg-[#0071E3] hover:bg-[#0077ED] text-[#FFFAFA] font-bold rounded-xl text-xs transition cursor-pointer border border-white/10 active:scale-95"
-            >
-              Close
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* ─────────────────────────────────────────────────────────────
           MODAL 2: ROOMMATE SPLIT AUDIT SHEET (Enterprise Group Credit)
@@ -2675,7 +2621,7 @@ export default function CustomerTabPreview() {
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-black/30 text-center text-xs text-neutral-400">
-                Payment Channel: <span className="text-[#0071E3] font-bold">{promotedTx.channel || 'BenefitPay Fawri+'}</span>
+                Payment Channel: <span className="text-[#0071E3] font-bold">{formatPaymentChannelLabel(promotedTx.channel, 'Counter Settlement')}</span>
               </div>
             )}
 
@@ -2922,7 +2868,7 @@ export default function CustomerTabPreview() {
                   <span>{lang === 'ar' ? 'اتصال بالمتجر' : 'Call Store'}</span>
                 </a>
                 <a
-                  href="https://wa.me/97336000000"
+                  href="https://wa.me/97333419252"
                   target="_blank"
                   rel="noreferrer"
                   className="flex-1 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold flex items-center justify-center gap-1.5 border border-emerald-500/30 transition"
@@ -2932,7 +2878,7 @@ export default function CustomerTabPreview() {
                 </a>
               </div>
               <p className="text-[10px] text-center text-neutral-500 font-mono">
-                Layali Supermarket PWA • CBB V1.4 Regulated
+                Layali Supermarket PWA • Store Member Pass
               </p>
             </div>
           </div>

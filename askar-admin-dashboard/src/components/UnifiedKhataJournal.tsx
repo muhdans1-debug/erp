@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
-import { DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
+import { DEFAULT_EDGE_API_URL, LAN_SERVER_URL, TAILSCALE_SERVER_URL } from '../utils/apiConfig';
 import {
   TrendingUp,
   TrendingDown,
@@ -75,8 +75,9 @@ export function UnifiedKhataJournal({
       const candidates = [
         apiBase,
         DEFAULT_EDGE_API_URL,
-        'http://localhost:3000',
-        'http://192.168.8.7:3000'
+        TAILSCALE_SERVER_URL,
+        LAN_SERVER_URL,
+        'http://localhost:3000'
       ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
 
       let fetchedData: any = null;

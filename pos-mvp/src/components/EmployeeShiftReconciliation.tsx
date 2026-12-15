@@ -4,7 +4,7 @@ import {
   RefreshCw, Printer, FileText
 } from 'lucide-react';
 import { printShiftCloseout } from '../utils/printer';
-import { DEFAULT_EDGE_API_URL } from '../utils/apiConfig';
+import { DEFAULT_EDGE_API_URL, isIsolatedNonFlagshipStore } from '../utils/apiConfig';
 
 interface Employee {
   id: string;
@@ -42,7 +42,7 @@ interface EmployeeShiftReconciliationProps {
 }
 
 export default function EmployeeShiftReconciliation({ apiBase }: EmployeeShiftReconciliationProps) {
-  // Resilient API base that binds dynamically to current hostname (e.g. 192.168.8.7:3000)
+  // Resilient API base that binds dynamically to current hostname (e.g. 192.168.8.45:3000)
   const resolvedApiBase = apiBase || (typeof window !== 'undefined' 
     ? (localStorage.getItem('master_server_url') || `http://${window.location.hostname || 'localhost'}:3000`) 
     : 'http://localhost:3000');
@@ -99,8 +99,8 @@ export default function EmployeeShiftReconciliation({ apiBase }: EmployeeShiftRe
         if (empRes.ok) empData = await empRes.json();
       } catch {}
 
-      // Failover to Sovereign Cloudflare Edge if primary base failed
-      if (!recData || !recData.success) {
+      // Failover to Sovereign Cloudflare Edge only for flagship Store #1 (never leak Store #1 shifts into sandbox/custom tenants)
+      if ((!recData || !recData.success) && !isIsolatedNonFlagshipStore()) {
         try {
           const [altRec, altEmp] = await Promise.all([
             fetch(`${DEFAULT_EDGE_API_URL}/api/shifts/reconciliation?t=${Date.now()}`),

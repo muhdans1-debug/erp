@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
-import { tenantMiddleware, type TenantContext } from '../middleware/tenant.ts';
+import { getRequestDb, type Env } from '../db.ts';
+import { tenantMiddleware, getSaleTenantSql, type TenantContext } from '../middleware/tenant.ts';
 import { requirePosOrManagerAuth, requireManagerAuth, isManagerAuthorizedEdge } from '../middleware/auth.ts';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalDayRange } from '../utils/time.ts';
 import { calculateVatAndSubtotal, calculateNewBalance } from '../shared/domainRules.ts';
 import { EdgeDeadlockResolver } from '../services/deadlockResolver.ts';
+import { dispatchEdgeCustomerNotification } from '../services/pushNotifications.ts';
+import { ensureStockMovementTable, buildStockMovementFromProductSelect } from '../utils/stockMovement.ts';
 
 export const salesRouter = new Hono<{ Bindings: Env; Variables: TenantContext }>();
 
@@ -14,7 +16,7 @@ salesRouter.use('*', tenantMiddleware);
  * High-Speed Batched Sales Ingestion (Offline Drain & Online POS Checkouts)
  */
 const handleSalesSyncOrCheckout = async (c: any) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const contextStoreId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const contextTerminalId = c.get('terminalId') || 'R01';
@@ -28,21 +30,48 @@ const handleSalesSyncOrCheckout = async (c: any) => {
       return c.json({ success: true, processed: 0, message: 'Empty batch provided' });
     }
 
-    // Query already-synced invoices in this batch to prevent double-deduction on retried offline syncs
+    // Query already-synced sales by both id and invoiceNo to prevent double-deduction OR cross-bill overwrites
     const incomingInvoices = salesToSync.map((s: any) => s.invoiceNo || s.invoice_number).filter(Boolean);
+    const incomingIds = salesToSync
+      .map((s: any) => {
+        const inv = s.invoiceNo || s.invoice_number;
+        return s.id || (inv ? `sale_${String(inv).replace(/[^a-zA-Z0-9_-]/g, '_')}` : null);
+      })
+      .filter(Boolean);
     const alreadySyncedInvoices = new Set<string>();
-    if (incomingInvoices.length > 0) {
-      const placeholders = incomingInvoices.map(() => '?').join(',');
+    const existingIdSet = new Set<string>();
+    const existingInvoiceOwner = new Map<string, { id: string; syncStatus: string }>();
+
+    if (incomingInvoices.length > 0 || incomingIds.length > 0) {
+      const clauses: string[] = [];
+      const args: any[] = [];
+      if (incomingInvoices.length > 0) {
+        clauses.push(`invoiceNo IN (${incomingInvoices.map(() => '?').join(',')})`);
+        args.push(...incomingInvoices);
+      }
+      if (incomingIds.length > 0) {
+        clauses.push(`id IN (${incomingIds.map(() => '?').join(',')})`);
+        args.push(...incomingIds);
+      }
       try {
         const existingRes = await db.execute({
-          sql: `SELECT invoiceNo FROM Sale WHERE invoiceNo IN (${placeholders}) AND syncStatus = 'SYNCED'`,
-          args: incomingInvoices
+          sql: `SELECT id, invoiceNo, syncStatus FROM Sale WHERE ${clauses.join(' OR ')}`,
+          args
         });
-        if (existingRes.rows) {
-          existingRes.rows.forEach((r: any) => alreadySyncedInvoices.add(r.invoiceNo as string));
+        for (const r of (existingRes.rows || [])) {
+          const rId = String(r.id);
+          const rInv = String(r.invoiceNo || '');
+          const rSync = String(r.syncStatus || '');
+          existingIdSet.add(rId);
+          if (rInv) {
+            existingInvoiceOwner.set(rInv, { id: rId, syncStatus: rSync });
+            if (rSync === 'SYNCED') alreadySyncedInvoices.add(rInv);
+          }
         }
       } catch {}
     }
+
+    await ensureStockMovementTable(db, contextStoreId);
 
     let processedCount = 0;
     const affectedCustomerIds = new Set<string>();
@@ -68,33 +97,43 @@ const handleSalesSyncOrCheckout = async (c: any) => {
       const storeId = sale.storeId || contextStoreId;
       const terminalId = sale.terminalId || contextTerminalId;
       const providedInvoiceNo = sale.invoiceNo || sale.invoice_number;
-      const invoiceNo = providedInvoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
+      let invoiceNo = providedInvoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
       // Deterministic saleId ensures idempotency across offline sync retries
       const saleId = sale.id || `sale_${invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
+      // Guard: idempotent retry skips re-inserting; distinct sale colliding on invoiceNo gets isolated suffix instead of overwriting
+      const owner = existingInvoiceOwner.get(invoiceNo);
+      if (existingIdSet.has(saleId) || (owner && owner.id === saleId)) {
+        if (alreadySyncedInvoices.has(invoiceNo)) {
+          processedCount++;
+          continue;
+        }
+      } else if (owner && owner.id !== saleId) {
+        const suffix = saleId.replace(/[^a-zA-Z0-9]/g, '').slice(-4) || String(processedCount);
+        invoiceNo = `${invoiceNo}-C${suffix}`;
+      }
+      existingInvoiceOwner.set(invoiceNo, { id: saleId, syncStatus: 'SYNCED' });
+      existingIdSet.add(saleId);
+
       const paymentType = sale.paymentType || sale.payment_type || 'CASH';
       const status = sale.status || 'COMPLETED';
       const createdAt = ensureRegionalIso(sale.createdAt || sale.created_at || sale.offlineTimestamp);
       const customerId = sale.customerId || sale.khata_id || null;
       const employeeId = sale.employeeId || sale.employee_id || null;
       const shiftId = sale.shiftId || sale.shift_id || null;
-      const invoiceSeq = Number(sale.invoiceSeq || sale.sequence || 0);
+      const rawSeq = Number(sale.invoiceSeq || sale.sequence || 0);
+      const seqMatch = String(invoiceNo || '').trim().match(/^INV-[A-Z0-9]{1,4}-(\d{1,7})$/i);
+      const invoiceSeq = rawSeq > 0 ? rawSeq : (seqMatch ? parseInt(seqMatch[1], 10) || 0 : 0);
 
-      // 1. Queue master Sale record insert/update (idempotent ON CONFLICT)
+      // 1. Queue master Sale record insert (idempotent on id — never overwrites another bill on invoiceNo collision)
       batchStatements.push({
         sql: `INSERT INTO Sale (
                 id, tenantId, storeId, terminalId, invoiceNo, invoiceSeq,
                 total, totalAmount, subtotal, totalVat, vatTotal, paymentType, status, syncStatus,
                 customerId, employeeId, shiftId, createdAt
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?)
-              ON CONFLICT(invoiceNo) DO UPDATE SET
-                syncStatus = 'SYNCED',
-                total = excluded.total,
-                totalAmount = excluded.totalAmount,
-                subtotal = excluded.subtotal,
-                totalVat = excluded.totalVat,
-                vatTotal = excluded.vatTotal,
-                paymentType = excluded.paymentType,
-                status = excluded.status`,
+              ON CONFLICT(id) DO UPDATE SET
+                syncStatus = 'SYNCED'`,
         args: [
           saleId, tenantId, storeId, terminalId, invoiceNo, invoiceSeq,
           total, total, roundedSubtotal, finalVat, finalVat, paymentType, status,
@@ -114,6 +153,23 @@ const handleSalesSyncOrCheckout = async (c: any) => {
         paymentType === 'MESS_KHATA' ||
         paymentType === 'CREDIT_MESS' ||
         Boolean(sale.messId || sale.mess_id);
+
+      // Strict Lost-Card Freeze Defense on Live Edge Checkouts (offline drains keep idempotent ingestion)
+      const isLiveEdgeCheckout = !c.req.path.includes('/sync') && !sale.offlineTimestamp;
+      if (isLiveEdgeCheckout && isCreditSale && !isMessSync && customerId) {
+        const freezeRes = await db.execute({
+          sql: `SELECT name, is_active, COALESCE(is_frozen, 0) as is_frozen FROM Customer WHERE id = ? LIMIT 1`,
+          args: [customerId]
+        });
+        const custCheck: any = freezeRes.rows?.[0];
+        if (custCheck && (custCheck.is_frozen === 1 || Number(custCheck.is_frozen) === 1 || custCheck.is_active === 0 || String(custCheck.is_active) === '0')) {
+          return c.json({
+            success: false,
+            code: 'ACCOUNT_FROZEN',
+            error: `Cannot complete credit sale: Customer "${custCheck.name}" account is frozen (Lost/Stolen Card Protection).`
+          }, 400);
+        }
+      }
 
       if (isMessSync) {
         let targetMessId = sale.messId || sale.mess_id;
@@ -137,9 +193,13 @@ const handleSalesSyncOrCheckout = async (c: any) => {
               db.execute({ sql: 'SELECT group_name FROM MessGroup WHERE id = ? LIMIT 1', args: [targetMessId] }),
               db.execute({
                 sql: `SELECT DISTINCT c.id, c.name FROM Customer c
-                      LEFT JOIN MessMember mm ON mm.customer_id = c.id
-                      WHERE (c.mess_id = ? OR mm.mess_id = ?) AND (c.is_active = 1 OR c.is_active IS NULL)`,
-                args: [targetMessId, targetMessId]
+                      JOIN MessMember mm ON mm.customer_id = c.id
+                      WHERE mm.mess_id = ? AND mm.is_active = 1 AND (c.is_active = 1 OR c.is_active IS NULL)
+                      UNION
+                      SELECT c.id, c.name FROM Customer c
+                      WHERE c.mess_id = ? AND (c.is_active = 1 OR c.is_active IS NULL)
+                        AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ?)`,
+                args: [targetMessId, targetMessId, targetMessId]
               })
             ]);
             if (gRes.rows && gRes.rows.length > 0) {
@@ -209,9 +269,13 @@ const handleSalesSyncOrCheckout = async (c: any) => {
       }
 
       // 3. Queue line items and stock deduction
-      for (const item of items) {
+      for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+        const item = items[itemIdx];
         const prodId = item.productId || item.product_id || item.id || `custom_${Date.now()}`;
-        const itemId = item.id || `si_${saleId}_${prodId}`;
+        const rawItemId = item.id ? String(item.id).trim() : '';
+        const itemId = (rawItemId && rawItemId !== String(prodId))
+          ? rawItemId
+          : `si_${saleId}_${itemIdx}`;
         const qty = Number(item.qty ?? item.quantity ?? 1);
         const price = Number(item.priceAtSale ?? item.sellingPrice ?? item.price ?? item.unitPrice ?? 0);
         const totalPrice = Number((item.total_price ?? (qty * price)).toFixed(3));
@@ -251,6 +315,21 @@ const handleSalesSyncOrCheckout = async (c: any) => {
         // Deduct inventory only if this invoice was NOT already synced (idempotent stock protection)
         const isAlreadySynced = alreadySyncedInvoices.has(invoiceNo);
         if (!isAlreadySynced && prodId) {
+          batchStatements.push(
+            buildStockMovementFromProductSelect({
+              tenantId,
+              storeId,
+              productLookup: prodId,
+              signedDeltaQty: -qty,
+              reasonCode: 'SALE',
+              refType: 'SALE',
+              refId: saleId,
+              actorId: employeeId || 'cashier',
+              terminalId,
+              createdAt
+            })
+          );
+
           batchStatements.push({
             sql: `UPDATE StoreInventory 
                   SET stockQuantity = MAX(0, stockQuantity - ?), updated_at = CURRENT_TIMESTAMP
@@ -304,27 +383,25 @@ const handleSalesSyncOrCheckout = async (c: any) => {
         }
         const itemsList = (Array.isArray(sale.items) && sale.items) || (Array.isArray(sale.cart) && sale.cart) || [];
         const itemsCount = itemsList.reduce((acc: number, it: any) => acc + Number(it.quantity || it.qty || 1), 0) || itemsList.length || 1;
-        const paymentMode = sale.paymentType || sale.paymentMethod || 'CASH';
+        const paymentMode = String(sale.paymentType || sale.paymentMethod || 'CASH').toUpperCase();
+        const isKhata = paymentMode === 'CREDIT' || paymentMode === 'KHATA' || paymentMode === 'KHATA_CREDIT';
+        const txType = isKhata ? 'SALE_KHATA' : (paymentMode === 'CASH' ? 'SALE_CASH' : 'SALE_BANK');
+        const amtStr = totalNum.toFixed(3);
 
-        const p = fetch('https://askar-khata-pwa.vercel.app/api/notifications/dispatch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: `sale_${invNo}`,
-            customerId: custId,
-            txType: 'SALE',
-            title: 'Layali Supermarket • Purchase Notice',
-            message: `Purchased ${itemsCount} items (${totalNum.toFixed(3)} BHD) via ${paymentMode}. Inv #${invNo}`,
-            amount: totalNum,
-            formattedAmount: `${totalNum.toFixed(3)} BHD`,
-            invoiceNo: invNo,
-            reference: invNo,
-            paymentMethod: paymentMode,
-            timestamp: sale.createdAt || new Date().toISOString()
-          })
-        }).then(async (res) => {
-          const resJson = await res.json().catch(() => ({}));
-          console.log('[Edge Push] Dispatched to Vercel for', custId, resJson);
+        const p = dispatchEdgeCustomerNotification(db, c.env, {
+          eventId: `sale_${invNo}_${custId}`,
+          customerId: custId,
+          txType,
+          channel: 'transactions_high',
+          amount: totalNum,
+          paymentMethod: paymentMode,
+          invoiceNo: invNo,
+          reference: invNo,
+          titleEn: isKhata ? `Khata Purchase • BD ${amtStr}` : `Purchase Receipt • BD ${amtStr} (${paymentMode})`,
+          bodyEn: `${itemsCount} items at Askar Supermarket (Inv #${invNo}).`,
+          titleAr: isKhata ? `مشتريات آجل • ${amtStr} د.ب` : `إيصال شراء • ${amtStr} د.ب (${paymentMode})`,
+          bodyAr: `${itemsCount} أصناف في أسواق عسكر (فاتورة #${invNo}).`,
+          metadata: { invoiceNo: invNo, itemCount: itemsCount, paymentMethod: paymentMode }
         }).catch((e: any) => console.warn('[Edge Push] Dispatch notice:', e?.message));
 
         pushPromises.push(p);
@@ -379,7 +456,7 @@ salesRouter.post('/', requirePosOrManagerAuth, handleSalesSyncOrCheckout);
  * Automatically distributes total groceries evenly across all active workers in the Mess Group
  */
 salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const terminalId = c.get('terminalId') || 'R01';
@@ -436,16 +513,18 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
     }
 
     let resolveTap: any, rejectTap: any;
+    let tapSettled = false;
     const checkoutPromise = new Promise((res, rej) => {
       resolveTap = res;
       rejectTap = rej;
     });
+    checkoutPromise.catch(() => {});
     EdgeDeadlockResolver.registerInFlightTap(cartSig, checkoutPromise);
 
     try {
       // 1. Fetch group & active members
       const gRes = await db.execute({
-        sql: `SELECT id, group_name FROM MessGroup WHERE id = ? LIMIT 1`,
+        sql: `SELECT id, group_name FROM MessGroup WHERE id = ? AND id NOT IN (SELECT id FROM DisbandedMessGroup) LIMIT 1`,
         args: [messId]
       });
 
@@ -534,8 +613,17 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
         }, 400);
       }
 
-      // 3. Sequential invoice numbering
-      const verifiedInvoiceNo = invoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
+      // 3. Sequential invoice numbering (collision-safe — never overwrites an existing Sale row)
+      let verifiedInvoiceNo = invoiceNo || `INV-${storeId.slice(-3).toUpperCase()}-${terminalId}-${Date.now()}`;
+      try {
+        const collisionCheck = await db.execute({
+          sql: `SELECT id FROM Sale WHERE invoiceNo = ? LIMIT 1`,
+          args: [verifiedInvoiceNo]
+        });
+        if (collisionCheck.rows && collisionCheck.rows.length > 0) {
+          verifiedInvoiceNo = `${verifiedInvoiceNo}-${Date.now().toString().slice(-4)}`;
+        }
+      } catch {}
       const saleId = `sale_${verifiedInvoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
       const nowIso = getRegionalIsoString();
 
@@ -551,9 +639,7 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
                 total, totalAmount, subtotal, totalVat, vatTotal, paymentType, status, syncStatus,
                 customerId, createdAt
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'MESS_KHATA', 'COMPLETED', 'SYNCED', ?, ?)
-              ON CONFLICT(invoiceNo) DO UPDATE SET
-                total = excluded.total,
-                syncStatus = 'SYNCED'`,
+              ON CONFLICT(id) DO NOTHING`,
         args: [
           saleId, tenantId, storeId, terminalId, verifiedInvoiceNo,
           finalTotal, finalTotal, roundedSubtotal, finalVat, finalVat,
@@ -637,22 +723,23 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
       const messPushPromises: Promise<any>[] = [];
       try {
         for (const split of memberSplits) {
-          const pushPromise = fetch('https://askar-khata-pwa.vercel.app/api/notifications/dispatch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              id: `sale_${verifiedInvoiceNo}_${split.id}`,
-              customerId: split.id,
-              customerName: split.name,
-              txType: 'SALE',
-              title: 'Layali Supermarket • Room Mess Purchase',
-              message: `Room purchase: ${Number(split.amount).toFixed(3)} BHD share for ${group.group_name}. Inv #${verifiedInvoiceNo}`,
-              amount: split.amount,
-              formattedAmount: `${Number(split.amount).toFixed(3)} BHD`,
-              invoiceNo: verifiedInvoiceNo,
-              reference: verifiedInvoiceNo,
-              timestamp: new Date().toISOString()
-            })
+          const shareStr = Number(split.amount).toFixed(3);
+          const totalStr = Number(finalTotal).toFixed(3);
+          const pushPromise = dispatchEdgeCustomerNotification(db, c.env, {
+            eventId: `SALE_MESS_SPLIT_${verifiedInvoiceNo}_${split.id}`,
+            customerId: split.id,
+            customerName: split.name,
+            txType: 'SALE_MESS_SPLIT',
+            channel: 'transactions_high',
+            amount: Number(split.amount),
+            paymentMethod: 'MESS_KHATA',
+            invoiceNo: verifiedInvoiceNo,
+            reference: verifiedInvoiceNo,
+            titleEn: `Mess Bill Split • Your Share BD ${shareStr}`,
+            bodyEn: `${group.group_name}: Total BD ${totalStr} (${memberRows.length} members) • Inv #${verifiedInvoiceNo}`,
+            titleAr: `فاتورة ميس مشتركة • حصتك ${shareStr} د.ب`,
+            bodyAr: `${group.group_name}: الإجمالي ${totalStr} د.ب (${memberRows.length} أعضاء) • فاتورة #${verifiedInvoiceNo}`,
+            metadata: { messId, groupName: group.group_name, groupTotal: finalTotal, memberCount: memberRows.length }
           }).catch((e: any) => console.warn('[Edge Mess Push] Dispatch notice:', e?.message));
 
           messPushPromises.push(pushPromise);
@@ -685,15 +772,21 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
         splits: memberSplits
       };
 
+      tapSettled = true;
       EdgeDeadlockResolver.recordCompletedTap(cartSig, responsePayload);
       resolveTap(responsePayload);
 
       return c.json(responsePayload);
     } catch (innerErr: any) {
+      tapSettled = true;
       EdgeDeadlockResolver.clearTap(cartSig);
       if (rejectTap) rejectTap(innerErr);
       throw innerErr;
     } finally {
+      if (!tapSettled) {
+        EdgeDeadlockResolver.clearTap(cartSig);
+        if (rejectTap) rejectTap(new Error('Mess checkout exited early'));
+      }
       if (lockResult && lockResult.release) {
         lockResult.release();
       }
@@ -707,7 +800,7 @@ salesRouter.post('/mess-checkout', requirePosOrManagerAuth, async (c) => {
  * Process Sale Refund & Credit Note Generation (Protected)
  */
 salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
 
@@ -770,6 +863,20 @@ salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
           ]
         });
       } else if (prodId) {
+        await ensureStockMovementTable(db, storeId);
+        batchStatements.push(
+          buildStockMovementFromProductSelect({
+            tenantId,
+            storeId,
+            productLookup: String(prodId),
+            signedDeltaQty: qty,
+            reasonCode: 'REFUND',
+            refType: 'REFUND',
+            refId: refundId,
+            actorId: processedBy,
+            createdAt: nowRegionalIso
+          })
+        );
         batchStatements.push({
           sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? OR barcode = ?`,
           args: [qty, prodId, prodId]
@@ -805,6 +912,7 @@ salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
       });
     }
 
+    const refundedMembers: { customerId: string; amount: number }[] = [];
     if (destination === 'KHATA_CREDIT') {
       if (sale.paymentType === 'MESS_KHATA' || !sale.customerId) {
         // Mess Sale refund: split credit note across original participating members
@@ -820,6 +928,7 @@ salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
           for (let i = 0; i < originalMembers.length; i++) {
             const m: any = originalMembers[i];
             const mCredit = parseFloat((i === 0 ? splitRefund + refundRem : splitRefund).toFixed(3));
+            refundedMembers.push({ customerId: String(m.customerId), amount: mCredit });
             const ledgerId = `tx_ref_${refundId.slice(0, 8)}_${m.customerId}`;
 
             batchStatements.push({
@@ -875,6 +984,27 @@ salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
 
     await db.batch(batchStatements, 'write');
 
+    const refundPushTargets = refundedMembers.length > 0
+      ? refundedMembers
+      : (sale.customerId ? [{ customerId: String(sale.customerId), amount: totalRefundAmount }] : []);
+    if (refundPushTargets.length > 0) {
+      const rp = Promise.allSettled(refundPushTargets.map((t) => dispatchEdgeCustomerNotification(db, c.env, {
+        eventId: `REFUND_${creditNoteNo}_${t.customerId}`,
+        customerId: t.customerId,
+        txType: 'REFUND_ISSUED',
+        channel: 'payments_high',
+        amount: t.amount,
+        paymentMethod: destination,
+        invoiceNo: String(sale.invoiceNo),
+        reference: creditNoteNo,
+        titleEn: `Refund Credited • BD ${t.amount.toFixed(3)}`,
+        bodyEn: `Refund via ${destination} for Inv #${sale.invoiceNo} (Note ${creditNoteNo}).`,
+        titleAr: `تم استرجاع مبلغ • ${t.amount.toFixed(3)} د.ب`,
+        bodyAr: `تم الاسترجاع عبر ${destination} للفاتورة #${sale.invoiceNo} (${creditNoteNo}).`
+      })));
+      if (c.executionCtx?.waitUntil) c.executionCtx.waitUntil(rp);
+    }
+
     return c.json({
       success: true,
       refund: {
@@ -902,7 +1032,7 @@ salesRouter.post('/refund', requirePosOrManagerAuth, async (c) => {
  * List Refund History
  */
 salesRouter.get('/refunds', requireManagerAuth, async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   try {
     const res = await db.execute({
@@ -919,7 +1049,7 @@ salesRouter.get('/refunds', requireManagerAuth, async (c) => {
  * Fetch Today's Transactions for Drawer / Shift Review and Cashier Previous Bills (with optional Date Query)
  */
 salesRouter.get('/today', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const storeId = c.req.query('storeId') || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01';
   const targetDate = c.req.query('date') || null;
@@ -945,6 +1075,7 @@ salesRouter.get('/today', async (c) => {
   try {
     const res = await db.execute({
       sql: `SELECT s.*, 
+                   c.name as customerName,
                    COALESCE(
                      json_group_array(
                        CASE WHEN i.id IS NOT NULL THEN
@@ -971,9 +1102,10 @@ salesRouter.get('/today', async (c) => {
                      ), '[]'
                    ) as items_json
             FROM Sale s
+            LEFT JOIN Customer c ON s.customerId = c.id
             LEFT JOIN SaleItem i ON s.id = i.saleId
             LEFT JOIN Product p ON i.productId = p.id OR i.productId = p.barcode
-            WHERE ${dateWhereClause}(s.tenantId = ? OR s.tenantId IS NULL)
+            WHERE ${dateWhereClause}${getSaleTenantSql(tenantId, 's')}
               AND (s.storeId = ? OR ? = 'all' OR s.storeId IS NULL)
             GROUP BY s.id
             ORDER BY s.createdAt DESC
@@ -1010,7 +1142,7 @@ salesRouter.get('/history', async (c) => {
  * Fetch Full Invoice Details by Invoice Number
  */
 salesRouter.get('/invoice/:invoiceNo', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const invoiceNo = c.req.param('invoiceNo');
 
   try {
@@ -1099,7 +1231,7 @@ salesRouter.get('/invoice/:invoiceNo', async (c) => {
  * Query Highest Sequential Invoice Number for NBR Compliance
  */
 salesRouter.get('/max-seq', async (c) => {
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const storeId = c.req.query('storeId') || c.get('storeId');
   const terminalId = c.req.query('terminalId') || c.get('terminalId');
 
@@ -1124,7 +1256,7 @@ const handleVoidSaleEdge = async (c: any) => {
     return c.json({ error: 'Manager authorization required. Access Denied.' }, 403);
   }
 
-  const db = getDb(c.env);
+  const db = getRequestDb(c);
   const targetId = c.req.param('invoiceNo') || c.req.param('id');
   const cleanId = String(targetId || '').trim();
   let body: any = {};
@@ -1196,6 +1328,22 @@ const handleVoidSaleEdge = async (c: any) => {
 
           await db.batch(statements, 'write');
 
+          if (customerId && c.executionCtx?.waitUntil) {
+            const absAmt = Math.abs(rawAmt).toFixed(3);
+            c.executionCtx.waitUntil(dispatchEdgeCustomerNotification(db, c.env, {
+              eventId: `VOID_${revId}`,
+              customerId,
+              txType: 'VOID_REVERSAL',
+              channel: 'payments_high',
+              amount: Math.abs(rawAmt),
+              reference: String(ledgerEntry.reference || cleanId),
+              titleEn: `Transaction Cancelled • BD ${absAmt}`,
+              bodyEn: `Entry #${ledgerEntry.reference || cleanId} was reversed.`,
+              titleAr: `إلغاء معاملة • ${absAmt} د.ب`,
+              bodyAr: `تم عكس القيد #${ledgerEntry.reference || cleanId}.`
+            }));
+          }
+
           return c.json({
             success: true,
             isLedgerFallback: true,
@@ -1228,13 +1376,67 @@ const handleVoidSaleEdge = async (c: any) => {
       args: [sale.id]
     });
 
+    // Reverse ALL linked KhataLedger rows (handles Personal AND multi-member Mess splits)
+    const linkedLedgersRes = await db.execute({
+      sql: `SELECT * FROM KhataLedger WHERE (sale_id = ? OR (? != '' AND reference LIKE ?)) AND amount > 0 AND type NOT IN ('VOIDED', 'VOID_REVERSAL')`,
+      args: [sale.id, sale.invoiceNo || '', `%${sale.invoiceNo || ''}%`]
+    });
+    const linkedEntries = linkedLedgersRes.rows || [];
     const saleTotal = Number(sale.total || sale.totalAmount || 0);
-    if (sale.customerId && saleTotal > 0) {
+
+    if (linkedEntries.length > 0) {
+      const affectedCustomerIds = new Set<string>();
+      for (const lEntry of linkedEntries) {
+        const entryAmt = Number(lEntry.amount || 0);
+        const targetCustId = String(lEntry.customerId || '');
+        if (!targetCustId || entryAmt <= 0) continue;
+        affectedCustomerIds.add(targetCustId);
+        const subType = lEntry.subledger_type || (lEntry.mess_id ? 'MESS_SHARE' : 'PERSONAL');
+        const revId = `tx_void_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+        statements.push({
+          sql: `UPDATE KhataLedger SET reference = CASE WHEN reference LIKE 'VOIDED-%' THEN reference ELSE 'VOIDED-' || reference END, syncStatus = 'SYNCED' WHERE id = ?`,
+          args: [lEntry.id]
+        });
+        statements.push({
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, sale_id, mess_id, group_total, member_count)
+                VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?, ?, ?, ?)`,
+          args: [
+            revId,
+            targetCustId,
+            Number((-entryAmt).toFixed(3)),
+            `VOID-${sale.invoiceNo || sale.id}`,
+            lEntry.tenantId || sale.tenantId || 'tenant_askar_01',
+            subType,
+            sale.id,
+            lEntry.mess_id || null,
+            lEntry.group_total || null,
+            lEntry.member_count || null
+          ]
+        });
+      }
+      for (const custId of affectedCustomerIds) {
+        statements.push({
+          sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+          args: [custId, custId]
+        });
+      }
+    } else if (sale.customerId && saleTotal > 0) {
+      const isMess = String(sale.paymentType || '').toUpperCase() === 'MESS_KHATA' && Boolean(sale.mess_id);
       const reversalId = `tx_void_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       statements.push({
-        sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, sale_id)
-              VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', 'PERSONAL', ?)`,
-        args: [reversalId, sale.customerId, -saleTotal, `VOID-${sale.invoiceNo}`, sale.tenantId || 'tenant_askar_01', sale.id]
+        sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, running_balance, timestamp, created_at, tenantId, syncStatus, subledger_type, sale_id, mess_id)
+              VALUES (?, ?, ?, 'VOID_REVERSAL', ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'SYNCED', ?, ?, ?)`,
+        args: [
+          reversalId,
+          sale.customerId,
+          -saleTotal,
+          `VOID-${sale.invoiceNo}`,
+          sale.tenantId || 'tenant_askar_01',
+          isMess ? 'MESS_SHARE' : 'PERSONAL',
+          sale.id,
+          isMess ? sale.mess_id : null
+        ]
       });
 
       statements.push({
@@ -1249,10 +1451,24 @@ const handleVoidSaleEdge = async (c: any) => {
     });
 
     if (itemsRes.rows && itemsRes.rows.length > 0) {
+      const voidStoreId = String(sale.storeId || c.get('storeId') || c.env.DEFAULT_STORE_ID || 'store_askar_01');
+      await ensureStockMovementTable(db, voidStoreId);
       for (const item of itemsRes.rows) {
         const pId = String(item.productId || '');
         const qty = Number(item.quantity || 0);
         if (pId && qty > 0) {
+          statements.push(
+            buildStockMovementFromProductSelect({
+              tenantId: String(sale.tenantId || c.get('tenantId') || 'tenant_askar_01'),
+              storeId: voidStoreId,
+              productLookup: pId,
+              signedDeltaQty: qty,
+              reasonCode: 'REFUND',
+              refType: 'SALE_VOID',
+              refId: String(sale.id),
+              actorId: 'Manager'
+            })
+          );
           statements.push({
             sql: `UPDATE Product SET stockQuantity = stockQuantity + ? WHERE id = ? OR barcode = ?`,
             args: [qty, pId, pId]
@@ -1268,6 +1484,23 @@ const handleVoidSaleEdge = async (c: any) => {
     }
 
     await db.batch(statements, 'write');
+
+    if (sale.customerId && c.executionCtx?.waitUntil) {
+      const absTotal = Math.abs(saleTotal).toFixed(3);
+      c.executionCtx.waitUntil(dispatchEdgeCustomerNotification(db, c.env, {
+        eventId: `VOID_SALE_${sale.id}`,
+        customerId: String(sale.customerId),
+        txType: 'VOID_REVERSAL',
+        channel: 'payments_high',
+        amount: Math.abs(saleTotal),
+        invoiceNo: String(sale.invoiceNo || ''),
+        reference: String(sale.invoiceNo || sale.id),
+        titleEn: `Transaction Cancelled • BD ${absTotal}`,
+        bodyEn: `Invoice #${sale.invoiceNo} was voided and balance reversed.`,
+        titleAr: `إلغاء فاتورة • ${absTotal} د.ب`,
+        bodyAr: `تم إلغاء الفاتورة #${sale.invoiceNo} وعكس المبلغ.`
+      }));
+    }
 
     return c.json({
       success: true,

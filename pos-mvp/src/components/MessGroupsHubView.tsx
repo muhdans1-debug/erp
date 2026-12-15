@@ -198,7 +198,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
       apiBase,
       DEFAULT_EDGE_API_URL,
       getApiBaseUrl(),
-      'http://192.168.8.7:3000',
+      'http://192.168.8.45:3000',
       'http://localhost:3000'
     ].filter((val, idx, arr): val is string => Boolean(val && val.trim()) && arr.indexOf(val) === idx);
 
@@ -527,7 +527,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
           kickCashDrawer().catch(() => { });
         }
         // 2. Play voice announcement
-        playThankYouVoice('KHATA_PAYMENT');
+        playThankYouVoice('KHATA_PAYMENT', undefined, settlingMember);
 
         // 3. Print thermal receipt slip (fire-and-forget)
         const memberPrevShare = Number(settlingMember.equalSplitShare || (selectedGroup.totalBalance / Math.max(1, selectedGroup.members.length)) || 0);
@@ -594,7 +594,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
         if (departureStrategy === 'SETTLE_ON_DEPARTURE' && departureSettleMethod === 'CASH') {
           kickCashDrawer().catch(() => { });
         }
-        playThankYouVoice('KHATA_PAYMENT');
+        playThankYouVoice('KHATA_PAYMENT', undefined, departingMember);
 
         const memberUnpaid = Number(departingMember.equalSplitShare || (selectedGroup.totalBalance / Math.max(1, selectedGroup.members.length)) || 0);
 
@@ -1322,8 +1322,15 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                       <tr key={member.id} className="hover:bg-[#0b090a] transition-colors">
                         {/* Member Name */}
                         <td className="py-3 px-3">
-                          <p className="font-black text-[#f8f9fa] text-sm">{member.name}</p>
-                          {member.phone && <p className="text-[11px] text-slate-400">{member.phone}</p>}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-black text-[#f8f9fa] text-sm">{member.name}</p>
+                            {selectedGroup.members.filter(x => String(x.name || '').trim().toUpperCase() === String(member.name || '').trim().toUpperCase()).length > 1 && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black uppercase">
+                                Dup Name
+                              </span>
+                            )}
+                          </div>
+                          {member.phone && <p className="text-[11px] text-emerald-300/90 font-mono">{member.phone}</p>}
                         </td>
 
                         {/* Card Tag UID / CPR */}
@@ -1535,6 +1542,8 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                 {selectedGroup.members.map((m) => {
                   const isSelected = activeMemberFilter === m.id;
                   const count = getMemberTxnCount(m.id);
+                  const isDupChip = selectedGroup.members.filter(x => String(x.name || '').trim().toUpperCase() === String(m.name || '').trim().toUpperCase()).length > 1;
+                  const phoneTail = m.phone ? String(m.phone).slice(-5) : '';
                   return (
                     <button
                       key={m.id}
@@ -1548,7 +1557,7 @@ export const MessGroupsHubView: React.FC<MessGroupsHubViewProps> = ({
                         : 'bg-[#221f21] text-[#ced4da] hover:bg-[#221f21]'
                         }`}
                     >
-                      <span>{m.name}</span>
+                      <span>{m.name}{isDupChip && phoneTail ? ` · ${phoneTail}` : ''}</span>
                       <span className={`text-[10px] px-1 rounded-full ${isSelected ? 'bg-indigo-800 text-white' : 'bg-[#221f21] text-[#adb5bd]'}`}>
                         {count}
                       </span>

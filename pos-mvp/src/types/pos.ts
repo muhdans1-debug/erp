@@ -103,6 +103,19 @@ export interface CreditLimitBlockedInfo {
   projectedBalance: number;
   creditLimit: number;
   exceededBy: number;
+  paymentMethod?: 'CREDIT' | 'CREDIT_PERSONAL' | 'CREDIT_MESS';
+  overrideMessGroup?: any;
+  blockedMemberName?: string;
+  blockedMembers?: Array<{
+    id?: string;
+    name: string;
+    currentDebt: number;
+    splitShare?: number;
+    projectedDebt: number;
+    creditLimit: number;
+    excessAmount?: number;
+  }>;
+  serverError?: string;
 }
 
 export interface PriceOverrideItem {

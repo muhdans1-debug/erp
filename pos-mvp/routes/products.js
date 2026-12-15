@@ -2,13 +2,14 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { pipeline } from 'stream/promises';
-import { db, dataDir } from '../db.js';
+import { db, dataDir, recordStockMovement } from '../db.js';
 import { managerAuth, isManagerAuthorized, posOrManagerAuth, isPosOrStaffAuthorized } from '../middleware/auth.js';
 import { mirrorProductToCloud, mirrorProductTombstoneToCloud } from '../services/cloudSync.js';
 import { l1ProductCache } from '../services/l1ProductCache.js';
+import { isForbiddenProductBarcode } from '../shared/scanClassifier.js';
 
 export default async function productRoutes(fastify, options) {
-  const uploadsStaticDir = path.join(process.cwd(), 'public', 'uploads');
+  const uploadsStaticDir = path.join(dataDir, 'public', 'uploads');
   if (!fs.existsSync(uploadsStaticDir)) {
     fs.mkdirSync(uploadsStaticDir, { recursive: true });
   }
@@ -41,6 +42,9 @@ export default async function productRoutes(fastify, options) {
   const ALLOWED_PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
   fastify.post('/api/products/upload-photo', { preHandler: managerAuth }, async (request, reply) => {
     try {
+      if (typeof request.isMultipart === 'function' && !request.isMultipart()) {
+        return reply.status(400).send({ error: 'Multipart form-data request with file is required' });
+      }
       const data = await request.file();
       if (!data) {
         return reply.status(400).send({ error: 'No file attached' });
@@ -519,10 +523,36 @@ export default async function productRoutes(fastify, options) {
           };
 
           if (existing) {
+            const beforeQty = Number(existing.stockQuantity || 0);
+            const afterQty = Number(prodRecord.stockQuantity || 0);
             await tx.orm.Product.where({ id: pid }).update(prodRecord);
+            if (Math.abs(afterQty - beforeQty) > 0.0001) {
+              await recordStockMovement(tx, {
+                tenantId: prodRecord.tenantId,
+                productId: pid,
+                deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+                balanceBefore: beforeQty,
+                balanceAfter: afterQty,
+                reasonCode: 'ADJUSTMENT',
+                refType: 'BULK_UPSERT',
+                actorId: 'Manager'
+              });
+            }
             updatedCount++;
           } else {
             await tx.orm.Product.create({ id: pid, ...prodRecord });
+            if (Number(prodRecord.stockQuantity || 0) !== 0) {
+              await recordStockMovement(tx, {
+                tenantId: prodRecord.tenantId,
+                productId: pid,
+                deltaQty: Number(prodRecord.stockQuantity || 0),
+                balanceBefore: 0,
+                balanceAfter: Number(prodRecord.stockQuantity || 0),
+                reasonCode: 'RECEIVE',
+                refType: 'BULK_UPSERT',
+                actorId: 'Manager'
+              });
+            }
             createdCount++;
           }
         }
@@ -546,7 +576,7 @@ export default async function productRoutes(fastify, options) {
     const defaultDist = allDistributors[0]?.id || 'dist_local';
 
     // Ensure public uploads directory exists for photos
-    const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads', 'products');
+    const uploadsDir = path.resolve(dataDir, 'public', 'uploads', 'products');
     if (!fs.existsSync(uploadsDir)) {
       fs.mkdirSync(uploadsDir, { recursive: true });
     }
@@ -639,22 +669,21 @@ export default async function productRoutes(fastify, options) {
             };
             if (imagePath) updateRecord.image_url = imagePath;
 
-            await db.orm.Product.where({ id: existing.id }).update(updateRecord);
+            await tx.orm.Product.where({ id: existing.id }).update(updateRecord);
 
-            // Log Stock Intake Audit Movement
-            try {
-              await db.orm.StockMovement.create({
-                id: crypto.randomUUID(),
+            // Log immutable StockMovement inside transaction
+            if (Math.abs(updatedStock - currentStock) > 0.0001) {
+              await recordStockMovement(tx, {
+                tenantId: existing.tenantId || 'tenant_askar_01',
                 productId: existing.id,
-                quantityChange: stockMode === 'ADD' ? intakeQty : (intakeQty - currentStock),
-                newStockLevel: updatedStock,
-                movementType: 'IN_DELIVERY',
-                reason: data.reason || 'F100 Handheld Stock Intake',
-                changedBy: data.changedBy || 'F100 Warehouse Staff',
-                createdAt: new Date(),
-                tenantId: 'tenant_askar_01'
+                deltaQty: Number((updatedStock - currentStock).toFixed(3)),
+                balanceBefore: currentStock,
+                balanceAfter: updatedStock,
+                reasonCode: 'RECEIVE',
+                refType: 'PIM_PUSH',
+                actorId: data.changedBy || 'F100 Warehouse Staff'
               });
-            } catch { }
+            }
 
             // Mirror to Turso if active
             try {
@@ -707,7 +736,7 @@ export default async function productRoutes(fastify, options) {
             };
             if (imagePath) createRecord.image_url = imagePath;
 
-            await db.orm.Product.create(createRecord);
+            await tx.orm.Product.create(createRecord);
 
             // Save quick product override only if explicitly requested
             if (data.isQuickProduct === true) {
@@ -723,20 +752,19 @@ export default async function productRoutes(fastify, options) {
               } catch { }
             }
 
-            // Initial Stock Movement
-            try {
-              await db.orm.StockMovement.create({
-                id: crypto.randomUUID(),
+            // Initial Stock Movement inside transaction
+            if (Number(initialStock || 0) !== 0) {
+              await recordStockMovement(tx, {
+                tenantId: createRecord.tenantId,
                 productId: newId,
-                quantityChange: initialStock,
-                newStockLevel: initialStock,
-                movementType: 'IN_DELIVERY',
-                reason: data.reason || 'F100 Initial Catalog Intake',
-                changedBy: data.changedBy || 'F100 Warehouse Staff',
-                createdAt: new Date(),
-                tenantId: 'tenant_askar_01'
+                deltaQty: Number(initialStock || 0),
+                balanceBefore: 0,
+                balanceAfter: Number(initialStock || 0),
+                reasonCode: 'RECEIVE',
+                refType: 'PIM_PUSH',
+                actorId: data.changedBy || 'F100 Warehouse Staff'
               });
-            } catch { }
+            }
 
             // Initial Price History
             try {
@@ -886,7 +914,25 @@ export default async function productRoutes(fastify, options) {
       }
     }
 
-    await db.orm.Product.where({ id }).update(updateData);
+    await db.transaction(async (tx) => {
+      await tx.orm.Product.where({ id }).update(updateData);
+      if (stockQuantity !== undefined) {
+        const beforeQty = Number(existing.stockQuantity || 0);
+        const afterQty = Number(updateData.stockQuantity || 0);
+        if (Math.abs(afterQty - beforeQty) > 0.0001) {
+          await recordStockMovement(tx, {
+            tenantId: existing.tenantId || 'tenant_askar_01',
+            productId: id,
+            deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+            balanceBefore: beforeQty,
+            balanceAfter: afterQty,
+            reasonCode: 'ADJUSTMENT',
+            refType: 'THRESHOLD_UPDATE',
+            actorId: changedBy
+          });
+        }
+      }
+    });
     const updated = await db.orm.Product.where({ id }).all().first();
     return { success: true, product: updated };
   });
@@ -922,6 +968,12 @@ export default async function productRoutes(fastify, options) {
 
       const prodId = (id || barcode || crypto.randomUUID()).trim();
       const cleanBarcode = (barcode || id || prodId).trim();
+      if (barcode && isForbiddenProductBarcode(barcode)) {
+        return reply.status(400).send({
+          success: false,
+          error: 'Invalid product barcode: scanned code belongs to a Customer Badge or Receipt Invoice.'
+        });
+      }
 
       let existing = await db.orm.Product.where({ id: prodId }).all().first();
       if (!existing && cleanBarcode) {
@@ -978,7 +1030,21 @@ export default async function productRoutes(fastify, options) {
         updatedAt: new Date()
       };
 
-      await db.orm.Product.create(newProd);
+      await db.transaction(async (tx) => {
+        await tx.orm.Product.create(newProd);
+        if (Number(newProd.stockQuantity || 0) !== 0) {
+          await recordStockMovement(tx, {
+            tenantId: newProd.tenantId,
+            productId: prodId,
+            deltaQty: Number(newProd.stockQuantity || 0),
+            balanceBefore: 0,
+            balanceAfter: Number(newProd.stockQuantity || 0),
+            reasonCode: 'ADJUSTMENT',
+            refType: 'PRODUCT_CREATE',
+            actorId: 'Cashier / Manager'
+          });
+        }
+      });
 
       if (body.isQuickProduct === true) {
         try {
@@ -1051,6 +1117,12 @@ export default async function productRoutes(fastify, options) {
     const { barcode } = request.body || {};
 
     const cleanBarcode = (barcode !== undefined && barcode !== null) ? String(barcode).trim() : '';
+    if (cleanBarcode && isForbiddenProductBarcode(cleanBarcode)) {
+      return reply.status(400).send({
+        success: false,
+        error: 'Cannot bind a Customer Badge / Pass or Receipt Invoice as a product barcode.'
+      });
+    }
     if (!cleanBarcode) {
       await db.orm.Product.where({ id }).update({
         barcode: null,
@@ -1125,7 +1197,16 @@ export default async function productRoutes(fastify, options) {
       if (stockQuantity !== undefined) updateData.stockQuantity = Number(stockQuantity);
       if (minThreshold !== undefined) updateData.minThreshold = Number(minThreshold);
       if (maxThreshold !== undefined) updateData.maxThreshold = Number(maxThreshold);
-      if (barcode !== undefined) updateData.barcode = barcode ? String(barcode).trim() : null;
+      if (barcode !== undefined) {
+        const nextBarcode = barcode ? String(barcode).trim() : null;
+        if (nextBarcode && isForbiddenProductBarcode(nextBarcode)) {
+          return reply.status(400).send({
+            success: false,
+            error: 'Cannot save a Customer Badge / Pass or Receipt Invoice as a product barcode.'
+          });
+        }
+        updateData.barcode = nextBarcode;
+      }
       if (distributorId !== undefined) {
         updateData.distributorId = distributorId || null;
         if (distributorId) {
@@ -1181,7 +1262,25 @@ export default async function productRoutes(fastify, options) {
         }
       }
 
-      await db.orm.Product.where({ id }).update(updateData);
+      await db.transaction(async (tx) => {
+        await tx.orm.Product.where({ id }).update(updateData);
+        if (stockQuantity !== undefined) {
+          const beforeQty = Number(existing.stockQuantity || 0);
+          const afterQty = Number(updateData.stockQuantity || 0);
+          if (Math.abs(afterQty - beforeQty) > 0.0001) {
+            await recordStockMovement(tx, {
+              tenantId: existing.tenantId || 'tenant_askar_01',
+              productId: id,
+              deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+              balanceBefore: beforeQty,
+              balanceAfter: afterQty,
+              reasonCode: 'ADJUSTMENT',
+              refType: 'PRODUCT_UPDATE',
+              actorId: changedBy
+            });
+          }
+        }
+      });
       const updated = await db.orm.Product.where({ id }).all().first();
 
       // Broadcast catalog update to all active POS terminals
@@ -1227,7 +1326,6 @@ export default async function productRoutes(fastify, options) {
   fastify.put('/api/products/:id', { preHandler: posOrManagerAuth }, handleUpdateProduct);
   fastify.patch('/api/products/:id', { preHandler: posOrManagerAuth }, handleUpdateProduct);
   fastify.post('/api/products/:id', { preHandler: posOrManagerAuth }, handleUpdateProduct);
-  fastify.post('/api/products/:id/update', { preHandler: posOrManagerAuth }, handleUpdateProduct);
 
   // 10b. Delete Product Handler (Guaranteed 100% Deletable with Tombstone Sync)
   const handleDeleteProduct = async (request, reply) => {
@@ -1499,7 +1597,25 @@ export default async function productRoutes(fastify, options) {
           }
         }
 
-        await db.orm.Product.where({ id: pid }).update(updateData);
+        await db.transaction(async (tx) => {
+          await tx.orm.Product.where({ id: pid }).update(updateData);
+          if (action === 'SET_STOCK' && updateData.stockQuantity !== undefined) {
+            const beforeQty = Number(existing.stockQuantity || 0);
+            const afterQty = Number(updateData.stockQuantity || 0);
+            if (Math.abs(afterQty - beforeQty) > 0.0001) {
+              await recordStockMovement(tx, {
+                tenantId: existing.tenantId || 'tenant_askar_01',
+                productId: pid,
+                deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+                balanceBefore: beforeQty,
+                balanceAfter: afterQty,
+                reasonCode: 'ADJUSTMENT',
+                refType: 'BULK_UPDATE',
+                actorId: changedBy
+              });
+            }
+          }
+        });
         const updated = await db.orm.Product.where({ id: pid }).all().first();
         updatedList.push(updated);
       }
@@ -1861,45 +1977,65 @@ export default async function productRoutes(fastify, options) {
       const category = 'PRODUCE';
       const vatRate = 0.0;
 
-      await client.execute({
-        sql: `INSERT INTO Product (id, barcode, name, name_ar, plu_code, image_url, sellingPrice, purchasePrice, unitCost, stockQuantity, minThreshold, maxThreshold, category, vatRate, is_weighed_item, updatedAt)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 9999, 10, 100, ?, ?, ?, CURRENT_TIMESTAMP)
-              ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                name_ar = excluded.name_ar,
-                plu_code = excluded.plu_code,
-                image_url = excluded.image_url,
-                barcode = excluded.barcode,
-                sellingPrice = excluded.sellingPrice,
-                purchasePrice = excluded.purchasePrice,
-                unitCost = excluded.unitCost,
-                category = excluded.category,
-                vatRate = excluded.vatRate,
-                is_weighed_item = excluded.is_weighed_item,
-                updatedAt = CURRENT_TIMESTAMP`,
-        args: [id, barcode, name, nameAr, pluCode, imageUrl, sellingPrice, purchasePrice, unitCost, category, vatRate, isWeighed ? 1 : 0]
-      });
-
-      if (pluCode && isWeighed) {
-        await client.execute({
-          sql: `INSERT INTO QuickProduct (id, productId, category, sortOrder, updatedAt)
-                VALUES (?, ?, 'PRODUCE', ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(productId) DO UPDATE SET
+      await db.transaction(async (tx) => {
+        const existingRes = await tx.execute({
+          sql: `SELECT stockQuantity, tenantId FROM Product WHERE id = ? LIMIT 1`,
+          args: [id]
+        });
+        const existingProd = existingRes.rows?.[0] || null;
+        await tx.execute({
+          sql: `INSERT INTO Product (id, barcode, name, name_ar, plu_code, image_url, sellingPrice, purchasePrice, unitCost, stockQuantity, minThreshold, maxThreshold, category, vatRate, is_weighed_item, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 9999, 10, 100, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(id) DO UPDATE SET
+                  name = excluded.name,
+                  name_ar = excluded.name_ar,
+                  plu_code = excluded.plu_code,
+                  image_url = excluded.image_url,
+                  barcode = excluded.barcode,
+                  sellingPrice = excluded.sellingPrice,
+                  purchasePrice = excluded.purchasePrice,
+                  unitCost = excluded.unitCost,
                   category = excluded.category,
-                  sortOrder = excluded.sortOrder,
+                  vatRate = excluded.vatRate,
+                  is_weighed_item = excluded.is_weighed_item,
                   updatedAt = CURRENT_TIMESTAMP`,
-          args: [`qp_${id}`, id, parseInt(pluCode, 10) || 50]
-        }).catch(() => { });
-      }
+          args: [id, barcode, name, nameAr, pluCode, imageUrl, sellingPrice, purchasePrice, unitCost, category, vatRate, isWeighed ? 1 : 0]
+        });
 
-      await client.execute({
-        sql: `INSERT INTO StoreInventory (id, storeId, productId, sellingPrice, unitCost, stockQuantity, updated_at)
-              VALUES (?, ?, ?, ?, ?, 9999, CURRENT_TIMESTAMP)
-              ON CONFLICT(storeId, productId) DO UPDATE SET
-                sellingPrice = excluded.sellingPrice,
-                unitCost = excluded.unitCost,
-                updated_at = CURRENT_TIMESTAMP`,
-        args: [`si_store_askar_01_${id}`, 'store_askar_01', id, sellingPrice, unitCost]
+        if (!existingProd) {
+          await recordStockMovement(tx, {
+            tenantId: 'tenant_askar_01',
+            productId: id,
+            deltaQty: 9999,
+            balanceBefore: 0,
+            balanceAfter: 9999,
+            reasonCode: 'ADJUSTMENT',
+            refType: 'PRODUCE_ADD',
+            actorId: 'Manager'
+          });
+        }
+
+        if (pluCode && isWeighed) {
+          await tx.execute({
+            sql: `INSERT INTO QuickProduct (id, productId, category, sortOrder, updatedAt)
+                  VALUES (?, ?, 'PRODUCE', ?, CURRENT_TIMESTAMP)
+                  ON CONFLICT(productId) DO UPDATE SET
+                    category = excluded.category,
+                    sortOrder = excluded.sortOrder,
+                    updatedAt = CURRENT_TIMESTAMP`,
+            args: [`qp_${id}`, id, parseInt(pluCode, 10) || 50]
+          }).catch(() => { });
+        }
+
+        await tx.execute({
+          sql: `INSERT INTO StoreInventory (id, storeId, productId, sellingPrice, unitCost, stockQuantity, updated_at)
+                VALUES (?, ?, ?, ?, ?, 9999, CURRENT_TIMESTAMP)
+                ON CONFLICT(storeId, productId) DO UPDATE SET
+                  sellingPrice = excluded.sellingPrice,
+                  unitCost = excluded.unitCost,
+                  updated_at = CURRENT_TIMESTAMP`,
+          args: [`si_store_askar_01_${id}`, 'store_askar_01', id, sellingPrice, unitCost]
+        });
       });
 
       // Broadcast produce addition to connected hardware terminals
@@ -1939,4 +2075,59 @@ export default async function productRoutes(fastify, options) {
       return reply.code(500).send({ error: 'Failed to add produce item', details: err?.message });
     }
   });
+
+  // 19. Immutable Stock Movement History Logbook (Shared by Plan 1 Stock & Qty + Plan 2+ Audit)
+  const handleGetStockMovements = async (request, reply) => {
+    try {
+      const { productId, reasonCode, limit = '150' } = request.query || {};
+      const maxRows = Math.min(Math.max(parseInt(limit, 10) || 150, 1), 500);
+      const conditions = ['1=1'];
+      const args = [];
+      if (productId) {
+        conditions.push('sm.productId = ?');
+        args.push(String(productId).trim());
+      }
+      if (reasonCode && String(reasonCode).toUpperCase() !== 'ALL') {
+        conditions.push('sm.reasonCode = ?');
+        args.push(String(reasonCode).toUpperCase().trim());
+      }
+      args.push(maxRows);
+
+      const res = await db.execute({
+        sql: `
+          SELECT
+            sm.id,
+            sm.productId,
+            COALESCE(p.name, sm.productId) as productName,
+            p.barcode as barcode,
+            sm.deltaQty,
+            sm.balanceBefore,
+            sm.balanceAfter,
+            sm.reasonCode,
+            sm.refType,
+            sm.refId,
+            sm.actorId,
+            sm.terminalId,
+            sm.createdAt
+          FROM StockMovement sm
+          LEFT JOIN Product p ON p.id = sm.productId
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY sm.createdAt DESC
+          LIMIT ?
+        `,
+        args
+      });
+
+      return {
+        success: true,
+        count: (res.rows || []).length,
+        movements: res.rows || []
+      };
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.code(500).send({ success: false, error: 'Failed to fetch stock movements', details: err?.message });
+    }
+  };
+  fastify.get('/api/products/stock-movements', { preHandler: managerAuth }, handleGetStockMovements);
+  fastify.get('/api/stock-movements', { preHandler: managerAuth }, handleGetStockMovements);
 }

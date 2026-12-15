@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client';
 import { KhataService } from '../modules/khata/index.js';
 
-const client = createClient({ url: 'file:local.db' });
+import { db as client } from '../db.js';
 
 test('Khata Invariant Suite: Collective Solvency & Freeze Defense', async (t) => {
 

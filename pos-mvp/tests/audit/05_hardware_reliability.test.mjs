@@ -1,6 +1,6 @@
 import assert from 'assert';
 
-const BASE_URL = 'http://127.0.0.1:3000';
+const BASE_URL = (process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 const DEV_SECRET = process.env.DEV_SECRET || '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
 
 export async function run() {
@@ -11,12 +11,28 @@ export async function run() {
   let passed = 0;
   let total = 0;
 
+  // Resolve an enrolled personal NFC card dynamically so tests work on both dev and cloned Store #1 DBs
+  let sampleRawUid = '04366632D72A81';
+  try {
+    const cardsRes = await fetch(`${BASE_URL}/api/nfc/cards`);
+    if (cardsRes.ok) {
+      const cardsData = await cardsRes.json();
+      const list = Array.isArray(cardsData.cards) ? cardsData.cards : (Array.isArray(cardsData) ? cardsData : []);
+      const candidate = list.find((c) => c.tag_id && !c.tag_id.includes(':') && String(c.card_type || 'PERSONAL').toUpperCase() === 'PERSONAL' && c.customer_id)
+        || list.find((c) => c.tag_id && c.customer_id);
+      if (candidate?.tag_id) {
+        sampleRawUid = String(candidate.tag_id).replace(/[:\-]/g, '').toUpperCase();
+      }
+    }
+  } catch {}
+  const sampleColonUid = (sampleRawUid.match(/.{1,2}/g) || [sampleRawUid]).join(':');
+
   // TEST 5.1: Omni-Format Colon-Agnostic NFC Card Resolution (Zero Latency)
   total++;
   try {
-    const rawUid = '04366632D72A81';
-    const colonUid = '04:36:66:32:D7:2A:81';
-    const lowerUid = '04366632d72a81';
+    const rawUid = sampleRawUid;
+    const colonUid = sampleColonUid;
+    const lowerUid = sampleRawUid.toLowerCase();
 
     const t0 = Date.now();
     const resA = await fetch(`${BASE_URL}/api/customers/nfc/${rawUid}`);
@@ -50,7 +66,7 @@ export async function run() {
   total++;
   try {
     const rapidTaps = 10;
-    const uid = '04:36:66:32:D7:2A:81';
+    const uid = sampleColonUid;
     const t0 = Date.now();
 
     const promises = Array.from({ length: rapidTaps }, () =>
@@ -195,7 +211,7 @@ export async function run() {
   // TEST 5.8: NFC Physical UID Non-Leakage of PIN & Non-Fuzzy Matching
   total++;
   try {
-    const validUid = '04366632D72A81';
+    const validUid = sampleRawUid;
     const res = await fetch(`${BASE_URL}/api/customers/nfc/${validUid}`);
     assert.strictEqual(res.status, 200, 'Known NFC card should resolve');
     const data = await res.json();

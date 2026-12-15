@@ -593,7 +593,7 @@ export default function CustomerStatementPage({
         amount: amount,
         reference: data.receiptNo || `BP-${Date.now().toString().slice(-6)}`
       });
-      playThankYouVoice('KHATA_PAYMENT');
+      playThankYouVoice('KHATA_PAYMENT', undefined, customer);
 
       // Update URL silently with ?success=true
       if (typeof window !== 'undefined' && window.history?.replaceState) {
@@ -2102,7 +2102,7 @@ export default function CustomerStatementPage({
           </button>
 
           <a
-            href="https://wa.me/97333843855?text=Hello%20Askar%20Supermarket%2C%20I%20have%20a%20question%20regarding%20my%20Khata%20account."
+            href="https://wa.me/97333419252?text=Hello%20Askar%20Supermarket%2C%20I%20have%20a%20question%20regarding%20my%20Khata%20account."
             target="_blank"
             rel="noopener noreferrer"
             className="w-full py-2.5 px-4 bg-emerald-950/40 border border-emerald-500/30 hover:bg-emerald-900/40 active:scale-95 text-emerald-300 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-2"

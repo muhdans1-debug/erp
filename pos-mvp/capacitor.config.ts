@@ -10,7 +10,7 @@ const config: CapacitorConfig = {
     cleartext: true
   },
   android: {
-    webContentsDebuggingEnabled: true
+    webContentsDebuggingEnabled: false
   },
   plugins: {
     CapacitorUpdater: {

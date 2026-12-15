@@ -2,8 +2,8 @@ import assert from 'assert';
 import fs from 'fs';
 import path from 'path';
 
-const BASE_URL = 'http://127.0.0.1:3000';
-const WS_URL = 'ws://127.0.0.1:3000/ws';
+const BASE_URL = (process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const WS_URL = BASE_URL.replace(/^http/, 'ws') + '/ws';
 const DEV_SECRET = process.env.DEV_SECRET || '457738d4f57ef4ccdd606b4cbf78aa7de5c5e27327ce32b53e0a5fc4bf7f9d06';
 
 export async function run() {

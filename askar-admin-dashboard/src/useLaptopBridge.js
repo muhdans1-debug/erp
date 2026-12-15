@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getAdminPin } from './utils/auth';
+import { getApiBaseUrl, getWebSocketUrl } from './utils/apiConfig';
 
 export function useLaptopBridge(onCustomerDetected, onUnknownNfcScanned) {
   const ws = useRef(null);
@@ -19,14 +20,7 @@ export function useLaptopBridge(onCustomerDetected, onUnknownNfcScanned) {
   });
 
   const getBridgeUrl = () => {
-    if (typeof window !== 'undefined') {
-      const host = window.location.hostname;
-      if (host === 'localhost' || host === '127.0.0.1') {
-        return 'ws://localhost:3000/ws';
-      }
-      return `ws://${host}:3000/ws`;
-    }
-    return 'ws://askar-master.local:3000/ws';
+    return getWebSocketUrl();
   };
 
   useEffect(() => {
@@ -36,6 +30,7 @@ export function useLaptopBridge(onCustomerDetected, onUnknownNfcScanned) {
     const initSocket = () => {
       if (unmounted) return;
       const url = getBridgeUrl();
+      if (!url) return;
 
       try {
         const socket = new WebSocket(url);
@@ -84,7 +79,7 @@ export function useLaptopBridge(onCustomerDetected, onUnknownNfcScanned) {
 
               // Query backend NFC endpoint directly (Safe REST API)
               try {
-                const backendUrl = import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' ? `http://${window.location.hostname}:3000` : 'http://localhost:3000');
+                const backendUrl = getApiBaseUrl();
                 const res = await fetch(`${backendUrl}/api/customers/nfc/${encodeURIComponent(scannedId)}`);
                 if (res.ok) {
                   const data = await res.json();
@@ -237,7 +232,7 @@ export function useLaptopBridge(onCustomerDetected, onUnknownNfcScanned) {
 
     // HTTP backup to Central Server
     try {
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || (typeof window !== 'undefined' && window.location.hostname !== 'localhost' ? `http://${window.location.hostname}:3000` : 'http://localhost:3000');
+      const backendUrl = getApiBaseUrl();
       const headers = { 'Content-Type': 'application/json' };
       if (managerSecret) headers['x-manager-token'] = managerSecret;
       if (adminPin) headers['x-manager-pin'] = adminPin;

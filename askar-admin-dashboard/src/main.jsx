@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom';
 import './index.css';
 import App from './App.jsx';
 import { getAdminPin } from './utils/auth';
+import { DEFAULT_STORE_ID, getActiveStoreId, getActiveTerminalId } from './utils/apiConfig';
 
 // ⚡ Auto-inject PIM Admin Handshake & Manager PIN for Sovereign Edge Gateway authentication
 if (typeof localStorage !== 'undefined') {
@@ -20,12 +21,19 @@ if (typeof window !== 'undefined' && window.fetch) {
       if (urlStr.includes('/api/') || urlStr.includes('workers.dev') || urlStr.includes(':8787')) {
         const customInit = init ? { ...init } : {};
         const adminPin = getAdminPin();
+        const storeId = getActiveStoreId();
+        const terminalId = getActiveTerminalId();
+        const isCustomStore = Boolean(storeId && storeId !== DEFAULT_STORE_ID);
         if (customInit.headers instanceof Headers) {
           if (!customInit.headers.has('x-pos-client')) {
             customInit.headers.set('x-pos-client', 'pim-admin');
           }
           if (adminPin && !customInit.headers.has('x-manager-pin')) {
             customInit.headers.set('x-manager-pin', adminPin);
+          }
+          if (isCustomStore && !customInit.headers.has('x-store-id')) {
+            customInit.headers.set('x-store-id', storeId);
+            customInit.headers.set('x-terminal-id', terminalId);
           }
         } else if (Array.isArray(customInit.headers)) {
           if (!customInit.headers.some(([k]) => k.toLowerCase() === 'x-pos-client')) {
@@ -34,10 +42,15 @@ if (typeof window !== 'undefined' && window.fetch) {
           if (adminPin && !customInit.headers.some(([k]) => k.toLowerCase() === 'x-manager-pin')) {
             customInit.headers.push(['x-manager-pin', adminPin]);
           }
+          if (isCustomStore && !customInit.headers.some(([k]) => k.toLowerCase() === 'x-store-id')) {
+            customInit.headers.push(['x-store-id', storeId]);
+            customInit.headers.push(['x-terminal-id', terminalId]);
+          }
         } else {
           customInit.headers = {
             'x-pos-client': 'pim-admin',
             ...(adminPin ? { 'x-manager-pin': adminPin } : {}),
+            ...(isCustomStore ? { 'x-store-id': storeId, 'x-terminal-id': terminalId } : {}),
             ...(customInit.headers || {})
           };
         }

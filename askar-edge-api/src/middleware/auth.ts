@@ -2,6 +2,7 @@ import type { Context, Next } from 'hono';
 import bcrypt from 'bcryptjs';
 import { getDb, type Env } from '../db.ts';
 import type { TenantContext } from './tenant.ts';
+import { emitEdgeSiem } from '../services/socSiem.ts';
 
 // Bounded in-memory sliding window rate-limiter for PIN verification per Cloudflare Worker instance
 const rateLimitMap = new Map<string, { attempts: number; lockedUntil: number }>();
@@ -59,6 +60,13 @@ export async function requireManagerAuth(c: Context<{ Bindings: Env; Variables: 
   const clientIp = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'unknown';
   const rateLimit = checkPinRateLimit(clientIp);
   if (!rateLimit.allowed) {
+    emitEdgeSiem(c, {
+      eventType: 'PIN_BRUTE_FORCE_LOCKOUT',
+      severity: 'CRITICAL',
+      actor: 'manager_auth',
+      summary: `Blocked IP after repeated failed Manager PIN attempts (${rateLimit.remainingLockoutSec}s lockout)`,
+      details: { autoQuarantine: true }
+    });
     return c.json({ error: `Too many failed manager attempts. Locked out for ${rateLimit.remainingLockoutSec}s.` }, 429);
   }
 
@@ -113,6 +121,12 @@ export async function requireManagerAuth(c: Context<{ Bindings: Env; Variables: 
   }
 
   recordFailedPinAttempt(clientIp);
+  emitEdgeSiem(c, {
+    eventType: 'MANAGER_PIN_FAILED',
+    severity: 'HIGH',
+    actor: 'manager_auth',
+    summary: 'Invalid x-manager-pin supplied to protected Edge API route'
+  });
   return c.json({ error: 'Invalid Manager PIN. Access Denied.' }, 403);
 }
 
@@ -243,10 +257,10 @@ async function hmacSha256Hex(secret: string, data: string): Promise<string> {
 }
 
 /**
- * Edge HMAC-SHA256 Signed Khata 90-Day Device Token Generator
+ * Edge HMAC-SHA256 Signed Khata 180-Day Device Token Generator
  */
 export async function generateKhataDeviceTokenEdge(customerId: string, pinHash: string, envSecret?: string): Promise<string> {
-  const expiresAt = Date.now() + (90 * 24 * 60 * 60 * 1000);
+  const expiresAt = Date.now() + (180 * 24 * 60 * 60 * 1000);
   const payload = `${customerId}.${expiresAt}`;
   const secret = (envSecret || 'askar-khata-secure-vault-2026') + (pinHash || '');
   const signature = await hmacSha256Hex(secret, payload);
@@ -268,14 +282,25 @@ export async function verifyKhataDeviceTokenEdge(token: string, pinHash: string,
   const secret = (envSecret || 'askar-khata-secure-vault-2026') + (pinHash || '');
   const expectedSig = await hmacSha256Hex(secret, payload);
 
-  if (signature.length !== expectedSig.length) return null;
-  let diff = 0;
-  for (let i = 0; i < signature.length; i++) {
-    diff |= signature.charCodeAt(i) ^ expectedSig.charCodeAt(i);
-  }
-  if (diff !== 0) return null;
+  const constantEq = (a: string, b: string) => {
+    if (a.length !== b.length) return false;
+    let d = 0;
+    for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return d === 0;
+  };
 
-  return { customerId, expiresAt };
+  if (constantEq(signature, expectedSig)) {
+    return { customerId, expiresAt };
+  }
+
+  // Fallback compatibility for tokens minted directly by POS Master
+  const legacyPayload = `${customerId}:${expiresAtStr}:${pinHash || ''}`;
+  const legacySig = await hmacSha256Hex('askar_khata_pwa_secret_2026', legacyPayload);
+  if (constantEq(signature, legacySig)) {
+    return { customerId, expiresAt };
+  }
+
+  return null;
 }
 
 /**

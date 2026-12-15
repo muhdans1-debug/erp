@@ -1,25 +1,56 @@
 // pos-mvp/src/services/syncService.ts
 import { db } from '../db';
 import { getOfflineSales, markOfflineSalesSynced } from '../utils/nativeDb';
-import { getApiBaseUrl } from '../utils/apiConfig';
+import { getResilientApiCandidates } from '../utils/apiConfig';
+
+import { logTerminalAction } from '../services/terminalTelemetry';
+
+let isFlushing = false;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let consecutiveFailures = 0;
+
+/**
+ * Helper: dispatches an array payload to the first healthy sync endpoint (LAN first, Edge failover).
+ */
+async function postSalesBatchResilient(payload: any[]): Promise<{ ok: boolean; error?: string }> {
+  const candidates = getResilientApiCandidates();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-pos-client': 'store-pos'
+  };
+
+  let lastErr = 'All sync endpoints unreachable';
+  for (const base of candidates) {
+    try {
+      const timeoutMs = base.includes('.workers.dev') ? 3500 : 2000;
+      const response = await fetch(`${base}/api/sales/sync`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (response.ok) {
+        return { ok: true };
+      }
+      const errTxt = await response.text().catch(() => '');
+      lastErr = `HTTP ${response.status}${errTxt ? `: ${errTxt.slice(0, 80)}` : ''}`;
+    } catch (e: any) {
+      lastErr = e?.message || 'Network timeout';
+    }
+  }
+  return { ok: false, error: lastErr };
+}
 
 /**
  * Isolated Background Sales Sync Service (Data Access Layer)
- * Reads pending offline sales from local embedded database / native storage
- * and pushes them to the Sovereign Cloudflare Edge API Gateway,
- * updating sync status on success.
- * Completely decoupled from React render loops and UI state.
+ * Reads pending offline/queued sales from local embedded database and native flash storage
+ * and pushes them via LAN-first resilient endpoints without blocking checkout UI.
  */
 export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
+  if (isFlushing) return 0;
+  isFlushing = true;
+
   try {
-    const base = getApiBaseUrl();
-    const targetUrl = `${base}/api/sales/sync`;
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'x-pos-client': 'store-pos'
-    };
-
     let totalSynced = 0;
 
     // 1. Check local embedded database via db.execute with bundled line items
@@ -35,9 +66,7 @@ export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
         GROUP BY s.id
       `);
 
-      // NEW: Batched Offline Sync
       if (offlineSales && offlineSales.rows && offlineSales.rows.length > 0) {
-        // 1. Format all offline sales into a single array payload
         const allSalesArray = (offlineSales.rows as any[]).map((rawSale) => {
           let parsedItems = [];
           try {
@@ -53,33 +82,17 @@ export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
           };
         });
 
-        try {
-          // 2. Dispatch a single HTTP POST request containing all offline sales
-          const response = await fetch(targetUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(allSalesArray) // The backend handleSyncSales natively accepts arrays
-          });
-
-          if (response.ok) {
-            // 3. If the batch sync is successful, mark them all as SYNCED locally in one query
-            const syncedInvoiceNos = allSalesArray.map((s) => s.invoiceNo).filter(Boolean);
-            
-            if (syncedInvoiceNos.length > 0) {
-              // Generate placeholders for the SQL IN clause (e.g., "?,?,?")
-              const placeholders = syncedInvoiceNos.map(() => '?').join(',');
-              
-              await db.execute({
-                sql: `UPDATE Sale SET status = 'COMPLETED', syncStatus = 'SYNCED' WHERE invoiceNo IN (${placeholders})`,
-                args: syncedInvoiceNos
-              });
-            }
-            
-            console.log(`Successfully batch-synced ${syncedInvoiceNos.length} offline sales.`);
-            totalSynced += syncedInvoiceNos.length;
+        const syncedOk = await postSalesBatchResilient(allSalesArray);
+        if (syncedOk.ok) {
+          const syncedInvoiceNos = allSalesArray.map((s) => s.invoiceNo).filter(Boolean);
+          if (syncedInvoiceNos.length > 0) {
+            const placeholders = syncedInvoiceNos.map(() => '?').join(',');
+            await db.execute({
+              sql: `UPDATE Sale SET status = 'COMPLETED', syncStatus = 'SYNCED' WHERE invoiceNo IN (${placeholders})`,
+              args: syncedInvoiceNos
+            });
           }
-        } catch (error) {
-          console.error('Batch sync failed. Will retry on next interval:', error);
+          totalSynced += syncedInvoiceNos.length;
         }
       }
     } catch {
@@ -87,6 +100,8 @@ export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
     }
 
     // 2. Check Native SQLite durable flash storage and localStorage queue (batched)
+    let remainingPending = false;
+    let lastSyncErr = '';
     try {
       const nativeQueue = await getOfflineSales();
       if (nativeQueue && nativeQueue.length > 0) {
@@ -94,13 +109,18 @@ export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
           const rawItems = Array.isArray(sale.items) && sale.items.length > 0
             ? sale.items
             : (Array.isArray(sale.cart) && sale.cart.length > 0 ? sale.cart : []);
-          const normalizedItems = rawItems.map((c: any) => {
+          const normalizedItems = rawItems.map((c: any, idx: number) => {
             const qty = Number(c.qty ?? c.quantity ?? 1);
             const unitPrice = Number(c.priceAtSale ?? c.sellingPrice ?? c.price ?? c.unitPrice ?? 0);
             const lineTotal = Number((c.total_price ?? (unitPrice * qty)).toFixed(3));
+            const prodId = c.productId || c.id;
+            const rawId = c.id ? String(c.id).trim() : '';
+            const safeItemId = (!rawId || (prodId && rawId === String(prodId)))
+              ? `si_${sale.id}_${idx}`
+              : rawId;
             return {
-              id: c.id || `si_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-              productId: c.productId || c.id,
+              id: safeItemId,
+              productId: prodId,
               name: c.name || c.productName || 'Item',
               productName: c.name || c.productName || 'Item',
               barcode: c.barcode || c.productId || c.id,
@@ -124,27 +144,79 @@ export const pushOfflineSales = async (_masterIp?: string): Promise<number> => {
           };
         });
 
-        const response = await fetch(targetUrl, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(normalizedSales)
-        });
-
-        if (response.ok) {
+        const pushRes = await postSalesBatchResilient(normalizedSales);
+        if (pushRes.ok) {
           const ids = nativeQueue.map((s: any) => s.id).filter(Boolean);
           if (ids.length > 0) {
             await markOfflineSalesSynced(ids);
           }
           totalSynced += nativeQueue.length;
+          logTerminalAction({
+            eventType: 'OFFLINE_QUEUE_SYNC_OK',
+            actionLabel: `Synced ${nativeQueue.length} offline bills`,
+            status: 'SUCCESS',
+            details: { count: nativeQueue.length, ids }
+          });
+        } else {
+          remainingPending = true;
+          lastSyncErr = pushRes.error || 'Sync failed';
+          logTerminalAction({
+            eventType: 'OFFLINE_QUEUE_SYNC_FAILED',
+            actionLabel: `Offline sync failed (${nativeQueue.length} bills)`,
+            status: 'ERROR',
+            details: { count: nativeQueue.length, error: lastSyncErr }
+          });
         }
       }
-    } catch {
-      // Silently continue
+    } catch (e: any) {
+      remainingPending = true;
+      lastSyncErr = e?.message || 'Queue read error';
+    }
+
+    if (totalSynced > 0) {
+      consecutiveFailures = 0;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pos-outbox-flushed', { detail: { totalSynced } }));
+      }
+    } else if (remainingPending) {
+      consecutiveFailures++;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pos-outbox-sync-failed', {
+          detail: { failures: consecutiveFailures, reason: lastSyncErr }
+        }));
+      }
     }
 
     return totalSynced;
   } catch (error) {
-    console.error("Background sync failed:", error);
-    return 0; // Silently fail and try again next loop
+    consecutiveFailures++;
+    console.error('Background sync failed:', error);
+    return 0;
+  } finally {
+    isFlushing = false;
   }
+};
+
+/**
+ * Schedules a non-blocking background flush immediately upon checkout enqueue,
+ * retrying automatically with bounded backoff (2s -> 5s -> 15s -> 30s) if network is busy.
+ */
+export const scheduleOutboxFlush = (delayMs: number = 0): void => {
+  if (typeof window === 'undefined') return;
+  if (flushTimer) clearTimeout(flushTimer);
+
+  flushTimer = setTimeout(async () => {
+    flushTimer = null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    await pushOfflineSales();
+    // If items remain unsynced after an attempt, back off cleanly
+    const stillPending = await getOfflineSales().catch(() => []);
+    if (stillPending && stillPending.length > 0) {
+      const retryDelays = [2000, 5000, 15000, 30000];
+      const nextDelay = retryDelays[Math.min(consecutiveFailures, retryDelays.length - 1)];
+      scheduleOutboxFlush(nextDelay);
+    }
+  }, Math.max(0, delayMs));
 };

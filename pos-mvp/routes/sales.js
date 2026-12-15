@@ -3,16 +3,24 @@ import { SalesService, SalesRepository } from '../modules/sales/index.js';
 import { KhataService } from '../modules/khata/index.js';
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
-import { db } from '../db.js';
+import { db, recordStockMovement } from '../db.js';
 import { managerAuth, isManagerAuthorized } from '../middleware/auth.js';
-import { generateNextInvoiceNumber } from '../services/invoiceSequence.js';
+import {
+  generateNextInvoiceNumber,
+  extractInvoiceSeq,
+  advanceInvoiceSequenceAtLeast
+} from '../services/invoiceSequence.js';
 import { ensureRegionalIso, getRegionalIsoString, getRegionalDayRange } from '../utils/time.js';
 import { mirrorSaleToCloud, mirrorCustomerToCloud, mirrorLedgerEntryToCloud, recordOutboxEvent } from '../services/cloudSync.js';
-import { broadcastTransactionEvent } from '../services/pushNotificationService.js';
+import { broadcastTransactionEvent, broadcastMessSplitNotification } from '../services/pushNotificationService.js';
+import { raceTimeout } from '../services/realtimeStream.js';
 import { TimeTravelService } from '../services/timeTravel.js';
 import { IdempotencyService } from '../services/idempotency.js';
 import { l1ProductCache } from '../services/l1ProductCache.js';
 import { DeadlockResolver } from '../services/deadlockResolver.js';
+import { calcLineItem, calcMessSplit, toFils, fromFils, roundBhd } from '../utils/posMath.js';
+import { checkDueEnforcementForCustomer, recordKhataChargeCycle, recordKhataPaymentCycles } from '../services/khataDueSyncService.js';
+import { notifyRealtimeSale } from '../services/controlRealtimeUplink.js';
 
 export default async function salesRoutes(fastify, options) {
 
@@ -86,12 +94,15 @@ export default async function salesRoutes(fastify, options) {
         const invoiceNo = providedInvoiceNo || `INV-${Date.now()}`;
         const total = Number(sale.total || sale.totalAmount || 0);
         const subtotal = Number(sale.subtotal || total);
+        const explicitVat = sale.totalVat ?? sale.vatTotal ?? sale.vat;
+        const resolvedVat = explicitVat !== undefined && explicitVat !== null && !isNaN(Number(explicitVat))
+          ? Number(Number(explicitVat).toFixed(3))
+          : (total > subtotal ? Number((total - subtotal).toFixed(3)) : 0);
 
         // Process line items AND deduct master inventory
         const items = (Array.isArray(sale.items) && sale.items.length > 0)
           ? sale.items
           : (Array.isArray(sale.cart) && sale.cart.length > 0 ? sale.cart : []);
-
 
         const paymentType = sale.paymentType || sale.payment_type || 'CASH';
         const status = sale.status || 'COMPLETED';
@@ -114,14 +125,20 @@ export default async function salesRoutes(fastify, options) {
         const shiftId = sale.shiftId || sale.shift_id || null;
         const terminalId = sale.terminalId || sale.terminal_id || 'T1';
         const storeId = sale.storeId || sale.store_id || 'store_askar_01';
+        const tenantId = (sale.tenantId && sale.tenantId !== 'tenant_1') ? String(sale.tenantId) : 'tenant_askar_01';
+        const invoiceSeq = extractInvoiceSeq(invoiceNo, sale.invoiceSeq || sale.sequence || 0);
 
-        // Insert the main receipt header
+        // Insert the main receipt header with full financial, tenant, and sequence fields
         await transaction.execute({
-          sql: `INSERT INTO Sale (id, invoiceNo, total, subtotal, paymentType, status, syncStatus, customerId, employeeId, shiftId, createdAt, terminalId, storeId) 
-                VALUES (?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?)
+          sql: `INSERT INTO Sale (id, tenantId, invoiceNo, invoiceSeq, total, totalAmount, subtotal, totalVat, vatTotal, paymentType, status, syncStatus, customerId, employeeId, shiftId, createdAt, terminalId, storeId) 
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO NOTHING`,
-          args: [sale.id, invoiceNo, total, subtotal, paymentType, status, customerId, employeeId, shiftId, createdAt, terminalId, storeId]
+          args: [sale.id, tenantId, invoiceNo, invoiceSeq, total, total, subtotal, resolvedVat, resolvedVat, paymentType, status, customerId, employeeId, shiftId, createdAt, terminalId, storeId]
         });
+
+        if (invoiceSeq > 0) {
+          await advanceInvoiceSequenceAtLeast(invoiceSeq, terminalId, transaction).catch(() => {});
+        }
 
         // Record Khata ledger and update customer balance if offline credit transaction
         const isCreditSale =
@@ -163,10 +180,19 @@ export default async function salesRoutes(fastify, options) {
                 groupName = gRes.rows[0].group_name || groupName;
               }
               const mRes = await transaction.execute({
-                sql: `SELECT DISTINCT c.id, c.name FROM Customer c
-                      LEFT JOIN MessMember mm ON mm.customer_id = c.id
-                      WHERE (c.mess_id = ? OR mm.mess_id = ?) AND (c.is_active = 1 OR c.is_active IS NULL)`,
-                args: [targetMessId, targetMessId]
+                sql: `SELECT DISTINCT c.id, c.name
+                      FROM Customer c
+                      JOIN MessMember mm ON c.id = mm.customer_id
+                      WHERE mm.mess_id = ? AND mm.is_active = 1
+                        AND (c.is_active = 1 OR c.is_active IS NULL)
+                      UNION
+                      SELECT c.id, c.name
+                      FROM Customer c
+                      WHERE c.mess_id = ?
+                        AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ? AND is_active = 1)
+                        AND NOT EXISTS (SELECT 1 FROM MessMember WHERE mess_id = ? AND customer_id = c.id AND is_active = 0)
+                        AND (c.is_active = 1 OR c.is_active IS NULL)`,
+                args: [targetMessId, targetMessId, targetMessId, targetMessId]
               });
               memberRows = mRes.rows || [];
             } catch {}
@@ -174,13 +200,12 @@ export default async function salesRoutes(fastify, options) {
 
           memberRows = DeadlockResolver.sortMembersDeterministically(memberRows);
           if (memberRows.length > 0) {
-            const splitAmount = parseFloat((total / memberRows.length).toFixed(3));
-            const remainder = parseFloat((total - (splitAmount * memberRows.length)).toFixed(3));
+            const splitResult = calcMessSplit(total, memberRows.length);
             const shopperTag = sale.shopperName ? ` (Shopper: ${sale.shopperName})` : '';
 
             for (let i = 0; i < memberRows.length; i++) {
               const member = memberRows[i];
-              const memberCharge = parseFloat((i === 0 ? splitAmount + remainder : splitAmount).toFixed(3));
+              const memberCharge = splitResult.memberShares[i];
               const ledgerId = `khata_${invoiceNo.replace(/[^a-zA-Z0-9_-]/g, '_')}_${member.id}`;
               const ledgerRef = `Mess Split: ${groupName} (${memberRows.length} members)${shopperTag} - ${invoiceNo}`;
 
@@ -255,9 +280,14 @@ export default async function salesRoutes(fastify, options) {
           affectedCustomerIds.add(customerId);
         }
 
-        for (const item of items) {
-          const itemId = item.id || crypto.randomUUID();
+        for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+          const item = items[itemIdx];
           const prodId = item.productId || item.product_id || item.id;
+          // Never reuse Product.id as SaleItem.id — guarantees idempotency without hijacking prior bills
+          const rawItemId = item.id ? String(item.id).trim() : '';
+          const itemId = (!rawItemId || (prodId && rawItemId === String(prodId)))
+            ? `si_${sale.id}_${itemIdx}`
+            : rawItemId;
           const qty = Number(item.qty ?? item.quantity ?? 1);
           let price = Number(item.priceAtSale ?? item.sellingPrice ?? item.price ?? item.unitPrice ?? 0);
 
@@ -274,9 +304,10 @@ export default async function salesRoutes(fastify, options) {
             } catch {}
           }
 
-          const totalPrice = Number((item.total_price ?? (qty * price)).toFixed(3));
           const vatRate = item.vatRateAtSale !== undefined ? Number(item.vatRateAtSale) : (item.vatRate !== undefined ? Number(item.vatRate) : 10.0);
-          const vatAmount = Number((item.vatAmount ?? (vatRate === 10 ? (totalPrice - (totalPrice / 1.10)) : 0)).toFixed(3));
+          const lineCalc = calcLineItem(price, qty, vatRate);
+          const totalPrice = Number((item.total_price ?? lineCalc.grossTotal).toFixed(3));
+          const vatAmount = Number((item.vatAmount ?? lineCalc.vatAmount).toFixed(3));
           const costPrice = Number(item.costAtSale ?? item.unitCost ?? item.purchasePrice ?? 0);
 
           // Auto-register missing product from offline sales to satisfy Foreign Key constraint
@@ -317,14 +348,37 @@ export default async function salesRoutes(fastify, options) {
             args: [itemId, sale.id, prodId, qty, price, costPrice, vatRate, vatAmount, totalPrice]
           });
 
-          // Actively deduct stock from the Master database
+          // Actively deduct stock from the Master database & record immutable StockMovement
           if (prodId) {
+            const pStockRes = await transaction.execute({
+              sql: `SELECT id, stockQuantity, tenantId FROM Product WHERE id = ? OR barcode = ? LIMIT 1`,
+              args: [prodId, prodId]
+            });
+            const pStockRow = pStockRes.rows?.[0];
+            const beforeQty = Number(pStockRow?.stockQuantity ?? 0);
+            const afterQty = Math.max(0, Number((beforeQty - qty).toFixed(3)));
             await transaction.execute({
               sql: `UPDATE Product 
                     SET stockQuantity = MAX(0, stockQuantity - ?) 
                     WHERE id = ? OR barcode = ?`,
               args: [qty, prodId, prodId]
             });
+            if (pStockRow?.id) {
+              await recordStockMovement(transaction, {
+                tenantId: pStockRow.tenantId || sale.tenantId || 'tenant_askar_01',
+                storeId,
+                productId: pStockRow.id,
+                deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+                balanceBefore: beforeQty,
+                balanceAfter: afterQty,
+                reasonCode: 'SALE',
+                refType: 'SALE',
+                refId: sale.id,
+                actorId: employeeId || 'cashier',
+                terminalId,
+                createdAt
+              });
+            }
           }
         }
         processedCount++;
@@ -373,7 +427,17 @@ export default async function salesRoutes(fastify, options) {
 
       // Asynchronously mirror synced sales to Turso Cloud (Zero-SPOF)
       for (const s of salesToSync) {
-        if (s?.id) mirrorSaleToCloud(s.id).catch(() => {});
+        if (s?.id) {
+          mirrorSaleToCloud(s.id).catch(() => {});
+          notifyRealtimeSale({
+            saleId: s.id,
+            invoiceNo: s.invoiceNo || s.id,
+            amount: Number(s.totalAmount ?? s.total ?? 0),
+            paymentType: s.paymentType || 'CASH',
+            customerId: s.customerId || null,
+            itemCount: Array.isArray(s.items) ? s.items.length : 0
+          });
+        }
       }
 
       // Broadcast to active Fastify WebSocket clients
@@ -440,9 +504,23 @@ export default async function salesRoutes(fastify, options) {
   // 2b. Query durable highest invoice sequence for gapless NBR Article 53 compliance
   fastify.get('/api/sales/max-seq', async (request, reply) => {
     try {
-      const result = await db.execute("SELECT MAX(invoiceSeq) as maxSeq FROM Sale");
-      const maxSeq = result.rows[0]?.maxSeq ? Number(result.rows[0].maxSeq) : 0;
-      return { success: true, maxSeq };
+      const rawPrefix = String(request.query?.prefix || request.query?.terminal || 'T1')
+        .trim()
+        .replace(/[^A-Za-z0-9]/g, '')
+        .toUpperCase() || 'T1';
+      const [saleRes, seqRes] = await Promise.all([
+        db.execute({
+          sql: 'SELECT MAX(invoiceSeq) as maxSeq FROM Sale WHERE invoiceNo LIKE ?',
+          args: [`INV-${rawPrefix}-%`]
+        }),
+        db.execute({
+          sql: 'SELECT current_seq as curSeq FROM InvoiceSequence WHERE name = ? LIMIT 1',
+          args: [`Sale_${rawPrefix}`]
+        })
+      ]);
+      const saleMax = saleRes.rows[0]?.maxSeq ? Number(saleRes.rows[0].maxSeq) : 0;
+      const tableMax = seqRes.rows[0]?.curSeq ? Number(seqRes.rows[0].curSeq) : 0;
+      return { success: true, maxSeq: Math.max(saleMax, tableMax) };
     } catch (e) {
       return { success: false, maxSeq: 0 };
     }
@@ -454,13 +532,11 @@ export default async function salesRoutes(fastify, options) {
     const cleanInv = String(invoiceNo || '').trim();
 
     try {
-      let sale = await db.orm.Sale.where({ invoiceNo: cleanInv }).all().first();
-      if (!sale) {
-        const allSales = await db.orm.Sale.all();
-        sale = allSales.find(
-          (s) => (s.invoiceNo && s.invoiceNo.toLowerCase() === cleanInv.toLowerCase()) || s.id === cleanInv
-        );
-      }
+      const exactSaleRes = await db.execute({
+        sql: `SELECT * FROM Sale WHERE invoiceNo = ? COLLATE NOCASE OR id = ? LIMIT 1`,
+        args: [cleanInv, cleanInv]
+      });
+      let sale = exactSaleRes.rows?.[0] || null;
 
       if (!sale) {
         // Fallback: check KhataLedger for ledger-recorded charges/bills
@@ -479,8 +555,9 @@ export default async function salesRoutes(fastify, options) {
             customer = await db.orm.Customer.where({ id: ledgerRow.customerId }).all().first();
           }
           const totalAmt = Math.abs(Number(ledgerRow.group_total || ledgerRow.amount || 0));
-          const subtotalAmt = Math.round((totalAmt / 1.1) * 1000) / 1000;
-          const vatAmt = Math.round((totalAmt - subtotalAmt) * 1000) / 1000;
+          const lineCalc = calcLineItem(totalAmt, 1, 10);
+          const subtotalAmt = lineCalc.netAmount;
+          const vatAmt = lineCalc.vatAmount;
           return {
             success: true,
             sale: {
@@ -523,10 +600,20 @@ export default async function salesRoutes(fastify, options) {
         }
       }
 
-      // Fetch line items for this sale
+      // Fetch line items for this sale + only referenced products via batched IN (...) lookup
       const allSaleItems = await db.orm.SaleItem.where({ saleId: sale.id }).all();
-      const allProducts = await db.orm.Product.all();
-      const prodMap = new Map(allProducts.map((p) => [p.id, p]));
+      const prodIds = [...new Set(allSaleItems.map((it) => it.productId).filter(Boolean))];
+      const prodMap = new Map();
+      if (prodIds.length > 0) {
+        const placeholders = prodIds.map(() => '?').join(',');
+        const prodRes = await db.execute({
+          sql: `SELECT id, name, barcode, sellingPrice, purchasePrice, unitCost FROM Product WHERE id IN (${placeholders})`,
+          args: prodIds
+        });
+        for (const p of prodRes.rows || []) {
+          prodMap.set(p.id, p);
+        }
+      }
 
       let items = allSaleItems.map((item) => {
         const prod = prodMap.get(item.productId);
@@ -652,12 +739,14 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     });
   }
 
-  // Register in-flight tap promise so concurrent roommate taps can join
+  // Register in-flight tap promise so concurrent roommate taps can join cleanly
   let resolveTap, rejectTap;
+  let tapSettled = false;
   const checkoutPromise = new Promise((res, rej) => {
     resolveTap = res;
     rejectTap = rej;
   });
+  checkoutPromise.catch(() => {});
   DeadlockResolver.registerInFlightTap(cartSig, checkoutPromise);
 
   try {
@@ -666,7 +755,7 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     let memberRows = [];
 
     try {
-      const gRes = await db.execute({ sql: `SELECT id, group_name FROM MessGroup WHERE id = ? LIMIT 1`, args: [messId] });
+      const gRes = await db.execute({ sql: `SELECT id, group_name FROM MessGroup WHERE id = ? AND id NOT IN (SELECT id FROM DisbandedMessGroup) LIMIT 1`, args: [messId] });
       group = (gRes.rows && gRes.rows.length > 0) ? gRes.rows[0] : null;
       if (group) {
         const mRes = await db.execute({
@@ -715,6 +804,25 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       }
     }
 
+    // 1.5b. Due-Date Hard Freeze Policy Check (when ENFORCED)
+    const mgrAuth = await isManagerAuthorized(request);
+    const dueBlockedMembers = [];
+    for (const member of memberRows) {
+      const dueRes = await checkDueEnforcementForCustomer(member.id, db, { managerOverride: mgrAuth.authorized });
+      if (!dueRes.allowed) {
+        dueBlockedMembers.push({ id: member.id, name: member.name, error: dueRes.error, overdueBhd: dueRes.overdueBhd });
+      }
+    }
+    if (dueBlockedMembers.length > 0) {
+      return reply.status(400).send({
+        success: false,
+        code: 'KHATA_OVERDUE_HARD_FROZEN',
+        error: dueBlockedMembers.map((m) => `${m.name}: ${m.error}`).join('; '),
+        dueBlockedMembers,
+        requiresManagerPin: true
+      });
+    }
+
     // 2. Mathematical equal split (formatted to 3 decimal places for Bahraini Dinars)
     const splitAmount = parseFloat((finalTotal / memberRows.length).toFixed(3));
     const remainder = parseFloat((finalTotal - (splitAmount * memberRows.length)).toFixed(3));
@@ -742,7 +850,6 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     }
 
     if (exceededMembers.length > 0) {
-      const mgrAuth = await isManagerAuthorized(request);
       if (!mgrAuth.authorized) {
         return reply.status(400).send({
           success: false,
@@ -800,6 +907,17 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     const memberSplits = [];
     let verifiedInvoiceNo = finalInv;
 
+    // Snapshot pre-sale stock for immutable StockMovement audit
+    const messStockBeforeMap = new Map();
+    const messProdIds = [...new Set(lineItems.map(li => li.productId).filter(id => id && id !== 'prod_quick'))];
+    if (messProdIds.length > 0) {
+      try {
+        const ph = messProdIds.map(() => '?').join(',');
+        const sRes = await db.execute({ sql: `SELECT id, stockQuantity FROM Product WHERE id IN (${ph})`, args: messProdIds });
+        for (const r of sRes.rows || []) messStockBeforeMap.set(String(r.id), Number(r.stockQuantity || 0));
+      } catch {}
+    }
+
     const saleResult = await SaleRepository.createSale({
       id: saleId,
       invoiceNo: finalInv,
@@ -813,6 +931,27 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
       paymentType: 'MESS_KHATA',
       createdAt: getRegionalIsoString()
     }, lineItems);
+
+    for (const li of lineItems) {
+      if (li.productId && li.productId !== 'prod_quick' && messStockBeforeMap.has(String(li.productId))) {
+        const beforeQty = messStockBeforeMap.get(String(li.productId));
+        const afterQty = Math.max(0, Number((beforeQty - Number(li.quantity || 0)).toFixed(3)));
+        messStockBeforeMap.set(String(li.productId), afterQty);
+        await recordStockMovement(db, {
+          tenantId: 'tenant_askar_01',
+          storeId,
+          productId: li.productId,
+          deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+          balanceBefore: beforeQty,
+          balanceAfter: afterQty,
+          reasonCode: 'SALE',
+          refType: 'MESS_SALE',
+          refId: saleResult.id,
+          actorId: cashierName || shopperName || 'cashier',
+          createdAt: saleResult.createdAt
+        }).catch(() => {});
+      }
+    }
 
     verifiedInvoiceNo = saleResult.invoiceNo || finalInv;
     const shopperTag = shopperName ? ` (Shopper: ${shopperName})` : '';
@@ -864,28 +1003,63 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
 
     if (statements.length > 0) {
       await db.batch(statements);
-      // Asynchronously mirror sale and mess split ledger entries to Turso Cloud (Zero-SPOF)
-      mirrorSaleToCloud(saleId).catch(() => {});
+      // Sync Mess group cycle obligations cleanly into KhataBillingCycle / KhataRiskSnapshot
+      for (const split of memberSplits) {
+        await recordKhataChargeCycle({
+          customerId: split.id,
+          amount: split.amount,
+          subledgerType: 'MESS',
+          messId,
+          referenceDate: nowIso,
+          executor: db
+        }).catch(() => {});
+      }
+      // Ordered non-blocking sync: Mirror Mess sale & splits to Turso Cloud FIRST (up to 1.5s wait), THEN push notifications with updated balances
+      setImmediate(async () => {
+        await raceTimeout(mirrorSaleToCloud(saleId), 1500);
+        try {
+          for (const split of memberSplits) {
+            try {
+              const bRes = await db.execute({ sql: `SELECT balance FROM Customer WHERE id = ? LIMIT 1`, args: [split.id] });
+              if (bRes.rows && bRes.rows[0]) split.newBalance = Number(bRes.rows[0].balance || 0);
+            } catch {}
+          }
+          broadcastTransactionEvent({
+            txType: 'SALE',
+            title: `Mess Sale Completed • Inv #${verifiedInvoiceNo}`,
+            message: `${Number(finalTotal).toFixed(3)} BHD split among ${memberRows.length} members (${group.group_name})`,
+            amount: finalTotal,
+            invoiceNo: verifiedInvoiceNo,
+            reference: verifiedInvoiceNo,
+            paymentMethod: 'MESS_KHATA',
+            metadata: {
+              saleId,
+              messId,
+              groupName: group.group_name,
+              memberCount: memberRows.length
+            }
+          });
+          broadcastMessSplitNotification({
+            saleId,
+            invoiceNo: verifiedInvoiceNo,
+            messId,
+            messName: group.group_name,
+            totalAmount: finalTotal,
+            memberRows: memberSplits,
+            itemCount: Array.isArray(lineItems) ? lineItems.length : 0
+          });
+        } catch (_) {}
+      });
     }
 
-    // Trigger PWA Push Notification for Mess Sale
-    try {
-      broadcastTransactionEvent({
-        txType: 'SALE',
-        title: `Mess Sale Completed • Inv #${verifiedInvoiceNo}`,
-        message: `${Number(finalTotal).toFixed(3)} BHD split among ${memberRows.length} members (${group.group_name})`,
-        amount: finalTotal,
-        invoiceNo: verifiedInvoiceNo,
-        reference: verifiedInvoiceNo,
-        paymentMethod: 'MESS_KHATA',
-        metadata: {
-          saleId,
-          messId,
-          groupName: group.group_name,
-          memberCount: memberRows.length
-        }
-      });
-    } catch (_) {}
+    notifyRealtimeSale({
+      saleId,
+      invoiceNo: verifiedInvoiceNo,
+      amount: finalTotal,
+      paymentType: 'MESS_KHATA',
+      itemCount: Array.isArray(lineItems) ? lineItems.length : 0,
+      cashierName: group.group_name
+    });
 
     const responsePayload = {
       success: true,
@@ -902,17 +1076,23 @@ fastify.post('/api/sales/mess-checkout', async (request, reply) => {
     };
 
     // Engine 7: Record completed tap in registry and resolve promise
+    tapSettled = true;
     DeadlockResolver.recordCompletedTap(cartSig, responsePayload);
     resolveTap(responsePayload);
 
     return reply.send(responsePayload);
   } catch (err) {
+    tapSettled = true;
     DeadlockResolver.clearTap(cartSig);
     if (rejectTap) rejectTap(err);
     fastify.log.error(err);
     const status = err.statusCode || 500;
     return reply.status(status).send({ success: false, error: err.message || 'Mess checkout failed' });
   } finally {
+    if (!tapSettled) {
+      DeadlockResolver.clearTap(cartSig);
+      if (rejectTap) rejectTap(new Error('Mess checkout exited early'));
+    }
     if (lockResult && lockResult.release) {
       lockResult.release();
     }
@@ -1156,17 +1336,30 @@ const handleCheckout = async (request, reply) => {
     const isCreditSale = ['CREDIT', 'NFC_CREDIT'].includes(paymentType);
     if (isCreditSale && customerId) {
       const custRes = await db.execute({
-        sql: `SELECT id, name, balance, credit_limit, is_active FROM Customer WHERE id = ? LIMIT 1`,
+        sql: `SELECT id, name, balance, credit_limit, is_active, COALESCE(is_frozen, 0) as is_frozen FROM Customer WHERE id = ? LIMIT 1`,
         args: [customerId]
       });
       const targetCustomer = custRes.rows?.[0];
       if (targetCustomer) {
         // Freeze check
-        if (targetCustomer.is_active === 0 || targetCustomer.is_active === false || String(targetCustomer.is_active) === '0') {
+        if (targetCustomer.is_frozen === 1 || Number(targetCustomer.is_frozen) === 1 || targetCustomer.is_active === 0 || targetCustomer.is_active === false || String(targetCustomer.is_active) === '0') {
           return reply.status(400).send({
             success: false,
             code: 'ACCOUNT_FROZEN',
             error: `Cannot complete credit sale: Customer "${targetCustomer.name}" account is frozen (Lost/Stolen Card Protection).`
+          });
+        }
+
+        // Due-date policy hard-freeze check (only blocks when ENFORCED and not Manager overridden)
+        const dueCheck = await checkDueEnforcementForCustomer(customerId, db, { managerOverride: isManagerAuthorizedFlag });
+        if (!dueCheck.allowed) {
+          return reply.status(400).send({
+            success: false,
+            code: dueCheck.code,
+            error: dueCheck.error,
+            overdueBhd: dueCheck.overdueBhd,
+            nextDueDate: dueCheck.nextDueDate,
+            requiresManagerPin: true
           });
         }
 
@@ -1217,43 +1410,89 @@ const handleCheckout = async (request, reply) => {
       createdAt: getRegionalIsoString(),
     };
 
+    // Snapshot pre-checkout stock for immutable StockMovement audit
+    const checkoutStockBeforeMap = new Map();
+    const checkoutProdIds = [...new Set(lineItems.map(li => li.productId).filter(id => id && id !== 'prod_quick'))];
+    if (checkoutProdIds.length > 0) {
+      try {
+        const ph = checkoutProdIds.map(() => '?').join(',');
+        const sRes = await db.execute({ sql: `SELECT id, stockQuantity FROM Product WHERE id IN (${ph})`, args: checkoutProdIds });
+        for (const r of sRes.rows || []) checkoutStockBeforeMap.set(String(r.id), Number(r.stockQuantity || 0));
+      } catch {}
+    }
+
     const result = await SaleRepository.createSale(saleData, lineItems);
 
-    // 0. Trigger Centralized PWA Push Notification for Completed Sale
-    try {
-      let custName = null;
-      if (saleData.customerId) {
-        try {
-          const cRes = await db.execute({
-            sql: 'SELECT name FROM Customer WHERE id = ? LIMIT 1',
-            args: [saleData.customerId]
-          });
-          if (cRes.rows && cRes.rows.length > 0) {
-            custName = cRes.rows[0].name;
-          }
-        } catch {}
+    for (const li of lineItems) {
+      if (li.productId && li.productId !== 'prod_quick' && checkoutStockBeforeMap.has(String(li.productId))) {
+        const beforeQty = checkoutStockBeforeMap.get(String(li.productId));
+        const afterQty = Math.max(0, Number((beforeQty - Number(li.quantity || 0)).toFixed(3)));
+        checkoutStockBeforeMap.set(String(li.productId), afterQty);
+        await recordStockMovement(db, {
+          tenantId: 'tenant_askar_01',
+          storeId: saleData.storeId,
+          productId: li.productId,
+          deltaQty: Number((afterQty - beforeQty).toFixed(3)),
+          balanceBefore: beforeQty,
+          balanceAfter: afterQty,
+          reasonCode: 'SALE',
+          refType: 'SALE',
+          refId: result.id,
+          actorId: saleData.employeeId || 'cashier',
+          terminalId: saleData.terminalId,
+          createdAt: result.createdAt
+        }).catch(() => {});
       }
+    }
 
+    // 0. Ordered Cloud Mirror -> Notification & Real-Time Stream (Eliminates Push-Before-Cloud stale read race)
+    setImmediate(async () => {
+      await raceTimeout(mirrorSaleToCloud(result.id), 1500);
       if (saleData.customerId && Number(finalTotal) > 0) {
-        broadcastTransactionEvent({
-          txType: 'SALE',
-          title: custName ? `Layali Supermarket • Purchase Notice` : `Sale Completed • Inv #${result.invoiceNo || 'N/A'}`,
-          message: `${custName ? `${custName}: ` : ''}Purchased ${lineItems?.length || 1} items (${Number(finalTotal).toFixed(3)} BHD) via ${saleData.paymentType || 'CASH'}. Inv #${result.invoiceNo}`,
-          amount: finalTotal,
-          formattedAmount: `${Number(finalTotal).toFixed(3)} BHD`,
-          invoiceNo: result.invoiceNo,
-          reference: result.invoiceNo,
-          paymentMethod: saleData.paymentType || 'CASH',
-          customerId: saleData.customerId,
-          customerName: custName,
-          metadata: {
-            saleId: result.id,
+        try {
+          let custName = null;
+          let custBalance = null;
+          try {
+            const cRes = await db.execute({
+              sql: 'SELECT name, balance FROM Customer WHERE id = ? LIMIT 1',
+              args: [saleData.customerId]
+            });
+            if (cRes.rows && cRes.rows.length > 0) {
+              custName = cRes.rows[0].name;
+              custBalance = cRes.rows[0].balance !== undefined ? Number(cRes.rows[0].balance) : null;
+            }
+          } catch {}
+
+          broadcastTransactionEvent({
+            txType: 'SALE',
+            title: custName ? `Layali Supermarket • Purchase Notice` : `Sale Completed • Inv #${result.invoiceNo || 'N/A'}`,
+            message: `${custName ? `${custName}: ` : ''}Purchased ${lineItems?.length || 1} items (${Number(finalTotal).toFixed(3)} BHD) via ${saleData.paymentType || 'CASH'}. Inv #${result.invoiceNo}`,
+            amount: finalTotal,
+            newBalance: custBalance,
+            formattedAmount: `${Number(finalTotal).toFixed(3)} BHD`,
+            invoiceNo: result.invoiceNo,
+            reference: result.invoiceNo,
+            paymentMethod: saleData.paymentType || 'CASH',
             customerId: saleData.customerId,
-            itemCount: lineItems?.length || 0
-          }
-        });
+            customerName: custName,
+            metadata: {
+              saleId: result.id,
+              customerId: saleData.customerId,
+              itemCount: lineItems?.length || 0
+            }
+          });
+        } catch (_) {}
       }
-    } catch (_) {}
+    });
+
+    notifyRealtimeSale({
+      saleId: result.id,
+      invoiceNo: result.invoiceNo,
+      amount: finalTotal,
+      paymentType: saleData.paymentType || 'CASH',
+      customerId: saleData.customerId || null,
+      itemCount: lineItems?.length || 0
+    });
 
     // 1. Broadcast SALE_COMPLETED to all active Fastify WebSocket clients (Manager Dashboard, secondary POS)
     if (fastify.websocketServer?.clients) {
@@ -1289,10 +1528,7 @@ const handleCheckout = async (request, reply) => {
       }
     }
 
-    // 3. Asynchronous background mirror to Turso Cloud (Zero-SPOF, non-blocking)
-    mirrorSaleToCloud(result.id).catch((err) => {
-      fastify.log.warn(`[CloudSync] Mirror sale deferred: ${err.message}`);
-    });
+    // 3. Real-Time Cloud Sync handled atomically inside step 0 ordered setImmediate above
 
     const responsePayload = {
       success: true,
@@ -1360,9 +1596,23 @@ const handleRefundSale = async (request, reply) => {
         throw new Error(`Invoice #${cleanInv} not found in database.`);
       }
 
-      // 2. Calculate refund amount & validate items
+      // 2. Pre-fetch all returned products in one batched IN (...) query (eliminates N+1 inside TX)
+      const uniqueProdIds = [...new Set(items.map((it) => it.productId).filter(Boolean))];
+      const refundProdMap = new Map();
+      if (uniqueProdIds.length > 0) {
+        const ph = uniqueProdIds.map(() => '?').join(',');
+        const pRes = await tx.execute({
+          sql: `SELECT id, name, purchasePrice, unitCost, stockQuantity, tenantId FROM Product WHERE id IN (${ph})`,
+          args: uniqueProdIds
+        });
+        for (const p of pRes.rows || []) {
+          refundProdMap.set(p.id, p);
+        }
+      }
+
       let totalRefundAmount = 0;
       const processedItems = [];
+      const restockByProduct = new Map();
 
       for (const item of items) {
         const qty = Math.max(1, parseInt(item.quantity) || 1);
@@ -1382,12 +1632,10 @@ const handleRefundSale = async (request, reply) => {
           isDamaged,
         });
 
-        // 3. Stock routing: Restock OR route to WastageLog
-        const prod = await tx.orm.Product.where({ id: item.productId }).all().first();
+        const prod = refundProdMap.get(item.productId) || null;
         const wholesaleCost = Number(prod?.purchasePrice || prod?.unitCost || 0);
 
         if (isDamaged) {
-          // Routed to WastageLog (spoilage loss registered, not added to shelf stock)
           await tx.orm.WastageLog.create({
             id: crypto.randomUUID(),
             tenantId: sale.tenantId || 'tenant_1',
@@ -1400,19 +1648,35 @@ const handleRefundSale = async (request, reply) => {
             loggedBy: processedBy || 'Cashier Return',
             createdAt: new Date(),
           });
-        } else {
-          // Routed back to physical stock (Atomic relative update)
-          if (prod) {
-            await tx.execute({
-              sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = datetime('now') WHERE id = ?`,
-              args: [qty, prod.id]
-            });
-          }
+        } else if (prod) {
+          restockByProduct.set(prod.id, (restockByProduct.get(prod.id) || 0) + qty);
         }
       }
 
-      totalRefundAmount = Number(totalRefundAmount.toFixed(3));
       const refundId = crypto.randomUUID();
+      for (const [prodId, restockQty] of restockByProduct.entries()) {
+        const prodRow = refundProdMap.get(prodId);
+        const beforeQty = Number(prodRow?.stockQuantity ?? 0);
+        const afterQty = Number((beforeQty + restockQty).toFixed(3));
+        await tx.execute({
+          sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = datetime('now') WHERE id = ?`,
+          args: [restockQty, prodId]
+        });
+        await recordStockMovement(tx, {
+          tenantId: prodRow?.tenantId || sale.tenantId || 'tenant_1',
+          storeId: sale.storeId || null,
+          productId: prodId,
+          deltaQty: restockQty,
+          balanceBefore: beforeQty,
+          balanceAfter: afterQty,
+          reasonCode: 'REFUND',
+          refType: 'REFUND',
+          refId: refundId,
+          actorId: processedBy || 'Cashier'
+        });
+      }
+
+      totalRefundAmount = Number(totalRefundAmount.toFixed(3));
       const creditNoteNo = `CN-${String(sale.invoiceNo).replace(/^INV-?/i, '')}-${Date.now().toString().slice(-4)}`;
       const refundReason = reason || 'MISTAKE';
       const refundDest = destination || (sale.paymentType === 'CREDIT' ? 'KHATA_CREDIT' : 'CASH');
@@ -1448,6 +1712,7 @@ const handleRefundSale = async (request, reply) => {
       }
 
       // 6. Handle financial destination: Deduct from Day's Cash OR credit Khata account
+      const refundedMessMembers = [];
       if (refundDest === 'KHATA_CREDIT') {
         if (sale.paymentType === 'MESS_KHATA' || !sale.customerId) {
           // Check for linked KhataLedger members for this mess sale
@@ -1464,6 +1729,7 @@ const handleRefundSale = async (request, reply) => {
             for (let i = 0; i < originalMembers.length; i++) {
               const m = originalMembers[i];
               const mCredit = parseFloat((i === 0 ? splitRefund + refundRem : splitRefund).toFixed(3));
+              refundedMessMembers.push({ id: m.customerId, amount: mCredit });
               const refId = crypto.randomUUID();
               await tx.execute({
                 sql: `INSERT INTO KhataLedger (
@@ -1533,6 +1799,13 @@ const handleRefundSale = async (request, reply) => {
             sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = datetime('now') WHERE id = ?`,
             args: [sale.customerId, sale.customerId]
           });
+          await recordKhataPaymentCycles({
+            customerId: sale.customerId,
+            amount: totalRefundAmount,
+            subledgerType: 'PERSONAL',
+            referenceDate: nowIso,
+            executor: tx
+          }).catch(() => {});
         }
       } else {
         // Cash refund: deduct from drawer by logging cash payout expense
@@ -1553,6 +1826,7 @@ const handleRefundSale = async (request, reply) => {
         refundedAmount: totalRefundAmount,
         items: processedItems,
         sale,
+        refundedMessMembers,
         destination: refundDest,
         reason: refundReason,
       };
@@ -1561,26 +1835,58 @@ const handleRefundSale = async (request, reply) => {
     console.log(
       `↩️ Refund Processed: Invoice #${invoiceNo} -> Credit Note ${result.creditNoteNo} (BD ${result.refundedAmount}) via ${result.destination}`
     );
-        // Trigger PWA Push Notification for Processed Refund
-    try {
-      broadcastTransactionEvent({
-        txType: 'REFUND',
-        title: 'Refund Issued • Credit Note ' + (result.creditNoteNo || ''),
-        message: Number(result.refundedAmount || 0).toFixed(3) + ' BHD refunded for Inv #' + invoiceNo + ' via ' + result.destination,
-        amount: -result.refundedAmount,
-        invoiceNo: invoiceNo,
-        reference: result.creditNoteNo,
-        paymentMethod: result.destination,
-        metadata: {
-          destination: result.destination,
-          reason: result.reason
+    // Ordered Cloud Mirror FIRST -> APK & PWA Push Notification for Refund (Customer + Mess Members)
+    setImmediate(async () => {
+      if (result.sale?.id) {
+        await raceTimeout(mirrorSaleToCloud(result.sale.id), 1500);
+      }
+      try {
+        if (Array.isArray(result.refundedMessMembers) && result.refundedMessMembers.length > 0) {
+          for (const m of result.refundedMessMembers) {
+            let newBal = null;
+            try {
+              const bRes = await db.execute({ sql: `SELECT balance FROM Customer WHERE id = ? LIMIT 1`, args: [m.id] });
+              if (bRes.rows?.[0]) newBal = Number(bRes.rows[0].balance || 0);
+            } catch {}
+            broadcastTransactionEvent({
+              eventId: `REFUND_${result.creditNoteNo}_${m.id}`,
+              txType: 'REFUND_ISSUED',
+              amount: m.amount,
+              newBalance: newBal,
+              invoiceNo,
+              reference: result.creditNoteNo,
+              paymentMethod: result.destination,
+              customerId: m.id,
+              metadata: { destination: result.destination, reason: result.reason, creditNoteNo: result.creditNoteNo }
+            });
+          }
+        } else {
+          let newBal = null;
+          if (result.sale?.customerId) {
+            try {
+              const bRes = await db.execute({ sql: `SELECT balance FROM Customer WHERE id = ? LIMIT 1`, args: [result.sale.customerId] });
+              if (bRes.rows?.[0]) newBal = Number(bRes.rows[0].balance || 0);
+            } catch {}
+          }
+          broadcastTransactionEvent({
+            txType: 'REFUND_ISSUED',
+            title: 'Refund Issued • Credit Note ' + (result.creditNoteNo || ''),
+            message: Number(result.refundedAmount || 0).toFixed(3) + ' BHD refunded for Inv #' + invoiceNo + ' via ' + result.destination,
+            amount: result.refundedAmount,
+            newBalance: newBal,
+            invoiceNo,
+            reference: result.creditNoteNo,
+            paymentMethod: result.destination,
+            customerId: result.sale?.customerId || null,
+            metadata: {
+              destination: result.destination,
+              reason: result.reason,
+              creditNoteNo: result.creditNoteNo
+            }
+          });
         }
-      });
-    } catch (_) {}
-
-    if (result.sale?.id) {
-      mirrorSaleToCloud(result.sale.id).catch(() => {});
-    }
+      } catch (_) {}
+    });
     return {
       success: true,
       message: 'Refund processed, stock adjusted, and financial ledger updated.',
@@ -1593,14 +1899,16 @@ const handleRefundSale = async (request, reply) => {
 };
 
 fastify.post('/api/sales/refund', { preHandler: managerAuth }, handleRefundSale);
-fastify.post('/api/refund', { preHandler: managerAuth }, handleRefundSale);
 
-// 3. Fetch all refund history
-fastify.get('/api/sales/refunds', async () => {
+// 3. Fetch recent refund history (Indexed ORDER BY + LIMIT instead of Refund.all())
+fastify.get('/api/sales/refunds', async (request) => {
   try {
-    const allRefunds = await db.orm.Refund.all();
-    allRefunds.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    return { success: true, refunds: allRefunds };
+    const limit = Math.min(Math.max(parseInt(request.query?.limit, 10) || 200, 1), 1000);
+    const res = await db.execute({
+      sql: `SELECT * FROM Refund ORDER BY createdAt DESC LIMIT ?`,
+      args: [limit]
+    });
+    return { success: true, refunds: res.rows || [] };
   } catch (error) {
     return { success: false, refunds: [] };
   }
@@ -1644,6 +1952,7 @@ const handleGetTodaySales = async (req, reply) => {
               LIMIT ?
             )
             SELECT s.*, 
+                   c.name as customerName,
                    COALESCE(
                      json_group_array(
                        CASE WHEN i.id IS NOT NULL THEN
@@ -1670,6 +1979,7 @@ const handleGetTodaySales = async (req, reply) => {
                      ), '[]'
                    ) as items_json
             FROM recent_sales s
+            LEFT JOIN Customer c ON s.customerId = c.id
             LEFT JOIN SaleItem i ON s.id = i.saleId
             LEFT JOIN Product p ON p.id = i.productId
             LEFT JOIN Product p2 ON p2.barcode = i.productId AND p.id IS NULL
@@ -1702,7 +2012,6 @@ const handleGetTodaySales = async (req, reply) => {
   }
 };
 
-fastify.get('/sales/today', handleGetTodaySales);
 fastify.get('/api/sales/today', handleGetTodaySales);
 fastify.get('/api/sales/history', handleGetTodaySales);
 
@@ -1775,7 +2084,7 @@ const handleVoidSale = async (req, reply) => {
                 ledgerEntry.tenantId || 'tenant_1',
                 ledgerEntry.customerId,
                 revAmt,
-                entryAmt > 0 ? 'PAYMENT_IN' : 'CHARGE',
+                'VOID_REVERSAL',
                 `VOID Reversal: ${ledgerEntry.reference || cleanId}`,
                 revAmt,
                 ledgerEntry.customerId,
@@ -1814,30 +2123,23 @@ const handleVoidSale = async (req, reply) => {
       }
 
       if (!sale) {
-        throw new Error(`Sale with ID/Invoice #${cleanId} not found`);
+        const notFoundErr = new Error(`Sale with ID/Invoice #${cleanId} not found`);
+        notFoundErr.statusCode = 404;
+        throw notFoundErr;
       }
 
       resolvedSale = sale;
 
       if (sale.status === 'VOIDED') {
-        throw new Error(`Invoice #${sale.invoiceNo} has already been voided.`);
+        const conflictErr = new Error(`Invoice #${sale.invoiceNo} has already been voided.`);
+        conflictErr.statusCode = 409;
+        throw conflictErr;
       }
 
       // 2. Mark the sale as VOIDED (soft-update preserves gapless sequential audit trail for NBR)
       const voidedSale = await tx.orm.Sale.where({ id: sale.id }).update({
         status: 'VOIDED',
       });
-
-      // Time-Travel Mutation CDC Snapshot
-      TimeTravelService.recordSnapshot({
-        entityType: 'SALE',
-        entityId: sale.id,
-        mutationType: 'VOID',
-        beforeState: sale,
-        afterState: { ...sale, status: 'VOIDED' },
-        authorPin: req.headers?.['x-manager-pin'] || req.manager?.name || 'manager',
-        notes: req.body?.reason || 'Manager void request'
-      }).catch((e) => console.warn('TimeTravel snapshot error:', e.message));
 
       // Post-Tender Phantom Void Sentinel (Anti-Shrinkage Detection)
       const saleCreatedAt = sale.createdAt ? new Date(sale.createdAt).getTime() : 0;
@@ -1879,11 +2181,25 @@ const handleVoidSale = async (req, reply) => {
         const prod = prodRes.rows?.[0];
 
         if (prod) {
+          const beforeQty = Number(prod.stockQuantity) || 0;
           await tx.execute({
             sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = datetime('now') WHERE id = ?`,
             args: [qty, prod.id]
           });
-          const newStock = (Number(prod.stockQuantity) || 0) + qty;
+          const newStock = beforeQty + qty;
+          await recordStockMovement(tx, {
+            tenantId: sale.tenantId || 'tenant_1',
+            storeId: sale.storeId || null,
+            productId: prod.id,
+            deltaQty: qty,
+            balanceBefore: beforeQty,
+            balanceAfter: newStock,
+            reasonCode: 'REFUND',
+            refType: 'SALE_VOID',
+            refId: sale.id,
+            actorId: req.manager?.name || 'Manager',
+            terminalId: sale.terminalId || 'R01'
+          });
           restoredProducts.push({
             id: prod.id,
             name: prod.name,
@@ -1908,9 +2224,21 @@ const handleVoidSale = async (req, reply) => {
           const revId = crypto.randomUUID();
           const subType = entry.subledger_type || (entry.mess_id ? 'MESS_SHARE' : 'PERSONAL');
           await tx.execute({
+            sql: `UPDATE KhataLedger
+                  SET reference = CASE WHEN COALESCE(reference, '') LIKE 'VOIDED-%' THEN reference ELSE 'VOIDED-' || COALESCE(reference, 'Sale') END,
+                      syncStatus = 'PENDING'
+                  WHERE id = ?`,
+            args: [entry.id]
+          });
+          await recordOutboxEvent(tx, 'KHATA_ADJUSTMENT', entry.id, {
+            customerId: entry.customerId,
+            sale_id: sale.id,
+            mess_id: entry.mess_id || null
+          }).catch(() => {});
+          await tx.execute({
             sql: `INSERT INTO KhataLedger (
               id, tenantId, customerId, amount, type, reference, running_balance, syncStatus, timestamp, created_at, mess_id, sale_id, group_total, member_count, subledger_type
-            ) VALUES (?, ?, ?, ?, 'PAYMENT_IN', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) - ?, 3) FROM KhataLedger WHERE customerId = ?), 'PENDING', ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, 'VOID_REVERSAL', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) - ?, 3) FROM KhataLedger WHERE customerId = ?), 'PENDING', ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               revId,
               entry.tenantId || sale.tenantId || 'tenant_1',
@@ -1931,7 +2259,7 @@ const handleVoidSale = async (req, reply) => {
           await recordOutboxEvent(tx, 'KHATA_PAYMENT', revId, {
             customerId: entry.customerId,
             amount: -entryAmt,
-            type: 'PAYMENT_IN',
+            type: 'VOID_REVERSAL',
             subledger_type: subType,
             sale_id: sale.id,
             mess_id: entry.mess_id || null,
@@ -1951,7 +2279,7 @@ const handleVoidSale = async (req, reply) => {
         await tx.execute({
           sql: `INSERT INTO KhataLedger (
             id, tenantId, customerId, amount, type, reference, running_balance, syncStatus, timestamp, created_at, sale_id, subledger_type
-          ) VALUES (?, ?, ?, ?, 'PAYMENT_IN', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) - ?, 3) FROM KhataLedger WHERE customerId = ?), 'PENDING', ?, ?, ?, 'PERSONAL')`,
+          ) VALUES (?, ?, ?, ?, 'VOID_REVERSAL', ?, (SELECT ROUND(COALESCE(SUM(amount), 0) - ?, 3) FROM KhataLedger WHERE customerId = ?), 'PENDING', ?, ?, ?, 'PERSONAL')`,
           args: [
             revId,
             sale.tenantId || 'tenant_1',
@@ -1968,7 +2296,7 @@ const handleVoidSale = async (req, reply) => {
         await recordOutboxEvent(tx, 'KHATA_PAYMENT', revId, {
           customerId: sale.customerId,
           amount: -debtReversal,
-          type: 'PAYMENT_IN',
+          type: 'VOID_REVERSAL',
           subledger_type: 'PERSONAL',
           sale_id: sale.id,
           reference: `VOID Reversal: Invoice #${sale.invoiceNo}`,
@@ -2023,6 +2351,16 @@ const handleVoidSale = async (req, reply) => {
         if (updatedCust) {
           mirrorCustomerToCloud(updatedCust).catch((e) => console.warn('mirrorCustomerToCloud error:', e.message));
         }
+        try {
+          broadcastTransactionEvent({
+            txType: 'VOID_REVERSAL',
+            amount: Math.abs(Number(result.reversedAmount || 0)),
+            customerId: result.customerId,
+            customerName: updatedCust?.name || null,
+            newBalance: updatedCust ? Number(updatedCust.balance || 0) : null,
+            reference: cleanId
+          });
+        } catch {}
       }
       return reply.send({
         success: true,
@@ -2032,20 +2370,51 @@ const handleVoidSale = async (req, reply) => {
       });
     }
 
-    if (result.voidedSale?.id) {
-      mirrorSaleToCloud(result.voidedSale.id).catch((e) => console.warn('mirrorSaleToCloud error:', e.message));
+    if (resolvedSale) {
+      TimeTravelService.recordSnapshot({
+        entityType: 'SALE',
+        entityId: resolvedSale.id,
+        mutationType: 'VOID',
+        beforeState: resolvedSale,
+        afterState: { ...resolvedSale, status: 'VOIDED' },
+        authorPin: req.headers?.['x-manager-pin'] || req.manager?.name || 'manager',
+        notes: req.body?.reason || 'Manager void request'
+      }).catch((e) => console.warn('TimeTravel snapshot error:', e.message));
     }
 
-    // Mirror updated customer to Turso Cloud (for PWA real-time accuracy)
     let updatedCustomer = null;
     const saleCustId = resolvedSale?.customerId;
     if (saleCustId) {
       const cRes = await db.execute({ sql: 'SELECT * FROM Customer WHERE id = ? LIMIT 1', args: [saleCustId] });
-      updatedCustomer = cRes.rows?.[0];
-      if (updatedCustomer) {
-        mirrorCustomerToCloud(updatedCustomer).catch((e) => console.warn('mirrorCustomerToCloud error:', e.message));
-      }
+      updatedCustomer = cRes.rows?.[0] || null;
     }
+
+    // Ordered Cloud Mirror -> Push & Real-Time Stream
+    setImmediate(async () => {
+      const cloudTasks = [];
+      if (result.voidedSale?.id) {
+        cloudTasks.push(mirrorSaleToCloud(result.voidedSale.id));
+      }
+      if (updatedCustomer) {
+        cloudTasks.push(mirrorCustomerToCloud(updatedCustomer));
+      }
+      if (cloudTasks.length > 0) {
+        await raceTimeout(Promise.allSettled(cloudTasks), 1500);
+      }
+      if (saleCustId) {
+        try {
+          broadcastTransactionEvent({
+            txType: 'VOID_REVERSAL',
+            amount: Math.abs(Number(resolvedSale?.total || resolvedSale?.totalAmount || 0)),
+            customerId: saleCustId,
+            customerName: updatedCustomer?.name || null,
+            newBalance: updatedCustomer ? Number(updatedCustomer.balance || 0) : null,
+            invoiceNo: resolvedSale?.invoiceNo || cleanId,
+            reference: result.creditNote?.creditNoteNo || resolvedSale?.invoiceNo || cleanId
+          });
+        } catch {}
+      }
+    });
 
     // Real-Time Fleet & Sunmi WebSocket Broadcast
     if (fastify.websocketServer?.clients && resolvedSale) {
@@ -2084,6 +2453,9 @@ const handleVoidSale = async (req, reply) => {
       restoredProducts: result.restoredProducts,
     });
   } catch (err) {
+    if (err?.statusCode === 404 || err?.statusCode === 409) {
+      return reply.status(err.statusCode).send({ success: false, error: err.message });
+    }
     req.log.error(err, 'Failed to void sale');
     return reply.status(500).send({ success: false, error: err.message });
   }

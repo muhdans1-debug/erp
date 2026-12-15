@@ -17,11 +17,13 @@ import {
   Hash,
   Edit3,
   Camera,
-  Upload
+  Upload,
+  ArrowLeft
 } from 'lucide-react';
 import { getApiBaseUrl } from '../utils/apiConfig';
 import { getManagerPin } from '../utils/authUtils';
 import { encodeDualAssets, type DualEncodedImage } from '../utils/imageEncoder';
+import { ownerFetchJson } from '../owner/ownerApiClient';
 
 export interface ProduceItem {
   id: string;
@@ -59,6 +61,8 @@ export interface ProduceItem {
 interface ProducePriceCommanderProps {
   apiBase?: string;
   initialMode?: 'catalog' | '60s';
+  fromOwnerHub?: boolean;
+  onBackToPos?: () => void;
 }
 
 // Curated high-resolution supermarket produce gallery presets
@@ -91,7 +95,9 @@ export const PRODUCE_PHOTO_PRESETS = [
 
 export default function ProducePriceCommander({
   apiBase: propApiBase,
-  initialMode = 'catalog'
+  initialMode = 'catalog',
+  fromOwnerHub = false,
+  onBackToPos
 }: ProducePriceCommanderProps) {
   const apiBase = propApiBase || getApiBaseUrl();
 
@@ -147,15 +153,15 @@ export default function ProducePriceCommander({
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [printFormat, setPrintFormat] = useState<'thermal' | 'a4'>('thermal');
 
-  // Fetch only weighed produce items
+  // Fetch only weighed produce items (resilient LAN -> Edge failover)
   const fetchProduceItems = async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${apiBase}/api/products/produce?t=${Date.now()}`, {
-        headers: { 'x-manager-pin': getManagerPin() }
+      const res = await ownerFetchJson<any>(`/api/products/produce?t=${Date.now()}`, {
+        apiBase
       });
-      if (res.ok) {
-        const data = await res.json();
+      const data = res.data;
+      if (data) {
         const rawItems: any[] = data.items || data.products || (Array.isArray(data) ? data : []);
         const weighedOnly = rawItems.filter(
           (i: any) => i.is_weighed_item === 1 || i.is_weighed_item === true
@@ -683,24 +689,34 @@ export default function ProducePriceCommander({
   }, [items, searchQuery, filterType]);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-slate-950 text-slate-100 overflow-hidden font-sans select-none">
-      {/* Top Header */}
-      <header className="bg-slate-900 border-b border-slate-800 px-6 py-3.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shrink-0">
+    <div className="flex-1 flex flex-col h-full bg-[#0b090a] text-[#f8f9fa] overflow-hidden font-sans select-none">
+      {/* Top Header (Obsidian Noir POS Touch Chrome) */}
+      <header className="bg-[#161416] border-b border-[#2b272a] px-4 sm:px-6 py-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center shadow-lg shadow-emerald-500/20 text-2xl">
+          {onBackToPos && (
+            <button
+              type="button"
+              onClick={onBackToPos}
+              className="btn-touch flex items-center gap-1.5 h-11 px-3.5 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] text-xs font-bold rounded-xl border border-[#383336] transition cursor-pointer shrink-0"
+            >
+              <ArrowLeft size={16} className="text-emerald-400" />
+              <span>{fromOwnerHub ? 'Owner Hub' : 'Back to POS'}</span>
+            </button>
+          )}
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-xl">
             🥦
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-black tracking-tight text-white flex items-center gap-2">
-                Daily Fresh Produce Commander
+              <h1 className="text-base sm:text-lg font-black tracking-tight text-[#f8f9fa] flex items-center gap-2">
+                {fromOwnerHub ? 'Owner Hub / Daily Produce (60s Flash)' : 'Daily Fresh Produce Commander'}
               </h1>
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-full border border-emerald-500/30">
-                Scale Items Only ({items.length})
+              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 font-bold px-2 py-0.5 rounded-full border border-emerald-500/35">
+                Scale Items ({items.length})
               </span>
             </div>
-            <p className="text-xs text-slate-400">
-              Omni-Pad Short Codes, Pictures & 60-Sec Price Change • Central PIM Sync
+            <p className="text-xs text-[#adb5bd]">
+              Omni-Pad Short Codes, Pictures &amp; 60-Sec Price Change &bull; Central PIM Sync
             </p>
           </div>
         </div>
@@ -925,9 +941,9 @@ export default function ProducePriceCommander({
               return (
                 <div
                   key={item.id}
-                  className={`bg-slate-900 border rounded-2xl p-4 flex flex-col justify-between transition-all shadow-md ${item.isModified
-                    ? 'border-amber-500/80 bg-slate-900/95 ring-1 ring-amber-500/50'
-                    : 'border-slate-800 hover:border-slate-700'
+                  className={`bg-[#161416] border rounded-2xl p-4 flex flex-col justify-between transition-all ${item.isModified
+                    ? 'border-amber-500/80 ring-1 ring-amber-500/50'
+                    : 'border-[#2b272a] hover:border-[#383336]'
                     }`}
                 >
                   <div className="flex items-start gap-3">
@@ -1021,25 +1037,25 @@ export default function ProducePriceCommander({
                         BD {item.draftSellingPrice}
                       </span>
 
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => handleNudgeSellingPrice(item.id, -0.050)}
-                          className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-lg text-xs font-mono font-black border border-slate-700 cursor-pointer"
+                          className="btn-touch h-11 px-3 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] rounded-xl text-xs font-mono font-black border border-[#383336] cursor-pointer"
                         >
                           -0.050
                         </button>
                         <button
                           type="button"
                           onClick={() => handleNudgeSellingPrice(item.id, +0.050)}
-                          className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-lg text-xs font-mono font-black border border-slate-700 cursor-pointer"
+                          className="btn-touch h-11 px-3 bg-[#221f21] hover:bg-[#2d292c] text-[#f8f9fa] rounded-xl text-xs font-mono font-black border border-[#383336] cursor-pointer"
                         >
                           +0.050
                         </button>
                         <button
                           type="button"
                           onClick={() => handleNudgeSellingPrice(item.id, +0.100)}
-                          className="px-2 py-1.5 bg-emerald-950 hover:bg-emerald-900 active:scale-95 text-emerald-300 rounded-lg text-xs font-mono font-black border border-emerald-800 cursor-pointer"
+                          className="btn-touch h-11 px-3 bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 rounded-xl text-xs font-mono font-black border border-emerald-500/45 cursor-pointer"
                         >
                           +0.100
                         </button>
@@ -1047,34 +1063,34 @@ export default function ProducePriceCommander({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] text-slate-500 font-bold mr-1">Margin:</span>
-                      {[20, 25, 30, 35].map((pct) => (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2b272a]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] text-[#adb5bd] font-bold mr-0.5">Margin:</span>
+                      {[15, 20, 25, 30].map((pct) => (
                         <button
                           key={pct}
                           type="button"
                           onClick={() => applyMarginPreset(item.id, pct)}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 active:bg-emerald-600 text-[10px] font-bold text-slate-300 cursor-pointer transition"
+                          className="btn-touch h-9 px-2.5 rounded-lg bg-[#221f21] hover:bg-[#2d292c] border border-[#383336] text-[11px] font-bold text-[#f8f9fa] cursor-pointer"
                         >
                           {pct}%
                         </button>
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <span className="text-[10px] text-rose-400 font-bold">Waste:</span>
                       <button
                         type="button"
                         onClick={() => handleNudgeWastage(item.id, +0.5)}
-                        className="px-1.5 py-0.5 rounded bg-rose-950/40 hover:bg-rose-900/60 border border-rose-900/60 text-[10px] font-mono font-bold text-rose-300 cursor-pointer"
+                        className="btn-touch h-9 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-mono font-bold text-rose-300 cursor-pointer"
                       >
                         +0.5k
                       </button>
                       <button
                         type="button"
                         onClick={() => handleNudgeWastage(item.id, +1.0)}
-                        className="px-1.5 py-0.5 rounded bg-rose-950/40 hover:bg-rose-900/60 border border-rose-900/60 text-[10px] font-mono font-bold text-rose-300 cursor-pointer"
+                        className="btn-touch h-9 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-[11px] font-mono font-bold text-rose-300 cursor-pointer"
                       >
                         +1.0k
                       </button>

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ShieldAlert, KeyRound } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ShieldAlert, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { CreditLimitBlockedInfo } from '../types/pos';
 
 export interface HardCreditLimitModalProps {
@@ -16,21 +16,44 @@ export const HardCreditLimitModal: React.FC<HardCreditLimitModalProps> = ({
   onOpenKhataHub,
 }) => {
   const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const pinInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!info) return;
+    setPin('');
+    setError(null);
+    setIsVerifying(false);
+    const timer = setTimeout(() => {
+      pinInputRef.current?.focus();
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [info]);
 
   if (!info) return null;
 
   const handleOverride = async () => {
+    if (isVerifying) return;
     if (!pin.trim()) {
       setError('Manager PIN is required');
+      pinInputRef.current?.focus();
       return;
     }
-    const success = await onAuthorizeOverride(pin.trim());
-    if (!success) {
-      setError('Invalid Manager PIN');
-    } else {
-      setPin('');
-      setError(null);
+    setIsVerifying(true);
+    setError(null);
+    try {
+      const success = await onAuthorizeOverride(pin.trim());
+      if (!success) {
+        setError('Invalid Manager PIN');
+        pinInputRef.current?.focus();
+      } else {
+        setPin('');
+        setError(null);
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
@@ -74,6 +97,20 @@ export const HardCreditLimitModal: React.FC<HardCreditLimitModalProps> = ({
                 </span>
               )}
             </div>
+
+            {info.blockedMemberName && (
+              <div className="mt-2.5 p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-bold">
+                Mess Blocked By Member: <span className="underline">{info.blockedMemberName}</span>
+                {info.blockedMembers && info.blockedMembers.length > 1
+                  ? ` (+${info.blockedMembers.length - 1} more)`
+                  : ''}
+                {info.serverError ? (
+                  <div className="mt-1 text-[11px] font-medium text-red-700 leading-snug">
+                    {info.serverError}
+                  </div>
+                ) : null}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5 mt-3">
               <div className="bg-white p-2.5 rounded-xl border border-slate-200">
@@ -125,8 +162,11 @@ export const HardCreditLimitModal: React.FC<HardCreditLimitModalProps> = ({
             </label>
             <div className="relative">
               <input
-                type="password"
+                ref={pinInputRef}
+                type={showPin ? 'text' : 'password'}
                 inputMode="numeric"
+                autoComplete="off"
+                data-prevent-scanner="true"
                 autoFocus
                 value={pin}
                 onChange={(e) => {
@@ -134,13 +174,30 @@ export const HardCreditLimitModal: React.FC<HardCreditLimitModalProps> = ({
                   setError(null);
                 }}
                 onKeyDown={(e) => {
+                  e.stopPropagation();
                   if (e.key === 'Enter') {
+                    e.preventDefault();
                     handleOverride();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    onClose();
                   }
                 }}
                 placeholder="Enter 4-digit PIN..."
-                className="w-full px-4 py-3 bg-slate-50 border-2 border-slate-300 rounded-xl font-mono text-center text-xl tracking-widest outline-none focus:border-red-500 focus:bg-white transition-all"
+                className="w-full px-12 py-3 bg-slate-50 text-slate-900 placeholder:text-slate-400 caret-slate-900 border-2 border-slate-300 rounded-xl font-mono text-center text-xl tracking-widest outline-none focus:border-red-500 focus:bg-white transition-all"
               />
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => {
+                  setShowPin((prev) => !prev);
+                  pinInputRef.current?.focus();
+                }}
+                aria-label={showPin ? 'Hide PIN' : 'Show PIN'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer"
+              >
+                {showPin ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
             </div>
             {error && (
               <p className="text-xs font-bold text-red-600 animate-shake">
@@ -153,11 +210,12 @@ export const HardCreditLimitModal: React.FC<HardCreditLimitModalProps> = ({
           <div className="grid grid-cols-2 gap-2 pt-2">
             <button
               type="button"
+              disabled={isVerifying}
               onClick={handleOverride}
-              className="py-3.5 px-4 bg-red-600 hover:bg-red-700 active:scale-95 text-white font-black rounded-xl text-sm transition-all shadow-md cursor-pointer flex items-center justify-center gap-1.5"
+              className="py-3.5 px-4 bg-red-600 hover:bg-red-700 disabled:opacity-60 active:scale-95 text-white font-black rounded-xl text-sm transition-all shadow-md cursor-pointer flex items-center justify-center gap-1.5"
             >
               <KeyRound size={16} />
-              <span>Authorize Override</span>
+              <span>{isVerifying ? 'Verifying...' : 'Authorize Override'}</span>
             </button>
             <button
               type="button"

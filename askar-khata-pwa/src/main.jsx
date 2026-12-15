@@ -1,24 +1,24 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
 import './index.css';
 import './App.css';
 import App from './App.jsx';
+import { installGlobalTelemetryHandlers } from './utils/telemetryBeacon';
 
-// Active cleanup: Unregister any existing service workers and purge all cache storage
-if (typeof window !== 'undefined') {
-  if ('serviceWorker' in navigator) {
+installGlobalTelemetryHandlers();
+
+// Browser PWA: keep /sw.js active for offline support & W3C Web Push bar alerts.
+// Native Android APK (Capacitor): avoid registering a Service Worker against localhost assets.
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  if (Capacitor.isNativePlatform()) {
     navigator.serviceWorker.getRegistrations().then((registrations) => {
-      for (const reg of registrations) {
-        reg.unregister().catch(() => {});
-      }
+      for (const reg of registrations) reg.unregister().catch(() => {});
     }).catch(() => {});
-  }
-  if ('caches' in window) {
-    caches.keys().then((keys) => {
-      for (const key of keys) {
-        caches.delete(key).catch(() => {});
-      }
-    }).catch(() => {});
+  } else {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    });
   }
 }
 

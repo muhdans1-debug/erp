@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { getDb, type Env } from '../db.ts';
+import { getRequestDb, type Env } from '../db.ts';
 import { requireManagerAuth } from '../middleware/auth.ts';
 import type { TenantContext } from '../middleware/tenant.ts';
 
@@ -125,7 +125,7 @@ imagesRouter.post('/upload', requireManagerAuth, async (c) => {
     const thumbUrl = thumbKey ? `${workerOrigin}/images/${thumbKey}` : null;
 
     // 3. Update Database in Turso Cloud
-    const db = getDb(c.env);
+    const db = getRequestDb(c);
     const sets: string[] = ['updatedAt = CURRENT_TIMESTAMP'];
     const args: (string | null)[] = [];
 

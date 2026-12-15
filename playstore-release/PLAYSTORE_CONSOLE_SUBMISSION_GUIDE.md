@@ -6,7 +6,8 @@ Follow this exact field-by-field guide when completing the Google Play Console s
 ---
 
 ## 1. App Creation
-- **App name:** `Layali — Supermarket & Khata`
+- **App name:** `Layali Coldstore` *(Removed "Credit" so Play Console does not classify the app as Financial Services under a Personal developer account)*
+- **App category:** `Shopping`
 - **Default language:** `English (United States)` *(or Arabic)*
 - **App or game:** `App`
 - **Free or paid:** `Free`
@@ -19,8 +20,8 @@ Follow this exact field-by-field guide when completing the Google Play Console s
 ## 2. Policy & App Content Tasks (Dashboard Checklist)
 
 ### A. Privacy Policy
-- **Privacy Policy URL:**  
-  `https://askar-edge-api.layali-askar-pos.workers.dev/privacy`
+- **Privacy Policy URL (PWA / Custom Domain):**  
+  `https://askar-khata-pwa.vercel.app/privacy` (or `https://askar-khata-pwa.vercel.app/privacy.html`)
 
 ### B. App Access
 - **Option:** Select `"All or some functionality is restricted"`
@@ -55,7 +56,7 @@ Follow this exact field-by-field guide when completing the Google Play Console s
 ### G. Data Safety Form
 - **Data collected:**
   - **Name & Phone number**: Under *Personal info* (Used for account identification and WhatsApp billing statements; not shared with third parties).
-  - **Purchase History**: Under *Financial info* (Retail grocery receipts and store credit balance; encrypted in transit).
+  - **Purchase History**: Under *Financial info* (Retail grocery receipts and store member balance; encrypted in transit).
 - **Data security practices:**
   - All data is encrypted in transit over HTTPS (TLS 1.3).
   - Users can request deletion of their data at:  
@@ -67,23 +68,23 @@ Follow this exact field-by-field guide when completing the Google Play Console s
 
 ### Text Assets
 - **Short description** (80 chars max):  
-  `Digital grocery Khata ledger, loyalty discount card, and BenefitPay portal.`
+  `Digital grocery Khata tab, itemized receipts, and store loyalty card.`
 - **Full description**:
   ```text
-  Layali is the official customer ledger and digital loyalty card app for patrons of Layali Cold Store in Askar, Kingdom of Bahrain.
+  Layali is the official customer member tab and digital loyalty card app for patrons of Layali Cold Store in Askar, Kingdom of Bahrain.
 
   Key Features:
-  • Real-time grocery credit balance and transaction history
-  • Digital Loyalty & Discount Card for cashier barcode scanning
-  • Instant BenefitPay QR payment settlements
-  • Download official tax-compliant monthly PDF billing statements
+  • Real-time grocery tab balance and itemized receipt history
+  • Tap-to-flip Digital Counter Pass & Loyalty Card for cashier scanning
+  • Instant counter receipt & balance synchronization
+  • Download official tax-compliant monthly PDF statements
   • Automated WhatsApp notification synchronization
   • Zero clutter, lightning-fast, and secure access
   ```
 
 ### Graphic Assets
-- **App Icon:** `512 x 512 PNG` (Upload `askar-khata-pwa/public/pwa-512x512.png`).
-- **Feature Graphic:** `1024 x 500 PNG/JPEG` (Layali branding banner).
+- **App Icon:** `512 x 512 PNG` (Upload `playstore-release/layali-playstore-icon-512x512.png` / `askar-khata-pwa/public/pwa-512x512.png`).
+- **Feature Graphic:** `1024 x 500 PNG/JPEG` (Upload `playstore-release/layali-feature-graphic-1024x500.png`).
 - **Phone Screenshots:** At least 2 screenshots of the customer tab and digital loyalty card.
 
 ---
@@ -91,13 +92,15 @@ Follow this exact field-by-field guide when completing the Google Play Console s
 ## 4. App Bundle Upload & Release
 1. Go to **Release** ➔ **Testing** ➔ **Internal testing** (or **Closed testing**).
 2. Click **Create new release**.
-3. Upload `layali-release.aab`.
-4. Release name: `1.0.0 (First TWA Release)`.
+3. Upload `askar-khata-pwa/android/app/build/outputs/bundle/release/app-release.aab`.
+4. Release name: `1.4.11 (151)`.
 5. Release notes:
    ```text
-   Official initial release of Layali Customer Khata & Loyalty Card.
-   - Real-time grocery balance ledger
-   - BenefitPay QR checkout settlements
-   - Digital cashier loyalty barcode
+   Official Play Store release of Layali Coldstore Customer Khata & Loyalty Card (v1.4.11).
+   - Updated Store Loyalty & Member Tab terminology for Shopping category
+   - New Layali Coldstore Sapphire Basket app icon & branding
+   - Real-time grocery balance ledger and itemized receipts
+   - Tap anywhere on the card to flip to the Digital Cashier Scan Pass
+   - Streamlined counter-only ledger & card freeze security
    ```
 6. Click **Save** ➔ **Review Release** ➔ **Start rollout**.

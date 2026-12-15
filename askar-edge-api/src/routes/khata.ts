@@ -4623,16 +4623,21 @@ const handleDepositRefund = async (c: any) => {
   const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
   const customerId = c.req.param('id');
   try {
+    const body = await c.req.json().catch(() => ({}));
     const custRes = await db.execute({
-      sql: `SELECT id, name, balance, card_deposit_amount, card_deposit_status FROM Customer WHERE id = ? LIMIT 1`,
+      sql: `SELECT id, name, balance, COALESCE(cash_advance_balance, 0) AS cash_advance_balance, card_deposit_amount, card_deposit_status FROM Customer WHERE id = ? LIMIT 1`,
       args: [customerId]
     });
     const customer = custRes.rows[0];
     if (!customer) return c.json({ error: 'Customer not found' }, 404);
 
     const bal = Number(customer.balance || 0);
-    if (bal > 0) {
-      return c.json({ error: `Cannot refund deposit: Customer has an outstanding debt of BD ${bal.toFixed(3)}. Settle debt first.` }, 400);
+    if (bal > 0.001) {
+      return c.json({ error: `Cannot refund deposit: Customer has an outstanding grocery debt of BD ${bal.toFixed(3)}. Settle grocery debt first.` }, 400);
+    }
+    const salfahBal = Number(customer.cash_advance_balance || 0);
+    if (salfahBal > 0.001) {
+      return c.json({ error: `Cannot refund deposit: Customer has an outstanding Salfah cash advance of BD ${salfahBal.toFixed(3)}. Repay Salfah first.` }, 400);
     }
 
     const depAmt = Number(customer.card_deposit_amount || 0);
@@ -4640,29 +4645,99 @@ const handleDepositRefund = async (c: any) => {
       return c.json({ error: 'No refundable deposit currently held for this account.' }, 400);
     }
 
-    const receiptNo = `REF-${Date.now().toString().slice(-6)}`;
+    const rawDeduction = parseFloat(body.damageDeduction ?? 0);
+    const deduction = Math.max(0, Math.min(depAmt, isNaN(rawDeduction) ? 0 : rawDeduction));
+    const actualRefund = Number((depAmt - deduction).toFixed(3));
+    const damageReason = String(body.damageReason || 'Card damaged/cracked fee').trim();
+
+    const receiptNo = `REF-DEP-${Date.now().toString().slice(-6)}`;
     const nowIso = getRegionalIsoString();
+    const refNote = deduction > 0
+      ? `Card Deposit Refunded (${receiptNo}) - Refund: BD ${actualRefund.toFixed(3)}, Card Fee: BD ${deduction.toFixed(3)} (${damageReason})`
+      : `Card Deposit Refunded (${receiptNo}) - Full: BD ${actualRefund.toFixed(3)}`;
 
     await db.batch([
       {
-        sql: `UPDATE Customer SET card_deposit_amount = 0, card_deposit_status = 'REFUNDED', card_deposit_date = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        sql: `UPDATE Customer SET card_deposit_amount = 0, card_deposit_status = 'REFUNDED', card_deposit_date = ?, cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL, updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
         args: [nowIso, customerId]
       },
       {
         sql: `INSERT INTO KhataLedger (id, tenantId, customerId, amount, type, reference, syncStatus, timestamp, created_at, subledger_type)
               VALUES (?, ?, ?, 0, 'CARD_DEPOSIT_REFUND', ?, 'SYNCED', ?, ?, 'DEPOSIT')`,
-        args: [`REF-${Date.now()}`, tenantId, customerId, `Card Security Deposit Refunded (${receiptNo}) - Full: BD ${depAmt.toFixed(3)}`, nowIso, nowIso]
+        args: [`REF-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`, tenantId, customerId, refNote, nowIso, nowIso]
+      }
+    ], 'write');
+    await db.execute({
+      sql: `UPDATE NfcCard SET customer_id = NULL WHERE customer_id = ?`,
+      args: [customerId]
+    }).catch(() => {});
+
+    return c.json({
+      success: true,
+      message: deduction > 0
+        ? `Card returned with deduction. BD ${actualRefund.toFixed(3)} cash refund authorized (BD ${deduction.toFixed(3)} replacement fee).`
+        : `Deposit of BD ${actualRefund.toFixed(3)} successfully refunded in cash.`,
+      voucherNo: receiptNo,
+      receiptNo,
+      refundAmount: actualRefund,
+      damageDeduction: deduction,
+      originalDeposit: depAmt
+    });
+  } catch (err: any) {
+    return c.json({ error: 'Failed to process deposit refund', details: err?.message }, 500);
+  }
+};
+
+/**
+ * Dispense Payday Cash Advance (Salfah)
+ */
+const handleCashAdvance = async (c: any) => {
+  const db = getRequestDb(c);
+  const tenantId = c.get('tenantId') || c.env.DEFAULT_TENANT_ID || 'tenant_askar_01';
+  const customerId = c.req.param('id');
+  try {
+    const body = await c.req.json().catch(() => ({}));
+    const advAmount = parseFloat(body.amount);
+    if (isNaN(advAmount) || advAmount <= 0) {
+      return c.json({ success: false, error: 'Valid cash advance amount required' }, 400);
+    }
+    const reason = String(body.reason || 'Emergency Payday Cash Advance (Salfah)').trim();
+    const rawPayday = Number(body.payday_day_of_month);
+    const parsedPayday = Number.isFinite(rawPayday) && rawPayday >= 1 && rawPayday <= 31 ? Math.trunc(rawPayday) : null;
+
+    const custRes = await db.execute({
+      sql: `SELECT id, name, COALESCE(cash_advance_balance, 0) AS cash_advance_balance FROM Customer WHERE id = ? LIMIT 1`,
+      args: [customerId]
+    });
+    const customer = custRes.rows[0];
+    if (!customer) return c.json({ success: false, error: 'Customer not found' }, 404);
+
+    const nowIso = getRegionalIsoString();
+    const receiptNo = `ADV-${Date.now().toString().slice(-6)}`;
+    const ledgerId = `ADV-${Date.now()}-${crypto.randomUUID().slice(0, 6)}`;
+    const nextAdvanceBal = Number((Number(customer.cash_advance_balance || 0) + advAmount).toFixed(3));
+
+    await db.batch([
+      {
+        sql: `INSERT INTO KhataLedger (id, tenantId, customerId, amount, type, reference, syncStatus, timestamp, created_at, subledger_type)
+              VALUES (?, ?, ?, ?, 'CHARGE', ?, 'SYNCED', ?, ?, 'CASH_ADVANCE')`,
+        args: [ledgerId, tenantId, customerId, advAmount, `${reason} (#${receiptNo})`, nowIso, nowIso]
+      },
+      {
+        sql: `UPDATE Customer SET cash_advance_balance = ROUND(COALESCE(cash_advance_balance, 0) + ?, 3), payday_day_of_month = COALESCE(?, payday_day_of_month), updatedAt = CURRENT_TIMESTAMP WHERE id = ?`,
+        args: [advAmount, parsedPayday, customerId]
       }
     ], 'write');
 
     return c.json({
       success: true,
-      message: `Deposit of BD ${depAmt.toFixed(3)} successfully refunded in cash.`,
+      cashAdvanceAmount: advAmount,
+      cash_advance_balance: nextAdvanceBal,
       receiptNo,
-      refundAmount: depAmt
+      message: `Cash advance of BD ${advAmount.toFixed(3)} recorded. Due on customer payday.`
     });
   } catch (err: any) {
-    return c.json({ error: 'Failed to process deposit refund', details: err?.message }, 500);
+    return c.json({ success: false, error: 'Failed to record cash advance', details: err?.message }, 500);
   }
 };
 
@@ -4670,6 +4745,8 @@ khataRouter.post('/customers/:id/deposit/collect', requirePosOrManagerAuth, hand
 khataRouter.post('/api/customers/:id/deposit/collect', requirePosOrManagerAuth, handleDepositCollect);
 khataRouter.post('/customers/:id/deposit/refund', requirePosOrManagerAuth, handleDepositRefund);
 khataRouter.post('/api/customers/:id/deposit/refund', requirePosOrManagerAuth, handleDepositRefund);
+khataRouter.post('/customers/:id/cash-advance', requirePosOrManagerAuth, handleCashAdvance);
+khataRouter.post('/api/customers/:id/cash-advance', requirePosOrManagerAuth, handleCashAdvance);
 
 /**
  * Delete Khata Customer (Manager Authorization Required, Balance Must Be Zero)

@@ -7,7 +7,7 @@ import {
   syncAllPendingToCloud
 } from '../../services/cloudSync.js';
 
-const BASE_URL = 'http://127.0.0.1:3000';
+const BASE_URL = (process.env.AUDIT_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 
 export async function run() {
   console.log('\n======================================================');

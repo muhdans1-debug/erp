@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import { db, tursoCloudClient } from '../db.js';
+import { db, tursoCloudClient, recordStockMovement } from '../db.js';
 import { managerAuth, posOrManagerAuth } from '../middleware/auth.js';
+import { requireEntitlement, evaluateEntitlementAccess } from '../middleware/entitlements.js';
 import { SaleRepository } from '../repositories/SaleRepository.js';
 import {
   getRegionalPeriodRange,
@@ -11,6 +12,17 @@ import {
   REGIONAL_TIMEZONE
 } from '../utils/time.js';
 import { broadcastTransactionEvent } from '../services/pushNotificationService.js';
+import { calcProfitAndLoss, calcLineItem, roundBhd, toFils, fromFils } from '../utils/posMath.js';
+import { getWhatsAppConfig } from '../services/whatsappService.js';
+import {
+  loadOwnerReportConfig,
+  saveOwnerReportConfig,
+  generateOwnerReportData,
+  formatOwnerWhatsAppMessage,
+  buildWaMeLinks,
+  dispatchOwnerReport,
+  getOwnerReportHistory
+} from '../services/ownerReportService.js';
 
 export default async function reportRoutes(fastify, options) {
 
@@ -35,10 +47,12 @@ export default async function reportRoutes(fastify, options) {
       });
       allSales = salesResult.rows || [];
 
-      // Fetch only the line items that belong to these specific sales
+      // Fetch only the line items that belong to these specific sales (with Product.costPrice fallback)
       const itemsResult = await db.execute({
-        sql: `SELECT i.* FROM SaleItem i 
+        sql: `SELECT i.*, COALESCE(NULLIF(i.costAtSale, 0), NULLIF(i.unitCost, 0), p.costPrice, 0) AS resolvedUnitCost
+            FROM SaleItem i 
             JOIN Sale s ON i.saleId = s.id 
+            LEFT JOIN Product p ON i.productId = p.id
             WHERE ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?))) 
               AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
         args: [startIso, endIso, startIso, endIso]
@@ -97,7 +111,7 @@ export default async function reportRoutes(fastify, options) {
         items.forEach((it) => {
           const itemQty = Number(it.quantity) || 1;
           const itemPrice = Number(it.priceAtSale) || 0;
-          const itemCost = Number(it.costAtSale || it.unitCost || 0);
+          const itemCost = Number(it.resolvedUnitCost ?? (it.costAtSale || it.unitCost || 0));
           const itemTax = Number(it.vatAmount || 0);
           totalCost += itemCost * itemQty;
           if (it.vatRateAtSale === 0 || it.vatRate === 0) {
@@ -115,8 +129,11 @@ export default async function reportRoutes(fastify, options) {
       }
     });
 
-    const totalNet = totalRevenue - totalVat;
-    const grossProfit = totalNet - totalCost;
+    const pnl = calcProfitAndLoss({
+      grossRevenue: totalRevenue,
+      totalVat: totalVat,
+      cogs: totalCost
+    });
 
     return {
       success: true,
@@ -128,12 +145,12 @@ export default async function reportRoutes(fastify, options) {
         inclusiveEndDay: true,
       },
       transactionCount: filteredSales.length,
-      totalRevenue: Number(totalRevenue.toFixed(3)),
-      totalVat: Number(totalVat.toFixed(3)),
-      totalNet: Number(totalNet.toFixed(3)),
-      cogs: Number(totalCost.toFixed(3)),
-      grossProfit: Number(grossProfit.toFixed(3)),
-      profitMargin: totalNet > 0 ? `${((grossProfit / totalNet) * 100).toFixed(1)}%` : '0%',
+      totalRevenue: pnl.totalRevenue,
+      totalVat: pnl.totalVat,
+      totalNet: pnl.netRevenue,
+      cogs: pnl.cogs,
+      grossProfit: pnl.grossProfit,
+      profitMargin: pnl.grossMarginPct,
       averageTicket: filteredSales.length > 0 ? Number((totalRevenue / filteredSales.length).toFixed(3)) : 0,
       nbrVatMetrics: {
         standardRatedNet: Number(standardRatedSales.toFixed(3)),
@@ -160,8 +177,11 @@ export default async function reportRoutes(fastify, options) {
     };
   };
 
-  // Route: /api/reports/financial
+  // Route: /api/reports/financial (with /reports/financial alias)
   fastify.get('/api/reports/financial', { preHandler: managerAuth }, async (request) => {
+    return await getFinancialReportData(request.query);
+  });
+  fastify.get('/reports/financial', { preHandler: managerAuth }, async (request) => {
     return await getFinancialReportData(request.query);
   });
 
@@ -295,21 +315,46 @@ export default async function reportRoutes(fastify, options) {
 
   // --- EXPENSES & P&L (PROFIT & LOSS) ENGINE ---
 
-  // Record Cash-Out / Expense (Shop bills, rent, owner draws) - Protected by POS / Manager Auth
+  // Record Cash-Out / Expense (Shop bills, rent, owner draws, van driver payouts w/ bill photo & VAT) - Protected by POS / Manager Auth
   fastify.post('/api/expenses', { preHandler: posOrManagerAuth }, async (request, reply) => {
-    const { type, category, amount, description, recordedBy } = request.body || {};
+    const body = request.body || {};
+    const {
+      type,
+      category,
+      amount,
+      vatPaid,
+      description,
+      recordedBy,
+      receiptPhotoUrl: rawReceiptPhotoUrl,
+      billImageRef: rawBillImageRef,
+      billPhoto,
+      photoRef,
+      supplierName,
+      poId,
+      shiftId
+    } = body;
     const numAmount = parseFloat(amount);
     if (isNaN(numAmount) || numAmount <= 0) {
       return reply.status(400).send({ error: 'Valid expense amount is required' });
     }
+
+    const numVatPaid = Math.max(0, Number(vatPaid || 0));
+    const receiptPhotoUrl = rawReceiptPhotoUrl || body.billPhotoUrl || null;
+    const billImageRef = rawBillImageRef || photoRef || billPhoto || null;
 
     const newExpense = {
       id: crypto.randomUUID(),
       type: type === 'PERSONAL' ? 'PERSONAL' : 'BUSINESS',
       category: category || 'MISC',
       amount: Number(numAmount.toFixed(3)),
+      vatPaid: Number((isNaN(numVatPaid) ? 0 : numVatPaid).toFixed(3)),
       description: description ? String(description).trim() : null,
       recordedBy: recordedBy || 'Admin',
+      receiptPhotoUrl: receiptPhotoUrl ? String(receiptPhotoUrl) : null,
+      billImageRef: billImageRef ? String(billImageRef) : null,
+      supplierName: supplierName ? String(supplierName).trim() : null,
+      poId: poId ? String(poId).trim() : null,
+      shiftId: shiftId ? String(shiftId).trim() : null,
       createdAt: new Date(),
     };
 
@@ -329,6 +374,9 @@ export default async function reportRoutes(fastify, options) {
             expenseId: newExpense.id,
             category: newExpense.category,
             type: newExpense.type,
+            vatPaid: newExpense.vatPaid,
+            receiptPhotoUrl: newExpense.receiptPhotoUrl,
+            billImageRef: newExpense.billImageRef,
             recordedBy: newExpense.recordedBy
           }
         });
@@ -341,45 +389,79 @@ export default async function reportRoutes(fastify, options) {
     }
   });
 
-  // List all expenses - Protected by POS / Manager Auth
+  // List all expenses - Indexed SQL query replacing full-table ORM scan
   fastify.get('/api/expenses', { preHandler: posOrManagerAuth }, async (request, reply) => {
     try {
       const { type, limit } = request.query || {};
-      let all = await db.orm.Expense.all();
+      const rowLimit = Math.min(Math.max(parseInt(limit, 10) || 500, 1), 2000);
+      const args = [];
+      let sql = `SELECT * FROM Expense`;
       if (type) {
-        all = all.filter((e) => e.type === type);
+        sql += ` WHERE type = ?`;
+        args.push(String(type));
       }
-      all.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      if (limit) {
-        all = all.slice(0, parseInt(limit, 10));
-      }
-      return { success: true, expenses: all };
+      sql += ` ORDER BY createdAt DESC LIMIT ?`;
+      args.push(rowLimit);
+
+      const expRes = await db.execute({ sql, args });
+      const rows = expRes.rows || [];
+      const pendingBillsCount = rows.filter((r) => (r.receiptPhotoUrl || r.billImageRef) && !r.approvedAt).length;
+      return { success: true, expenses: rows, pendingBillsCount };
     } catch (error) {
       fastify.log.error(error);
       return reply.status(500).send({ error: 'Failed to fetch expenses' });
     }
   });
 
-  // Calculate Comprehensive Profit & Loss (P&L) Statement
-  fastify.get('/api/reports/pnl', { preHandler: managerAuth }, async (request, reply) => {
-    try {
-      const { period } = request.query || {};
-      let startOfPeriod = new Date();
+  // Owner approval for Expense / Delivery Bill Photo
+  fastify.post('/api/expenses/:id/approve', { preHandler: managerAuth }, async (request, reply) => {
+    const expenseId = String(request.params?.id || '').trim();
+    if (!expenseId) return reply.status(400).send({ error: 'Expense ID is required' });
+    const approvedBy = String(request.body?.approvedBy || 'Owner').trim() || 'Owner';
+    const approvedAt = new Date().toISOString();
 
-      if (period === 'day') {
-        startOfPeriod.setHours(0, 0, 0, 0);
-      } else if (period === 'year') {
-        startOfPeriod = new Date(startOfPeriod.getFullYear(), 0, 1);
-      } else if (period === 'all') {
-        startOfPeriod = new Date(0);
-      } else {
-        // Default: current month
-        startOfPeriod.setDate(1);
-        startOfPeriod.setHours(0, 0, 0, 0);
+    try {
+      const existing = await db.execute({
+        sql: `SELECT id FROM Expense WHERE id = ? LIMIT 1`,
+        args: [expenseId]
+      });
+      if (!existing.rows || existing.rows.length === 0) {
+        return reply.status(404).send({ error: 'Expense record not found' });
       }
 
+      try {
+        await db.execute({
+          sql: `UPDATE Expense SET approvedBy = ?, approvedAt = ? WHERE id = ?`,
+          args: [approvedBy, approvedAt, expenseId]
+        });
+      } catch {
+        await db.execute('ALTER TABLE Expense ADD COLUMN approvedBy TEXT').catch(() => {});
+        await db.execute('ALTER TABLE Expense ADD COLUMN approvedAt TEXT').catch(() => {});
+        await db.execute({
+          sql: `UPDATE Expense SET approvedBy = ?, approvedAt = ? WHERE id = ?`,
+          args: [approvedBy, approvedAt, expenseId]
+        });
+      }
+
+      const updated = await db.execute({
+        sql: `SELECT id, tenantId, type, category, amount, vatPaid, description, recordedBy, receiptPhotoUrl, billImageRef, supplierName, approvedBy, approvedAt, createdAt FROM Expense WHERE id = ? LIMIT 1`,
+        args: [expenseId]
+      });
+      return { success: true, expense: updated.rows?.[0] || { id: expenseId, approvedBy, approvedAt } };
+    } catch (error) {
+      fastify.log.error(error, 'Failed to approve expense bill');
+      return reply.status(500).send({ error: 'Failed to approve expense bill' });
+    }
+  });
+
+  // Calculate Comprehensive Profit & Loss (P&L) Statement (Indexed SQL + Regional Period Bounds)
+  fastify.get('/api/reports/pnl', { preHandler: [managerAuth, requireEntitlement('nbrVatAndLivePnl', 'Plan 3 — Auto-Pilot (BD 69/mo)')] }, async (request, reply) => {
+    try {
+      const { period } = request.query || {};
+      const { startIso, endIso } = getRegionalPeriodRange(period || 'month');
+
       // 1. Calculate Total Revenue & COGS from Sales
-      const sales = await SaleRepository.getSalesByDateRange(startOfPeriod);
+      const sales = await SaleRepository.getSalesByDateRange(startIso, endIso);
 
       let totalRevenue = 0;
       let totalCogs = 0; // Cost of Goods Sold
@@ -393,46 +475,67 @@ export default async function reportRoutes(fastify, options) {
         });
       });
 
-      const grossProfit = totalRevenue - totalCogs;
-
-      // 2. Fetch all expenses for the period
-      let allExpenses = [];
+      // 2. Fetch expenses for this period via indexed SQL query (zero Expense.all() table scan)
+      let filteredExpenses = [];
       try {
-        allExpenses = await db.orm.Expense.all();
+        const expRes = await db.execute({
+          sql: `SELECT id, tenantId, type, category, amount, vatPaid, description, recordedBy, receiptPhotoUrl, billImageRef, supplierName, approvedBy, approvedAt, createdAt
+                FROM Expense
+                WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                ORDER BY createdAt DESC`,
+          args: [startIso, endIso, startIso, endIso]
+        });
+        filteredExpenses = expRes.rows || [];
       } catch (e) {
-        allExpenses = [];
+        try {
+          const fallbackRes = await db.execute({
+            sql: `SELECT id, tenantId, type, category, amount, vatPaid, description, recordedBy, receiptPhotoUrl, billImageRef, supplierName, createdAt
+                  FROM Expense
+                  WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  ORDER BY createdAt DESC`,
+            args: [startIso, endIso, startIso, endIso]
+          });
+          filteredExpenses = fallbackRes.rows || [];
+        } catch {
+          filteredExpenses = [];
+        }
       }
-
-      const filteredExpenses = allExpenses.filter((exp) => new Date(exp.createdAt) >= startOfPeriod);
 
       let businessExpenses = 0;
       let personalWithdrawals = 0;
+      let pendingBillsCount = 0;
 
       filteredExpenses.forEach((exp) => {
         const amt = Number(exp.amount) || 0;
         if (exp.type === 'BUSINESS') businessExpenses += amt;
         if (exp.type === 'PERSONAL') personalWithdrawals += amt;
+        if ((exp.receiptPhotoUrl || exp.billImageRef) && !exp.approvedAt) pendingBillsCount += 1;
       });
 
-      // 3. Final Net Profit Calculation
-      const operatingProfit = grossProfit - businessExpenses;
-      const netRetainedCash = operatingProfit - personalWithdrawals;
+      // 3. Final Net Profit Calculation using Unified posMath
+      const pnl = calcProfitAndLoss({
+        grossRevenue: totalRevenue,
+        cogs: totalCogs,
+        businessExpenses,
+        personalWithdrawals
+      });
 
       return {
         success: true,
         period: period || 'month',
         data: {
-          totalRevenue: Number(totalRevenue.toFixed(3)),
-          totalCogs: Number(totalCogs.toFixed(3)),
-          grossProfit: Number(grossProfit.toFixed(3)),
-          businessExpenses: Number(businessExpenses.toFixed(3)),
-          operatingProfit: Number(operatingProfit.toFixed(3)),
-          personalWithdrawals: Number(personalWithdrawals.toFixed(3)),
-          netRetainedCash: Number(netRetainedCash.toFixed(3)),
+          totalRevenue: pnl.totalRevenue,
+          totalCogs: pnl.cogs,
+          grossProfit: pnl.grossProfit,
+          businessExpenses: pnl.businessExpenses,
+          operatingProfit: pnl.operatingProfit,
+          personalWithdrawals: pnl.personalWithdrawals,
+          netRetainedCash: pnl.netRetainedCash,
+          grossMarginPct: pnl.grossMarginPct,
+          operatingMarginPct: pnl.operatingMarginPct,
           expensesCount: filteredExpenses.length,
-          recentExpenses: filteredExpenses
-            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-            .slice(0, 20),
+          pendingBillsCount,
+          recentExpenses: filteredExpenses.slice(0, 50),
         },
       };
     } catch (error) {
@@ -442,7 +545,7 @@ export default async function reportRoutes(fastify, options) {
   });
 
   // 4. Bahrain NBR Quarterly VAT Return Report (Output VAT vs Input VAT)
-  fastify.get('/api/reports/vat-return', { preHandler: managerAuth }, async (request, reply) => {
+  fastify.get('/api/reports/vat-return', { preHandler: [managerAuth, requireEntitlement('nbrVatAndLivePnl', 'Plan 3 — Auto-Pilot (BD 69/mo)')] }, async (request, reply) => {
     const { startDate, endDate } = request.query || {};
 
     try {
@@ -497,34 +600,28 @@ export default async function reportRoutes(fastify, options) {
         }
       });
 
-      // 2. Calculate Input VAT (Tax paid on Business Expenses & Purchase Orders)
-      let allExpenses = [];
-      try {
-        allExpenses = await db.orm.Expense.all();
-      } catch {
-        allExpenses = [];
-      }
+      // 2. Calculate Input VAT via SQL aggregates/queries (zero full-table Expense/PO scans)
+      const [expVatRes, poVatRes] = await Promise.all([
+        db.execute({
+          sql: `SELECT COUNT(*) AS cnt, COALESCE(SUM(vatPaid), 0) AS vatSum
+                FROM Expense
+                WHERE type = 'BUSINESS'
+                  AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+          args: [startIso, endIso, startIso, endIso]
+        }).catch(() => ({ rows: [{ cnt: 0, vatSum: 0 }] })),
+        db.execute({
+          sql: `SELECT COUNT(*) AS cnt, COALESCE(SUM(vatPaid), 0) AS vatSum
+                FROM PurchaseOrder
+                WHERE status IN ('RECEIVED', 'APPROVED')
+                  AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+          args: [startIso, endIso, startIso, endIso]
+        }).catch(() => ({ rows: [{ cnt: 0, vatSum: 0 }] }))
+      ]);
 
-      const businessExpenses = allExpenses.filter((e) => {
-        const d = new Date(e.createdAt);
-        return d >= start && d <= end && e.type === 'BUSINESS';
-      });
-
-      const inputVatExpenses = businessExpenses.reduce((sum, e) => sum + (Number(e.vatPaid || 0)), 0);
-
-      let allPOs = [];
-      try {
-        allPOs = await db.orm.PurchaseOrder.all();
-      } catch {
-        allPOs = [];
-      }
-
-      const validPOs = allPOs.filter((po) => {
-        const d = new Date(po.createdAt);
-        return d >= start && d <= end && (po.status === 'RECEIVED' || po.status === 'APPROVED');
-      });
-
-      const inputVatPOs = validPOs.reduce((sum, po) => sum + (Number(po.vatPaid || 0)), 0);
+      const inputVatExpenses = Number(expVatRes.rows?.[0]?.vatSum || 0);
+      const businessExpensesCount = Number(expVatRes.rows?.[0]?.cnt || 0);
+      const inputVatPOs = Number(poVatRes.rows?.[0]?.vatSum || 0);
+      const purchaseOrdersCount = Number(poVatRes.rows?.[0]?.cnt || 0);
 
       const inputVatTotal = Number((inputVatExpenses + inputVatPOs).toFixed(3));
       const outputVatTotal = Number(outputVat.toFixed(3));
@@ -545,8 +642,8 @@ export default async function reportRoutes(fastify, options) {
         netVatDueToNBR: netVatPayable,
         breakdown: {
           salesCount: salesInPeriod.length,
-          businessExpensesCount: businessExpenses.length,
-          purchaseOrdersCount: validPOs.length,
+          businessExpensesCount,
+          purchaseOrdersCount,
           inputVatFromExpenses: Number(inputVatExpenses.toFixed(3)),
           inputVatFromPurchaseOrders: Number(inputVatPOs.toFixed(3)),
         }
@@ -570,13 +667,56 @@ export default async function reportRoutes(fastify, options) {
 
     try {
       // 🟢 High-Performance Parameterized SQL Queries (Zero full-table in-memory leaks)
-      const salesRes = await db.execute({
-        sql: `SELECT id, invoiceNo, total, paymentType, createdAt FROM Sale 
-            WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
-              AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))`,
-        args: [startIso, endIso, startIso, endIso]
-      });
+      const [salesRes, itemsCostRes, messInfoRes] = await Promise.all([
+        db.execute({
+          sql: `SELECT s.id, s.invoiceNo, s.total, s.totalAmount, s.vatTotal, s.totalVat, s.paymentType, s.customerId, s.createdAt,
+                       c.name as customerName
+                FROM Sale s
+                LEFT JOIN Customer c ON s.customerId = c.id
+                WHERE ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
+          args: [startIso, endIso, startIso, endIso]
+        }),
+        db.execute({
+          sql: `SELECT i.saleId,
+                       COALESCE(SUM(COALESCE(i.quantity, 1) * COALESCE(NULLIF(i.costAtSale, 0), NULLIF(p.unitCost, 0), p.purchasePrice, 0)), 0) AS saleCogs,
+                       COUNT(i.id) AS itemCount
+                FROM SaleItem i
+                JOIN Sale s ON i.saleId = s.id
+                LEFT JOIN Product p ON i.productId = p.id
+                WHERE ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))
+                GROUP BY i.saleId`,
+          args: [startIso, endIso, startIso, endIso]
+        }).catch(() => ({ rows: [] })),
+        db.execute({
+          sql: `SELECT k.sale_id as saleId, mg.group_name as messName, MAX(k.reference) as reference
+                FROM KhataLedger k
+                LEFT JOIN MessGroup mg ON k.mess_id = mg.id
+                WHERE k.sale_id IS NOT NULL
+                  AND k.mess_id IS NOT NULL
+                  AND ((k.timestamp BETWEEN ? AND ?) OR (datetime(k.timestamp) BETWEEN datetime(?) AND datetime(?)))
+                GROUP BY k.sale_id, mg.group_name`,
+          args: [startIso, endIso, startIso, endIso]
+        }).catch(() => ({ rows: [] }))
+      ]);
       const allSales = salesRes.rows || [];
+      const saleCogsMap = new Map();
+      (itemsCostRes.rows || []).forEach((r) => {
+        saleCogsMap.set(String(r.saleId), {
+          cogs: Number(r.saleCogs || 0),
+          itemCount: Number(r.itemCount || 0)
+        });
+      });
+      const saleMessMap = new Map();
+      (messInfoRes.rows || []).forEach((r) => {
+        const ref = String(r.reference || '');
+        const shopperMatch = ref.match(/\(Shopper:\s*([^)]+)\)/i);
+        saleMessMap.set(String(r.saleId), {
+          messName: r.messName ? String(r.messName).trim() : null,
+          shopperName: shopperMatch?.[1] ? shopperMatch[1].trim() : null
+        });
+      });
 
       const expensesRes = await db.execute({
         sql: `SELECT id, category, description, amount, type, createdAt FROM Expense 
@@ -586,7 +726,7 @@ export default async function reportRoutes(fastify, options) {
       const allExpenses = expensesRes.rows || [];
 
       const khataRes = await db.execute({
-        sql: `SELECT k.id, k.customerId, k.amount, k.type, k.timestamp, c.name as customerName 
+        sql: `SELECT k.id, k.customerId, k.amount, k.type, k.reference, k.timestamp, c.name as customerName 
             FROM KhataLedger k 
             LEFT JOIN Customer c ON k.customerId = c.id
             WHERE ((k.timestamp BETWEEN ? AND ?) OR (datetime(k.timestamp) BETWEEN datetime(?) AND datetime(?)))
@@ -605,34 +745,69 @@ export default async function reportRoutes(fastify, options) {
 
       const unifiedList = [];
       let totalSales = 0;
+      let totalVat = 0;
+      let totalCogs = 0;
       let totalImmediateCashIn = 0;
+      let totalBankIn = 0;
+      let totalCreditSales = 0;
       let totalExpenses = 0;
       let totalKhataCollected = 0;
+      let totalCashKhataCollected = 0;
       let totalWastageLoss = 0;
 
       // Process Sales
       allSales.forEach((sale) => {
-        const amt = Number(sale.total) || 0;
+        const amt = Number(sale.total ?? sale.totalAmount ?? 0) || 0;
+        const saleVat = Number(sale.vatTotal ?? sale.totalVat ?? 0) || 0;
         const isNegative = amt < 0;
         if (isNegative) {
           totalExpenses += Math.abs(amt);
         } else {
           totalSales += amt;
+          totalVat += saleVat;
+          const costInfo = saleCogsMap.get(String(sale.id));
+          if (costInfo && costInfo.cogs > 0) {
+            totalCogs += costInfo.cogs;
+          }
           const rawPt = String(sale.paymentType || '').toUpperCase();
-          const isCreditSale = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT'].includes(rawPt);
-          if (!isCreditSale) {
+          const isCreditSale = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT', 'CREDIT_PERSONAL', 'CREDIT_MESS'].includes(rawPt);
+          const isBankSale = ['CARD', 'DEBIT_CARD', 'CREDIT_CARD', 'BENEFIT', 'BENEFIT_PAY', 'BENEFITPAY', 'BANK'].includes(rawPt);
+          if (isCreditSale) {
+            totalCreditSales += amt;
+          } else if (isBankSale) {
+            totalBankIn += amt;
+          } else {
             totalImmediateCashIn += amt;
           }
         }
 
         const pType = sale.paymentType ? ` (${sale.paymentType})` : '';
+        const rawPtUpper = String(sale.paymentType || '').toUpperCase();
+        const isCreditType = ['CREDIT', 'NFC_CREDIT', 'MESS_KHATA', 'KHATA', 'KHATA_CREDIT', 'CREDIT_PERSONAL', 'CREDIT_MESS'].includes(rawPtUpper);
+        const messMeta = saleMessMap.get(String(sale.id));
+        const custName = sale.customerName ? String(sale.customerName).trim() : null;
+        const messName = messMeta?.messName || null;
+        const shopperName = messMeta?.shopperName || (messName ? custName : null);
+
+        let desc = `Invoice #${sale.invoiceNo}${pType}`;
+        if (messName) {
+          desc = shopperName ? `${shopperName} • ${messName}` : `${messName} (Mess)`;
+        } else if (isCreditType && custName) {
+          desc = `${custName} (Khata)`;
+        }
+
         unifiedList.push({
           id: `sale-${sale.id}`,
           rawDate: sale.createdAt,
           time: new Date(sale.createdAt).toLocaleTimeString('en-US', { timeZone: REGIONAL_TIMEZONE, hour: '2-digit', minute: '2-digit', hour12: true }),
           dateStr: new Date(sale.createdAt).toLocaleDateString('en-GB', { timeZone: REGIONAL_TIMEZONE }),
           type: isNegative ? 'REFUND' : 'SALE',
-          desc: `Invoice #${sale.invoiceNo}${pType}`,
+          paymentType: sale.paymentType || 'CASH',
+          invoiceNo: sale.invoiceNo || null,
+          customerName: custName,
+          messName,
+          shopperName,
+          desc,
           amount: Math.abs(amt),
           direction: isNegative ? 'OUT' : 'IN',
         });
@@ -660,6 +835,11 @@ export default async function reportRoutes(fastify, options) {
       allKhata.forEach((entry) => {
         const amt = Math.abs(Number(entry.amount) || 0);
         totalKhataCollected += amt;
+        const refUpper = String(entry.reference || '').toUpperCase();
+        const isBankKhata = /(BENEFIT|FAWRI|BANK\s*TRANSFER|BANK\b|DEBIT\s*CARD|CREDIT\s*CARD|POS\s*CARD)/.test(refUpper);
+        if (!isBankKhata) {
+          totalCashKhataCollected += amt;
+        }
         const custName = entry.customerName || 'Credit Customer';
 
         unifiedList.push({
@@ -694,14 +874,24 @@ export default async function reportRoutes(fastify, options) {
       // Sort chronologically descending (newest first)
       unifiedList.sort((a, b) => new Date(b.rawDate).getTime() - new Date(a.rawDate).getTime());
 
-      const grossProfit = Math.max(0, totalSales - totalWastageLoss);
-      const netCash = (totalImmediateCashIn + totalKhataCollected) - totalExpenses;
+      const pnl = calcProfitAndLoss({
+        grossRevenue: totalSales,
+        totalVat,
+        cogs: totalCogs
+      });
+      const grossProfit = Math.max(0, pnl.grossProfit - totalWastageLoss);
+      const netCash = (totalImmediateCashIn + totalCashKhataCollected) - totalExpenses;
 
       return {
         success: true,
         range: selectedRange,
         kpis: {
           sales: Number(totalSales.toFixed(3)),
+          cashSales: Number(totalImmediateCashIn.toFixed(3)),
+          bankSales: Number(totalBankIn.toFixed(3)),
+          creditSales: Number(totalCreditSales.toFixed(3)),
+          totalVat: pnl.totalVat,
+          cogs: pnl.cogs,
           expenses: Number(totalExpenses.toFixed(3)),
           khataCollected: Number(totalKhataCollected.toFixed(3)),
           wastageLoss: Number(totalWastageLoss.toFixed(3)),
@@ -1030,28 +1220,26 @@ export default async function reportRoutes(fastify, options) {
   // 4. Autonomous Daily Closing Brief (Executive Owner Summary)
   fastify.get('/api/reports/daily-closing-brief', { preHandler: managerAuth }, async (request, reply) => {
     try {
-      const today = new Date().toISOString().slice(0, 10);
-      const startIso = `${today}T00:00:00.000Z`;
-      const endIso = `${today}T23:59:59.999Z`;
+      const { dateOnly: today, startIso, endIso } = getRegionalDayRange();
 
       const finData = await getFinancialReportData({ startDate: today, endDate: today });
 
       const [khataDebtRes, khataPayRes, voidRes, alertRes] = await Promise.all([
         db.execute({
-          sql: `SELECT COALESCE(SUM(amount), 0) as total FROM KhataLedger WHERE timestamp BETWEEN ? AND ? AND amount > 0`,
-          args: [startIso, endIso]
+          sql: `SELECT COALESCE(SUM(amount), 0) as total FROM KhataLedger WHERE ((timestamp BETWEEN ? AND ?) OR (datetime(timestamp) BETWEEN datetime(?) AND datetime(?))) AND amount > 0`,
+          args: [startIso, endIso, startIso, endIso]
         }),
         db.execute({
-          sql: `SELECT COALESCE(SUM(ABS(amount)), 0) as total FROM KhataLedger WHERE timestamp BETWEEN ? AND ? AND (amount < 0 OR type IN ('PAYMENT', 'SETTLEMENT'))`,
-          args: [startIso, endIso]
+          sql: `SELECT COALESCE(SUM(ABS(amount)), 0) as total FROM KhataLedger WHERE ((timestamp BETWEEN ? AND ?) OR (datetime(timestamp) BETWEEN datetime(?) AND datetime(?))) AND (amount < 0 OR type IN ('PAYMENT', 'SETTLEMENT'))`,
+          args: [startIso, endIso, startIso, endIso]
         }),
         db.execute({
-          sql: `SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as total FROM Sale WHERE createdAt BETWEEN ? AND ? AND status = 'VOIDED'`,
-          args: [startIso, endIso]
+          sql: `SELECT COUNT(*) as count, COALESCE(SUM(total), 0) as total FROM Sale WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?))) AND status = 'VOIDED'`,
+          args: [startIso, endIso, startIso, endIso]
         }),
         db.execute({
-          sql: `SELECT * FROM PostTenderVoidAlert WHERE voidedAt BETWEEN ? AND ?`,
-          args: [startIso, endIso]
+          sql: `SELECT * FROM PostTenderVoidAlert WHERE ((voidedAt BETWEEN ? AND ?) OR (datetime(voidedAt) BETWEEN datetime(?) AND datetime(?)))`,
+          args: [startIso, endIso, startIso, endIso]
         })
       ]);
 
@@ -1149,6 +1337,675 @@ export default async function reportRoutes(fastify, options) {
       });
     } catch (err) {
       return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  // 6. Owner Elder-Friendly WhatsApp Reports (Daily / Monthly / Yearly + Schedule Settings)
+  fastify.get('/api/reports/owner-whatsapp/config', { preHandler: [managerAuth, requireEntitlement('ownerWhatsappPulse', 'Plan 2 — Live Eye (BD 29/mo)')] }, async () => {
+    const config = loadOwnerReportConfig();
+    const waConfig = getWhatsAppConfig();
+    return {
+      success: true,
+      config,
+      whatsappApiConfigured: waConfig.isConfigured
+    };
+  });
+
+  fastify.post('/api/reports/owner-whatsapp/config', { preHandler: [managerAuth, requireEntitlement('ownerWhatsappPulse', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
+    try {
+      const updated = saveOwnerReportConfig(request.body || {});
+      return {
+        success: true,
+        config: updated,
+        whatsappApiConfigured: getWhatsAppConfig().isConfigured
+      };
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.get('/api/reports/owner-whatsapp/preview', { preHandler: [managerAuth, requireEntitlement('ownerWhatsappPulse', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
+    try {
+      const { type = 'daily', date, month, year, language } = request.query || {};
+      const config = loadOwnerReportConfig();
+      const lang = language || config.language || 'en';
+      const reportData = await generateOwnerReportData(type, { date, month, year });
+      const messageText = formatOwnerWhatsAppMessage(reportData, lang);
+      const waMeLinks = buildWaMeLinks(config.ownerPhones, messageText);
+      return reply.send({
+        success: true,
+        language: lang,
+        reportData,
+        messageText,
+        waMeLinks,
+        whatsappApiConfigured: getWhatsAppConfig().isConfigured
+      });
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.post('/api/reports/owner-whatsapp/send', { preHandler: [managerAuth, requireEntitlement('ownerWhatsappPulse', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
+    try {
+      const { type = 'daily', date, month, year, language, phoneOverride } = request.body || {};
+      const result = await dispatchOwnerReport({
+        type,
+        date,
+        month,
+        year,
+        language,
+        phoneOverride,
+        triggerSource: 'MANUAL_DASHBOARD',
+        force: true
+      });
+      if (!result.success && !result.deliveryResults?.length) {
+        return reply.status(400).send(result);
+      }
+      return reply.send(result);
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  fastify.get('/api/reports/owner-whatsapp/history', { preHandler: [managerAuth, requireEntitlement('ownerWhatsappPulse', 'Plan 2 — Live Eye (BD 29/mo)')] }, async (request, reply) => {
+    try {
+      const history = await getOwnerReportHistory(request.query?.limit || 25);
+      return reply.send({ success: true, history });
+    } catch (err) {
+      return reply.status(500).send({ success: false, error: err.message });
+    }
+  });
+
+  // ============================================================================
+  // 7. ASYNC / BATCH CSV PRODUCT IMPORTER (ImportJob + Error CSV)
+  // ============================================================================
+  const escapeCsvCell = (val) => {
+    const s = val === null || val === undefined ? '' : String(val);
+    if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+
+  const parseCsvRows = (rawCsv) => {
+    const clean = String(rawCsv || '').replace(/^\uFEFF/, '');
+    const rows = [];
+    let currentRow = [];
+    let currentCell = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      const next = clean[i + 1];
+      if (inQuotes) {
+        if (ch === '"' && next === '"') {
+          currentCell += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          currentCell += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          currentRow.push(currentCell.trim());
+          currentCell = '';
+        } else if (ch === '\r' && next === '\n') {
+          currentRow.push(currentCell.trim());
+          if (currentRow.some(c => c !== '')) rows.push(currentRow);
+          currentRow = [];
+          currentCell = '';
+          i++;
+        } else if (ch === '\n' || ch === '\r') {
+          currentRow.push(currentCell.trim());
+          if (currentRow.some(c => c !== '')) rows.push(currentRow);
+          currentRow = [];
+          currentCell = '';
+        } else {
+          currentCell += ch;
+        }
+      }
+    }
+    currentRow.push(currentCell.trim());
+    if (currentRow.some(c => c !== '')) rows.push(currentRow);
+    return rows;
+  };
+
+  const executeProductCsvImportJob = async ({ jobId, tenantId, storeId, parsedInputRows, createdBy }) => {
+    const validRecords = [];
+    const errorEntries = [];
+
+    for (let idx = 0; idx < parsedInputRows.length; idx++) {
+      const r = parsedInputRows[idx] || {};
+      const rowNum = idx + 2; // 1-indexed header + row
+      const name = String(r.name ?? r.product_name ?? r.title ?? '').trim();
+      const barcode = r.barcode !== undefined ? String(r.barcode).trim() : (r.sku !== undefined ? String(r.sku).trim() : (r.ean !== undefined ? String(r.ean).trim() : ''));
+      const rawPrice = r.price ?? r.sellingPrice ?? r.selling_price ?? r.retail_price;
+      const rawCost = r.cost ?? r.purchasePrice ?? r.unitCost ?? r.cost_price ?? 0;
+      const rawStock = r.stock ?? r.stockQuantity ?? r.qty ?? r.quantity ?? 0;
+      const rawVat = r.vatRate ?? r.vat_rate ?? r.vat ?? r.taxRate ?? 10;
+
+      const price = Number(rawPrice);
+      const cost = rawCost === '' || rawCost === undefined ? 0 : Number(rawCost);
+      const stock = rawStock === '' || rawStock === undefined ? 0 : Number(rawStock);
+      const vatRate = rawVat === '' || rawVat === undefined ? 10 : Number(rawVat);
+
+      const errs = [];
+      if (!name) errs.push('Missing product name');
+      if (rawPrice === undefined || rawPrice === '' || Number.isNaN(price) || price < 0) errs.push('Invalid selling price');
+      if (Number.isNaN(cost) || cost < 0) errs.push('Invalid cost');
+      if (Number.isNaN(stock) || stock < 0) errs.push('Invalid stock quantity');
+      if (Number.isNaN(vatRate) || vatRate < 0 || vatRate > 100) errs.push('Invalid vatRate');
+
+      if (errs.length > 0) {
+        errorEntries.push({
+          rowNumber: rowNum,
+          error: errs.join('; '),
+          barcode,
+          name,
+          cost: rawCost ?? '',
+          price: rawPrice ?? '',
+          stock: rawStock ?? '',
+          vatRate: rawVat ?? ''
+        });
+        continue;
+      }
+
+      const id = String(r.id || barcode || `imp_${Date.now()}_${idx}_${crypto.randomBytes(2).toString('hex')}`).trim();
+      validRecords.push({
+        id,
+        barcode: barcode || id,
+        name,
+        cost: Number(cost.toFixed(3)),
+        price: Number(price.toFixed(3)),
+        stock: Number(stock.toFixed(3)),
+        vatRate: Number(vatRate.toFixed(2)),
+        taxRate: Number((vatRate / 100).toFixed(4)),
+        category: String(r.category || 'GROCERY').toUpperCase(),
+        is_weighed_item: (r.is_weighed_item === true || r.is_weighed_item === 1 || r.is_weighed_item === '1' || r.is_weighed_item === 'true') ? 1 : 0,
+        plu_code: r.plu_code ? String(r.plu_code).trim() : null,
+        name_ar: r.name_ar ? String(r.name_ar).trim() : null
+      });
+    }
+
+    let insertedRows = 0;
+    let updatedRows = 0;
+    const CHUNK_SIZE = 50;
+
+    for (let start = 0; start < validRecords.length; start += CHUNK_SIZE) {
+      const chunk = validRecords.slice(start, start + CHUNK_SIZE);
+      await db.transaction(async (tx) => {
+        const nowIso = new Date().toISOString();
+        for (const item of chunk) {
+          const existingRes = await tx.execute({
+            sql: `SELECT id, stockQuantity FROM Product WHERE id = ? OR (barcode IS NOT NULL AND barcode = ?) LIMIT 1`,
+            args: [item.id, item.barcode]
+          });
+          const existing = existingRes.rows?.[0] || null;
+          const targetId = existing ? String(existing.id) : item.id;
+          const beforeQty = existing ? Number(existing.stockQuantity || 0) : 0;
+
+          if (existing) {
+            await tx.execute({
+              sql: `UPDATE Product
+                    SET name = ?, purchasePrice = ?, unitCost = ?, sellingPrice = ?,
+                        stockQuantity = ?, vatRate = ?, taxRate = ?, category = ?,
+                        is_weighed_item = ?, plu_code = COALESCE(?, plu_code),
+                        name_ar = COALESCE(?, name_ar), updatedAt = ?
+                    WHERE id = ?`,
+              args: [
+                item.name, item.cost, item.cost, item.price,
+                item.stock, item.vatRate, item.taxRate, item.category,
+                item.is_weighed_item, item.plu_code, item.name_ar, nowIso, targetId
+              ]
+            });
+            updatedRows++;
+          } else {
+            await tx.execute({
+              sql: `INSERT INTO Product (
+                      id, tenantId, name, purchasePrice, unitCost, sellingPrice,
+                      stockQuantity, minThreshold, maxThreshold, taxRate, vatRate,
+                      barcode, category, is_weighed_item, plu_code, name_ar, updatedAt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 10, 100, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              args: [
+                targetId, tenantId, item.name, item.cost, item.cost, item.price,
+                item.stock, item.taxRate, item.vatRate,
+                item.barcode, item.category, item.is_weighed_item, item.plu_code, item.name_ar, nowIso
+              ]
+            });
+            insertedRows++;
+          }
+
+          if (!existing && item.stock !== 0) {
+            await recordStockMovement(tx, {
+              tenantId,
+              storeId,
+              productId: targetId,
+              deltaQty: item.stock,
+              balanceBefore: 0,
+              balanceAfter: item.stock,
+              reasonCode: 'RECEIVE',
+              refType: 'IMPORT_JOB',
+              refId: jobId,
+              actorId: createdBy,
+              createdAt: nowIso
+            });
+          } else if (existing && Math.abs(item.stock - beforeQty) > 0.0001) {
+            await recordStockMovement(tx, {
+              tenantId,
+              storeId,
+              productId: targetId,
+              deltaQty: Number((item.stock - beforeQty).toFixed(3)),
+              balanceBefore: beforeQty,
+              balanceAfter: item.stock,
+              reasonCode: 'ADJUSTMENT',
+              refType: 'IMPORT_JOB',
+              refId: jobId,
+              actorId: createdBy,
+              createdAt: nowIso
+            });
+          }
+        }
+      });
+    }
+
+    const errorCsvLines = ['row_number,error,barcode,name,cost,price,stock,vatRate'];
+    for (const err of errorEntries) {
+      errorCsvLines.push([
+        err.rowNumber,
+        escapeCsvCell(err.error),
+        escapeCsvCell(err.barcode),
+        escapeCsvCell(err.name),
+        escapeCsvCell(err.cost),
+        escapeCsvCell(err.price),
+        escapeCsvCell(err.stock),
+        escapeCsvCell(err.vatRate)
+      ].join(','));
+    }
+    const errorCsv = errorEntries.length > 0 ? errorCsvLines.join('\n') : '';
+    const finalStatus = errorEntries.length > 0
+      ? ((insertedRows + updatedRows) > 0 ? 'COMPLETED_WITH_ERRORS' : 'FAILED')
+      : 'COMPLETED';
+    const completedAt = new Date().toISOString();
+
+    await db.execute({
+      sql: `UPDATE ImportJob
+            SET status = ?, insertedRows = ?, updatedRows = ?, errorRows = ?,
+                errorCsv = ?, errorsJson = ?, completedAt = ?
+            WHERE id = ?`,
+      args: [finalStatus, insertedRows, updatedRows, errorEntries.length, errorCsv, JSON.stringify(errorEntries), completedAt, jobId]
+    });
+
+    return {
+      jobId,
+      status: finalStatus,
+      totalRows: parsedInputRows.length,
+      insertedRows,
+      updatedRows,
+      errorRows: errorEntries.length,
+      errorCsv,
+      errors: errorEntries,
+      completedAt
+    };
+  };
+
+  fastify.post('/api/products/import-csv', {
+    preHandler: [managerAuth, requireEntitlement('catalogStockAndProduce', 'Plan 1 — Starter (BD 15/mo)', { gateOnSoftLock: true })]
+  }, async (request, reply) => {
+    try {
+      const body = request.body;
+      let parsedInputRows = [];
+      let filename = 'catalog-import.csv';
+      let isAsync = Boolean(request.query?.async === 'true' || request.query?.async === '1');
+      let createdBy = request.manager?.name || 'Manager';
+
+      if (typeof body === 'string') {
+        const matrix = parseCsvRows(body);
+        if (matrix.length < 2) {
+          return reply.status(400).send({ success: false, error: 'CSV must include header row and at least one data row.' });
+        }
+        const headers = matrix[0].map(h => h.trim());
+        parsedInputRows = matrix.slice(1).map(cols => {
+          const obj = {};
+          headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
+          return obj;
+        });
+      } else if (body && typeof body === 'object') {
+        filename = String(body.filename || filename);
+        if (body.async !== undefined) isAsync = Boolean(body.async);
+        if (body.createdBy) createdBy = String(body.createdBy);
+
+        if (Array.isArray(body.rows)) {
+          parsedInputRows = body.rows;
+        } else if (typeof body.csv === 'string') {
+          const matrix = parseCsvRows(body.csv);
+          if (matrix.length < 2) {
+            return reply.status(400).send({ success: false, error: 'CSV must include header row and at least one data row.' });
+          }
+          const headers = matrix[0].map(h => h.trim());
+          parsedInputRows = matrix.slice(1).map(cols => {
+            const obj = {};
+            headers.forEach((h, i) => { obj[h] = cols[i] ?? ''; });
+            return obj;
+          });
+        }
+      }
+
+      if (parsedInputRows.length === 0) {
+        return reply.status(400).send({ success: false, error: 'Provide csv string or rows array to import.' });
+      }
+
+      const jobId = `imp_${crypto.randomUUID()}`;
+      const tenantId = (process.env.TENANT_ID || 'tenant_askar_01').trim();
+      const storeId = (process.env.STORE_ID || 'store_askar_01').trim();
+      const nowIso = new Date().toISOString();
+
+      await db.execute({
+        sql: `INSERT INTO ImportJob (id, tenantId, storeId, filename, status, totalRows, createdBy, createdAt)
+              VALUES (?, ?, ?, ?, 'PROCESSING', ?, ?, ?)`,
+        args: [jobId, tenantId, storeId, filename, parsedInputRows.length, createdBy, nowIso]
+      });
+
+      if (isAsync) {
+        setImmediate(() => {
+          executeProductCsvImportJob({ jobId, tenantId, storeId, parsedInputRows, createdBy }).catch(async (err) => {
+            await db.execute({
+              sql: `UPDATE ImportJob SET status = 'FAILED', errorsJson = ?, completedAt = ? WHERE id = ?`,
+              args: [JSON.stringify([{ rowNumber: 0, error: err?.message || 'Import failed' }]), new Date().toISOString(), jobId]
+            }).catch(() => {});
+          });
+        });
+
+        return reply.code(202).send({
+          success: true,
+          jobId,
+          status: 'PROCESSING',
+          totalRows: parsedInputRows.length,
+          statusUrl: `/api/products/import-jobs/${jobId}`,
+          errorCsvUrl: `/api/products/import-jobs/${jobId}/errors.csv`
+        });
+      }
+
+      const summary = await executeProductCsvImportJob({ jobId, tenantId, storeId, parsedInputRows, createdBy });
+      return reply.send({
+        success: true,
+        ...summary,
+        statusUrl: `/api/products/import-jobs/${jobId}`,
+        errorCsvUrl: `/api/products/import-jobs/${jobId}/errors.csv`
+      });
+    } catch (err) {
+      fastify.log.error(err, 'CSV product import failed');
+      return reply.status(500).send({ success: false, error: 'CSV import failed', details: err.message });
+    }
+  });
+
+  fastify.get('/api/products/import-jobs/:jobId', { preHandler: managerAuth }, async (request, reply) => {
+    const { jobId } = request.params;
+    const res = await db.execute({ sql: `SELECT * FROM ImportJob WHERE id = ? LIMIT 1`, args: [jobId] });
+    const job = res.rows?.[0];
+    if (!job) return reply.status(404).send({ success: false, error: 'ImportJob not found' });
+    return { success: true, job };
+  });
+
+  fastify.get('/api/products/import-jobs/:jobId/errors.csv', { preHandler: managerAuth }, async (request, reply) => {
+    const { jobId } = request.params;
+    const res = await db.execute({ sql: `SELECT filename, errorCsv FROM ImportJob WHERE id = ? LIMIT 1`, args: [jobId] });
+    const job = res.rows?.[0];
+    if (!job) return reply.status(404).send({ success: false, error: 'ImportJob not found' });
+    const csvBody = job.errorCsv || 'row_number,error,barcode,name,cost,price,stock,vatRate\n';
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="errors-${jobId}.csv"`);
+    return reply.send(csvBody);
+  });
+
+  // ============================================================================
+  // 8. EXTERNAL CPA & TAX EXPORT SINKS (nbr_vat | zoho_csv | tally_xml)
+  // ============================================================================
+  const escapeXml = (val) => String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+
+  fastify.get('/api/reports/export', {
+    preHandler: [managerAuth, requireEntitlement('counterReportsAndDatedTx', 'Plan 1 — Starter (BD 15/mo)', { gateOnSoftLock: true })]
+  }, async (request, reply) => {
+    try {
+      const rawFmt = String(request.query?.format || 'nbr_vat').toLowerCase().trim();
+      const format = rawFmt === 'nbr' ? 'nbr_vat' : (rawFmt === 'zoho' ? 'zoho_csv' : (rawFmt === 'tally' ? 'tally_xml' : rawFmt));
+      if (!['nbr_vat', 'zoho_csv', 'tally_xml'].includes(format)) {
+        return reply.status(400).send({ success: false, error: 'Unsupported export format. Use nbr_vat, zoho_csv, or tally_xml.' });
+      }
+
+      if (format === 'nbr_vat') {
+        const vatEval = evaluateEntitlementAccess('nbrVatAndLivePnl', 'Plan 3 — Auto-Pilot (BD 69/mo)', { gateOnSoftLock: true });
+        if (!vatEval.allowed) {
+          return reply.code(vatEval.statusCode).send(vatEval.body);
+        }
+      }
+
+      const { period, startDate, endDate } = request.query || {};
+      const defaultPeriod = format === 'nbr_vat' ? 'quarter' : 'month';
+      const { startIso, endIso, startDateStr, endDateStr } = getRegionalPeriodRange(period || defaultPeriod, startDate, endDate);
+
+      const [salesRes, itemsRes, expRes, poRes] = await Promise.all([
+        db.execute({
+          sql: `SELECT id, invoiceNo, subtotal, vatTotal, totalVat, total, totalAmount, paymentType, createdAt
+                FROM Sale
+                WHERE ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  AND (status IS NULL OR status NOT IN ('VOIDED', 'CANCELLED'))
+                ORDER BY createdAt ASC`,
+          args: [startIso, endIso, startIso, endIso]
+        }),
+        db.execute({
+          sql: `SELECT i.saleId, i.priceAtSale, i.quantity, i.vatAmount, i.vatRateAtSale
+                FROM SaleItem i
+                JOIN Sale s ON i.saleId = s.id
+                WHERE ((s.createdAt BETWEEN ? AND ?) OR (datetime(s.createdAt) BETWEEN datetime(?) AND datetime(?)))
+                  AND (s.status IS NULL OR s.status NOT IN ('VOIDED', 'CANCELLED'))`,
+          args: [startIso, endIso, startIso, endIso]
+        }),
+        db.execute({
+          sql: `SELECT id, type, category, amount, vatPaid, description, createdAt
+                FROM Expense
+                WHERE type = 'BUSINESS'
+                  AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))
+                ORDER BY createdAt ASC`,
+          args: [startIso, endIso, startIso, endIso]
+        }),
+        db.execute({
+          sql: `SELECT id, supplierName, estimatedCost, vatPaid, createdAt
+                FROM PurchaseOrder
+                WHERE status IN ('RECEIVED', 'APPROVED')
+                  AND ((createdAt BETWEEN ? AND ?) OR (datetime(createdAt) BETWEEN datetime(?) AND datetime(?)))`,
+          args: [startIso, endIso, startIso, endIso]
+        })
+      ]);
+
+      const sales = salesRes.rows || [];
+      const items = itemsRes.rows || [];
+      const expenses = expRes.rows || [];
+      const pos = poRes.rows || [];
+
+      if (format === 'nbr_vat') {
+        const itemMap = new Map();
+        for (const it of items) {
+          if (!itemMap.has(it.saleId)) itemMap.set(it.saleId, []);
+          itemMap.get(it.saleId).push(it);
+        }
+
+        let outputVat = 0;
+        let standardRatedSales = 0;
+        let zeroRatedSales = 0;
+        for (const s of sales) {
+          const sItems = itemMap.get(s.id) || [];
+          if (sItems.length > 0) {
+            for (const it of sItems) {
+              const itemTax = Number(it.vatAmount || 0);
+              const itemTotal = (Number(it.priceAtSale) || 0) * (Number(it.quantity) || 1);
+              outputVat += itemTax;
+              if (it.vatRateAtSale === 0) zeroRatedSales += itemTotal;
+              else standardRatedSales += (itemTotal - itemTax);
+            }
+          } else {
+            const vatVal = Number(s.totalVat ?? s.vatTotal ?? 0);
+            outputVat += vatVal;
+            standardRatedSales += Number(s.subtotal ?? (Number(s.total || 0) - vatVal)) || 0;
+          }
+        }
+
+        const inputVatExp = expenses.reduce((sum, e) => sum + Number(e.vatPaid || 0), 0);
+        const inputVatPo = pos.reduce((sum, p) => sum + Number(p.vatPaid || 0), 0);
+        const totalInputVat = roundBhd(inputVatExp + inputVatPo);
+        const totalOutputVat = roundBhd(outputVat);
+        const netVatDue = roundBhd(totalOutputVat - totalInputVat);
+        const totalTaxable = roundBhd(standardRatedSales + zeroRatedSales);
+
+        const rows = [
+          ['Section', 'BoxCode', 'Description', 'AmountBHD', 'VatAmountBHD', 'Currency', 'PeriodStart', 'PeriodEnd'],
+          ['OUTPUT_TAX', 'BOX_1', 'Standard Rated Domestic Supplies (10% VAT)', roundBhd(standardRatedSales).toFixed(3), totalOutputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+          ['OUTPUT_TAX', 'BOX_3', 'Zero-Rated Supplies (0% Basic Food)', roundBhd(zeroRatedSales).toFixed(3), '0.000', 'BHD', startDateStr, endDateStr],
+          ['OUTPUT_TAX', 'BOX_6', 'Total Output Supplies & VAT', totalTaxable.toFixed(3), totalOutputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+          ['INPUT_TAX', 'BOX_7A', 'Recoverable Input VAT on Business Expenses', expenses.reduce((s, e) => s + Number(e.amount || 0), 0).toFixed(3), roundBhd(inputVatExp).toFixed(3), 'BHD', startDateStr, endDateStr],
+          ['INPUT_TAX', 'BOX_7B', 'Recoverable Input VAT on Supplier Purchase Orders', pos.reduce((s, p) => s + Number(p.estimatedCost || 0), 0).toFixed(3), roundBhd(inputVatPo).toFixed(3), 'BHD', startDateStr, endDateStr],
+          ['INPUT_TAX', 'BOX_8', 'Total Recoverable Input VAT', '0.000', totalInputVat.toFixed(3), 'BHD', startDateStr, endDateStr],
+          ['SUMMARY', 'BOX_14', 'Net VAT Payable / (Refundable) to NBR', '0.000', netVatDue.toFixed(3), 'BHD', startDateStr, endDateStr]
+        ];
+        const csv = rows.map(r => r.map(escapeCsvCell).join(',')).join('\n');
+        reply.header('Content-Type', 'text/csv; charset=utf-8');
+        reply.header('Content-Disposition', `attachment; filename="nbr-vat-return-${startDateStr}_to_${endDateStr}.csv"`);
+        return reply.send(csv);
+      }
+
+      if (format === 'zoho_csv') {
+        const lines = [
+          ['Journal Date', 'Reference Number', 'Journal Number Prefix', 'Notes', 'Account', 'Description', 'Debit', 'Credit', 'Currency', 'Tax Name', 'Tax Percentage']
+        ];
+        for (const s of sales) {
+          const jDate = String(s.createdAt || startDateStr).slice(0, 10);
+          const ref = s.invoiceNo || s.id;
+          const gross = roundBhd(Number(s.total ?? s.totalAmount ?? 0));
+          const vat = roundBhd(Number(s.vatTotal ?? s.totalVat ?? 0));
+          const net = roundBhd(gross - vat);
+          const pType = String(s.paymentType || 'CASH').toUpperCase();
+          const debitAccount = pType.includes('KHATA') || pType.includes('CREDIT')
+            ? 'Accounts Receivable (Khata)'
+            : (pType === 'CASH' ? 'Petty Cash / Till Drawer' : 'Bank / BenefitPay Clearing');
+
+          if (gross <= 0) continue;
+          lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, debitAccount, `POS Receipt (${pType})`, gross.toFixed(3), '0.000', 'BHD', '', '']);
+          lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, 'Sales Revenue', `Retail Goods ${ref}`, '0.000', net.toFixed(3), 'BHD', vat > 0 ? 'Bahrain VAT 10%' : 'Zero Rated', vat > 0 ? '10' : '0']);
+          if (vat > 0) {
+            lines.push([jDate, ref, 'ASK-', `POS Sale ${ref}`, 'Output VAT Payable', `NBR 10% VAT ${ref}`, '0.000', vat.toFixed(3), 'BHD', 'Bahrain VAT 10%', '10']);
+          }
+        }
+        for (const e of expenses) {
+          const jDate = String(e.createdAt || startDateStr).slice(0, 10);
+          const ref = `EXP-${String(e.id).slice(0, 8)}`;
+          const amt = roundBhd(Number(e.amount || 0));
+          const vat = roundBhd(Number(e.vatPaid || 0));
+          const netExp = roundBhd(Math.max(0, amt - vat));
+          lines.push([jDate, ref, 'EXP-', e.description || e.category, `Expense: ${e.category}`, e.description || e.category, netExp.toFixed(3), '0.000', 'BHD', '', '']);
+          if (vat > 0) {
+            lines.push([jDate, ref, 'EXP-', e.description || e.category, 'Input VAT Recoverable', `Input VAT ${ref}`, vat.toFixed(3), '0.000', 'BHD', 'Bahrain VAT 10%', '10']);
+          }
+          lines.push([jDate, ref, 'EXP-', e.description || e.category, 'Petty Cash / Till Drawer', `Cash Payout ${ref}`, '0.000', amt.toFixed(3), 'BHD', '', '']);
+        }
+        const csv = lines.map(r => r.map(escapeCsvCell).join(',')).join('\n');
+        reply.header('Content-Type', 'text/csv; charset=utf-8');
+        reply.header('Content-Disposition', `attachment; filename="zoho-books-journal-${startDateStr}_to_${endDateStr}.csv"`);
+        return reply.send(csv);
+      }
+
+      // tally_xml
+      const voucherXmlParts = [];
+      for (const s of sales) {
+        const gross = roundBhd(Number(s.total ?? s.totalAmount ?? 0));
+        if (gross <= 0) continue;
+        const vat = roundBhd(Number(s.vatTotal ?? s.totalVat ?? 0));
+        const net = roundBhd(gross - vat);
+        const ymd = String(s.createdAt || startDateStr).slice(0, 10).replace(/-/g, '');
+        const inv = escapeXml(s.invoiceNo || s.id);
+        const pType = String(s.paymentType || 'CASH').toUpperCase();
+        const partyLedger = pType.includes('KHATA') || pType.includes('CREDIT')
+          ? 'Khata Debtors'
+          : (pType === 'CASH' ? 'Cash-in-Hand' : 'Bank Account');
+
+        voucherXmlParts.push(`      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <VOUCHER VCHTYPE="Sales" ACTION="Create">
+          <DATE>${ymd}</DATE>
+          <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>${inv}</VOUCHERNUMBER>
+          <PARTYLEDGERNAME>${escapeXml(partyLedger)}</PARTYLEDGERNAME>
+          <NARRATION>POS Invoice ${inv} (${escapeXml(pType)})</NARRATION>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>${escapeXml(partyLedger)}</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <AMOUNT>-${gross.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Retail Sales</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${net.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>${vat > 0 ? `
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Output VAT 10%</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${vat.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>` : ''}
+        </VOUCHER>
+      </TALLYMESSAGE>`);
+      }
+
+      for (const e of expenses) {
+        const amt = roundBhd(Number(e.amount || 0));
+        if (amt <= 0) continue;
+        const ymd = String(e.createdAt || startDateStr).slice(0, 10).replace(/-/g, '');
+        const ref = escapeXml(`EXP-${String(e.id).slice(0, 8)}`);
+        voucherXmlParts.push(`      <TALLYMESSAGE xmlns:UDF="TallyUDF">
+        <VOUCHER VCHTYPE="Payment" ACTION="Create">
+          <DATE>${ymd}</DATE>
+          <VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>${ref}</VOUCHERNUMBER>
+          <PARTYLEDGERNAME>${escapeXml(e.category || 'Expenses')}</PARTYLEDGERNAME>
+          <NARRATION>${escapeXml(e.description || e.category || 'Cash Out')}</NARRATION>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>${escapeXml(e.category || 'Operating Expenses')}</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <AMOUNT>-${amt.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST>
+            <LEDGERNAME>Cash-in-Hand</LEDGERNAME>
+            <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <AMOUNT>${amt.toFixed(3)}</AMOUNT>
+          </ALLLEDGERENTRIES.LIST>
+        </VOUCHER>
+      </TALLYMESSAGE>`);
+      }
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+      </REQUESTDESC>
+      <REQUESTDATA>
+${voucherXmlParts.join('\n')}
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+      reply.header('Content-Type', 'application/xml; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename="tally-prime-vouchers-${startDateStr}_to_${endDateStr}.xml"`);
+      return reply.send(xml);
+    } catch (err) {
+      fastify.log.error(err, 'CPA report export failed');
+      return reply.status(500).send({ success: false, error: 'Export failed', details: err.message });
     }
   });
 

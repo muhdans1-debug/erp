@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import { db } from '../db.js';
-import { getAllCustomersWithBalances, getCustomerWithBalanceById, fetchMessGroupDetails, syncCustomerMessMemberships } from './khata.js';
+import { getAllCustomersWithBalances, getCustomerWithBalanceById, fetchMessGroupDetails, syncCustomerMessMemberships, syncPersonalNfcCardRegistry } from './khata.js';
 import { verifyManagerPin, isManagerAuthorized, isPosOrStaffAuthorized } from '../middleware/auth.js';
 import { extractCustomerLookupToken } from '../shared/scanClassifier.js';
 import {
@@ -12,7 +12,7 @@ import {
   getBridgeStatus,
   broadcastBridgeWsEvent
 } from '../services/counterBridge.js';
-import { mirrorMessGroupToCloud, mirrorMessGroupRosterToCloud, mirrorMessCardToCloud, mirrorMessGroupTombstoneToCloud, mirrorLedgerEntryToCloud, recordOutboxEvent } from '../services/cloudSync.js';
+import { mirrorCustomerToCloud, mirrorMessGroupToCloud, mirrorMessGroupRosterToCloud, mirrorMessCardToCloud, mirrorMessGroupTombstoneToCloud, mirrorLedgerEntryToCloud, recordOutboxEvent } from '../services/cloudSync.js';
 
 // Helper to resolve an NFC tag UID to either a DUAL (Personal + Mess), PERSONAL customer, or generic MESS group
 const resolveNfcTagDetails = async (uid) => {
@@ -65,7 +65,7 @@ const resolveNfcTagDetails = async (uid) => {
 
   let nfcCard = null;
 
-  // 1. Try local LibSQL replica (Exact match only - wildcards rejected to prevent identity confusion)
+  // 1. Check NfcCard (for communal MESS cards) + prioritize authoritative Customer card columns over stale NfcCard rows
   if (!customer && cleanNoColon.length >= 4) {
     try {
       const res = await db.execute({
@@ -73,7 +73,7 @@ const resolveNfcTagDetails = async (uid) => {
           SELECT tag_id, card_type, customer_id, mess_id 
           FROM NfcCard 
           WHERE UPPER(tag_id) = ? 
-             OR REPLACE(UPPER(tag_id), ':', '') = ?
+             OR REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?
           LIMIT 1
         `,
         args: [cleanUid, cleanNoColon]
@@ -85,21 +85,20 @@ const resolveNfcTagDetails = async (uid) => {
       console.warn('NfcCard check note:', err?.message);
     }
 
-    if (nfcCard && nfcCard.customer_id) {
-      customer = await getCustomerWithBalanceById(nfcCard.customer_id);
-    }
+    const isPureMessTag = Boolean(nfcCard && String(nfcCard.card_type || '').toUpperCase() === 'MESS' && !nfcCard.customer_id && nfcCard.mess_id);
 
-    if (!customer) {
-      // Direct SQL lookup by card ID if the foreign key isn't mapped
+    if (!isPureMessTag) {
+      // Authoritative direct SQL lookup on Customer columns first so reassigned cards are never hijacked by stale NfcCard rows
       try {
         const cardRes = await db.execute({
           sql: `SELECT id FROM Customer 
-                WHERE UPPER(nfcCardId) = ? 
-                   OR UPPER(cardUid) = ? 
-                   OR UPPER(nfc_card_id) = ? 
-                   OR REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', '') = ? 
-                   OR REPLACE(UPPER(COALESCE(cardUid, '')), ':', '') = ? 
-                   OR REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', '') = ?
+                WHERE UPPER(COALESCE(nfcCardId, '')) = ? 
+                   OR UPPER(COALESCE(cardUid, '')) = ? 
+                   OR UPPER(COALESCE(nfc_card_id, '')) = ? 
+                   OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ? 
+                   OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ? 
+                   OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?
+                ORDER BY COALESCE(is_active, 1) DESC
                 LIMIT 1`,
           args: [cleanUid, cleanUid, cleanUid, cleanNoColon, cleanNoColon, cleanNoColon]
         });
@@ -110,6 +109,10 @@ const resolveNfcTagDetails = async (uid) => {
       } catch (e) {
         console.warn('Direct NFC SQL lookup note:', e?.message);
       }
+    }
+
+    if (!customer && nfcCard && nfcCard.customer_id) {
+      customer = await getCustomerWithBalanceById(nfcCard.customer_id);
     }
   }
 
@@ -776,28 +779,6 @@ fastify.post('/api/nfc/assign', async (request, reply) => {
         return reply.status(400).send({ success: false, error: 'customer_id is required for personal card' });
       }
 
-      const cleanNoColon = cleanTag.replace(/[:\-]/g, '');
-      // Atomically clear this card UID from any previous holder so duplicate-card deadlocks never occur
-      await db.execute({
-        sql: `UPDATE Customer
-              SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL
-              WHERE id != ?
-                AND (UPPER(COALESCE(cardUid, '')) = ?
-                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
-                  OR UPPER(COALESCE(nfcCardId, '')) = ?
-                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
-                  OR UPPER(COALESCE(nfc_card_id, '')) = ?)`,
-        args: [customer_id, cleanTag, cleanNoColon, cleanTag, cleanNoColon, cleanTag]
-      }).catch(() => {});
-
-      await db.orm.Customer.where({ id: customer_id }).update({ cardUid: cleanTag });
-      try {
-        await db.execute({
-          sql: 'UPDATE Customer SET nfc_card_id = ?, cardUid = ?, nfcCardId = ? WHERE id = ?',
-          args: [cleanTag, cleanTag, cleanTag, customer_id]
-        });
-      } catch { }
-
       // Synchronize multiple mess groups (or single mess group) via MessMember junction table
       const targetMessIds = mess_ids !== undefined ? mess_ids : (mess_id !== undefined ? mess_id : undefined);
       if (targetMessIds !== undefined) {
@@ -806,16 +787,19 @@ fastify.post('/api/nfc/assign', async (request, reply) => {
 
       const primaryMessId = Array.isArray(targetMessIds) ? (targetMessIds[0] || null) : (targetMessIds || null);
 
+      await db.orm.Customer.where({ id: customer_id }).update({ cardUid: cleanTag });
       try {
         await db.execute({
-          sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt) 
-                VALUES (?, 'PERSONAL', ?, ?, datetime('now'))
-                ON CONFLICT(tag_id) DO UPDATE SET card_type = 'PERSONAL', customer_id = excluded.customer_id, mess_id = excluded.mess_id;`,
-          args: [cleanTag, customer_id, primaryMessId]
+          sql: 'UPDATE Customer SET nfc_card_id = ?, cardUid = ?, nfcCardId = ? WHERE id = ?',
+          args: [cleanTag, cleanTag, cleanTag, customer_id]
         });
       } catch { }
+      await syncPersonalNfcCardRegistry(db, customer_id, cleanTag, primaryMessId);
 
       const updated = await getCustomerWithBalanceById(customer_id);
+      if (updated) {
+        mirrorCustomerToCloud(updated).catch(() => {});
+      }
       if (fastify.websocketServer?.clients) {
         const event = {
           type: 'NFC_ASSIGNED',
@@ -849,28 +833,44 @@ fastify.post('/api/nfc/unlink', async (request, reply) => {
       return reply.status(400).send({ success: false, error: 'tag_id is required' });
     }
 
+    const cleanNoColon = cleanTag.replace(/[:\-]/g, '');
+    let affectedCustomerIds = [];
+    try {
+      const holdersRes = await db.execute({
+        sql: `SELECT id FROM Customer
+              WHERE UPPER(COALESCE(cardUid, '')) = ?
+                 OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                 OR UPPER(COALESCE(nfcCardId, '')) = ?
+                 OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                 OR UPPER(COALESCE(nfc_card_id, '')) = ?`,
+        args: [cleanTag, cleanNoColon, cleanTag, cleanNoColon, cleanTag]
+      });
+      affectedCustomerIds = (holdersRes.rows || []).map((r) => String(r.id));
+    } catch { }
+
     try {
       await db.execute({
-        sql: `UPDATE Customer SET cardUid = NULL, nfc_card_id = NULL, nfcCardId = NULL WHERE UPPER(cardUid) = ? OR UPPER(COALESCE(nfc_card_id, '')) = ? OR UPPER(COALESCE(nfcCardId, '')) = ? OR REPLACE(UPPER(cardUid), ':', '') = ?`,
-        args: [cleanTag, cleanTag, cleanTag, cleanTag.replace(/:/g, '')]
+        sql: `UPDATE Customer SET cardUid = NULL, nfc_card_id = NULL, nfcCardId = NULL, updatedAt = datetime('now') WHERE UPPER(cardUid) = ? OR UPPER(COALESCE(nfc_card_id, '')) = ? OR UPPER(COALESCE(nfcCardId, '')) = ? OR REPLACE(UPPER(cardUid), ':', '') = ?`,
+        args: [cleanTag, cleanTag, cleanTag, cleanNoColon]
       });
       await db.execute({
         sql: `DELETE FROM NfcCard WHERE UPPER(tag_id) = ? OR REPLACE(UPPER(tag_id), ':', '') = ?`,
-        args: [cleanTag, cleanTag.replace(/:/g, '')]
+        args: [cleanTag, cleanNoColon]
       });
     } catch { }
 
-    if (db) {
-      try {
-        await db.execute({
-          sql: `UPDATE Customer SET cardUid = NULL, nfc_card_id = NULL, nfcCardId = NULL WHERE UPPER(cardUid) = ? OR UPPER(COALESCE(nfc_card_id, '')) = ? OR UPPER(COALESCE(nfcCardId, '')) = ? OR REPLACE(UPPER(cardUid), ':', '') = ?`,
-          args: [cleanTag, cleanTag, cleanTag, cleanTag.replace(/:/g, '')]
-        });
-        await db.execute({
-          sql: `DELETE FROM NfcCard WHERE UPPER(tag_id) = ? OR REPLACE(UPPER(tag_id), ':', '') = ?`,
-          args: [cleanTag, cleanTag.replace(/:/g, '')]
-        });
-      } catch { }
+    // Mirror card release to Turso Cloud (and record outbox fallback if offline)
+    await recordOutboxEvent(db, 'CARD_REBOUND', affectedCustomerIds[0] || cleanTag, {
+      tagId: cleanTag,
+      tag_id: cleanTag,
+      action: 'UNBIND',
+      previousHolderId: affectedCustomerIds[0] || null,
+      targetCustomerId: null
+    }).catch(() => {});
+    for (const affId of affectedCustomerIds) {
+      getCustomerWithBalanceById(affId).then((cObj) => {
+        if (cObj) mirrorCustomerToCloud(cObj).catch(() => {});
+      }).catch(() => {});
     }
 
     return { success: true, tag_id: cleanTag, message: 'Card unlinked successfully' };
@@ -1083,11 +1083,7 @@ fastify.post('/api/nfc/rebind', async (request, reply) => {
           });
         }
 
-        await tx.execute({
-          sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
-                VALUES (?, 'PERSONAL', ?, ?, datetime('now'))`,
-          args: [cleanUid, targetCustomerId, targetCustomer?.mess_id || null]
-        });
+        await syncPersonalNfcCardRegistry(tx, targetCustomerId, cleanUid, targetCustomer?.mess_id || null);
       }
 
       // 4. Write immutable SecurityAuditLog event
@@ -1134,11 +1130,21 @@ fastify.post('/api/nfc/rebind', async (request, reply) => {
     }
 
     await recordOutboxEvent(db, 'CARD_REBOUND', targetCustomerId || cleanUid, {
+      tagId: cleanUid,
       tag_id: cleanUid,
       action,
       previousHolderId: oldHolder?.id || null,
       targetCustomerId
     }).catch(() => {});
+
+    if (oldHolder?.id && !isSameHolder) {
+      getCustomerWithBalanceById(oldHolder.id).then((prevObj) => {
+        if (prevObj) mirrorCustomerToCloud(prevObj).catch(() => {});
+      }).catch(() => {});
+    }
+    if (updatedCustomer) {
+      mirrorCustomerToCloud(updatedCustomer).catch(() => {});
+    }
 
     return {
       success: true,

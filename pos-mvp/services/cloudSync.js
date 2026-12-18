@@ -92,6 +92,39 @@ export function recordCloudSyncSuccess() {
 }
 
 /**
+ * Parse either ISO-8601 ('...Z' / '+03:00') or SQLite datetime('now') ('YYYY-MM-DD HH:MM:SS' UTC) to epoch ms.
+ */
+export function parseSqliteUtcOrIsoMs(val) {
+  if (!val) return NaN;
+  const s = String(val).trim();
+  if (!s) return NaN;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s) && !s.endsWith('Z')) {
+    return Date.parse(s.replace(' ', 'T') + 'Z');
+  }
+  return Date.parse(s);
+}
+
+/**
+ * Build an index-friendly WHERE predicate that matches both SQLite space-separated UTC
+ * timestamps ('YYYY-MM-DD HH:MM:SS') and ISO-8601 'T' timestamps >= sinceMs.
+ */
+export function buildMixedFormatTimestampWhere(col, sinceMs) {
+  const safeMs = Math.max(0, Number(sinceMs) || 0);
+  const isoSince = new Date(safeMs).toISOString();
+  const spaceSince = isoSince.slice(0, 19).replace('T', ' ');
+  const dayTBoundary = `${isoSince.slice(0, 10)}T`;
+  return {
+    sql: `((${col} >= ? AND ${col} < ?) OR ${col} >= ?)`,
+    args: [spaceSince, dayTBoundary, isoSince]
+  };
+}
+
+let pullDeltaTickCount = 0;
+let reconcilePassCount = 0;
+let lastHeavyReconcileAtMs = 0;
+const HEAVY_RECONCILE_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+
+/**
  * Safely format argument for SQL queries
  */
 function toSqlArg(val) {
@@ -441,13 +474,152 @@ export async function mirrorProductTombstoneToCloud(id, barcode, name, options =
 }
 
 /**
+ * Returns true if the error is a SQLite UNIQUE constraint violation.
+ * Single-row constraint collisions must never trip the global circuit breaker.
+ */
+export function isSqliteUniqueConstraintError(err) {
+  const msg = String(err?.message || err || '');
+  return msg.includes('SQLITE_CONSTRAINT_UNIQUE') || msg.includes('UNIQUE constraint failed');
+}
+
+/**
+ * Release conflicting Cloud Customer unique keys (cardUid / nfcCardId / access_token)
+ * from stale rows when the local authoritative database confirms another customer owns them.
+ */
+export async function releaseConflictingCloudCustomerKeys(
+  cloudClient,
+  localDb,
+  customerId,
+  cleanCardUid,
+  cleanAccessToken,
+  updatedAt = new Date().toISOString()
+) {
+  let cardConflictLocalHolder = null;
+  const releasedCustomerIds = [];
+
+  if (cleanCardUid) {
+    const cleanNoColon = cleanCardUid.replace(/[:\-]/g, '');
+    if (localDb) {
+      const localConflict = await localDb.execute({
+        sql: `SELECT id, name FROM Customer
+              WHERE id != ?
+                AND COALESCE(is_active, 1) = 1
+                AND (UPPER(COALESCE(cardUid, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfcCardId, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfc_card_id, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?)
+              LIMIT 1`,
+        args: [customerId, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon]
+      });
+      if (localConflict.rows && localConflict.rows[0]) {
+        cardConflictLocalHolder = {
+          id: String(localConflict.rows[0].id),
+          name: String(localConflict.rows[0].name || '')
+        };
+      }
+    }
+
+    if (!cardConflictLocalHolder && cloudClient) {
+      const cloudHolders = await cloudClient.execute({
+        sql: `SELECT id, name FROM Customer
+              WHERE id != ?
+                AND (UPPER(COALESCE(cardUid, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfcCardId, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfc_card_id, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?)`,
+        args: [customerId, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon]
+      });
+      if (cloudHolders.rows && cloudHolders.rows.length > 0) {
+        for (const row of cloudHolders.rows) {
+          releasedCustomerIds.push(String(row.id));
+        }
+        await cloudClient.execute({
+          sql: `UPDATE Customer
+                SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL, updatedAt = ?
+                WHERE id != ?
+                  AND (UPPER(COALESCE(cardUid, '')) = ?
+                    OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                    OR UPPER(COALESCE(nfcCardId, '')) = ?
+                    OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                    OR UPPER(COALESCE(nfc_card_id, '')) = ?
+                    OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?)`,
+          args: [updatedAt, customerId, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon, cleanCardUid, cleanNoColon]
+        });
+        console.log(`🔓 [CloudSync] Released stale Cloud NFC card ${cleanCardUid} from [${releasedCustomerIds.join(', ')}] before binding ${customerId}.`);
+      }
+      await cloudClient.execute({
+        sql: `DELETE FROM NfcCard
+              WHERE (UPPER(tag_id) = ? OR REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?)
+                AND COALESCE(customer_id, '') != ?`,
+        args: [cleanCardUid, cleanNoColon, customerId]
+      }).catch(() => {});
+    }
+  }
+
+  if (cleanAccessToken && cloudClient) {
+    let tokenHeldLocallyElsewhere = false;
+    if (localDb) {
+      const localTok = await localDb.execute({
+        sql: `SELECT id FROM Customer WHERE id != ? AND access_token = ? LIMIT 1`,
+        args: [customerId, cleanAccessToken]
+      });
+      tokenHeldLocallyElsewhere = Boolean(localTok.rows && localTok.rows[0]);
+    }
+    if (!tokenHeldLocallyElsewhere) {
+      await cloudClient.execute({
+        sql: `UPDATE Customer SET access_token = id, updatedAt = ? WHERE access_token = ? AND id != ?`,
+        args: [updatedAt, cleanAccessToken, customerId]
+      }).catch(() => {});
+    }
+  }
+
+  return { cardConflictLocalHolder, releasedCustomerIds };
+}
+
+/**
+ * Re-sync any KhataLedger entries for a customer that were quarantined on missing parent FK
+ * once the parent Customer row is confirmed present in Turso Cloud.
+ */
+export async function healQuarantinedLedgerForCustomer(customerId, clients = {}) {
+  const localDb = clients.db || db;
+  const cloudClient = clients.cloudClient || tursoCloudClient;
+  if (!localDb || !cloudClient || !customerId) return { attempted: 0, healed: 0 };
+
+  const quarantined = await localDb.execute({
+    sql: `SELECT * FROM KhataLedger
+          WHERE customerId = ? AND syncStatus = 'QUARANTINED_FK'
+          ORDER BY COALESCE(chainSeq, 0) ASC, created_at ASC`,
+    args: [customerId]
+  });
+  const rows = quarantined.rows || [];
+  let healed = 0;
+  for (const entry of rows) {
+    const ok = await mirrorLedgerEntryToCloud(entry, {
+      ...clients,
+      skipParentHealRecursion: true
+    });
+    if (ok) healed++;
+  }
+  if (rows.length > 0) {
+    console.log(`🩺 [CloudSync] Quarantined FK recovery for ${customerId}: ${healed}/${rows.length} ledger rows restored.`);
+  }
+  return { attempted: rows.length, healed };
+}
+
+/**
  * 4. Asynchronously mirror a customer create or update to Turso Cloud
  */
 export async function mirrorCustomerToCloud(customer, options = {}) {
-  if (!tursoCloudClient || !customer || !customer.id) return false;
-  if (Date.now() < cloudBackoffUntil) {
-    if (!options.fromOutbox) {
-      recordOutboxEvent(db, 'CUSTOMER_UPSERT', String(customer.id), { customerId: customer.id }).catch(() => {});
+  const cloudClient = options.cloudClient || tursoCloudClient;
+  const localDb = options.db || db;
+  if (!cloudClient || !customer || !customer.id) return false;
+  if (!options.ignoreBackoff && Date.now() < cloudBackoffUntil) {
+    if (!options.fromOutbox && localDb) {
+      recordOutboxEvent(localDb, 'CUSTOMER_UPSERT', String(customer.id), { customerId: customer.id }).catch(() => {});
     }
     return false;
   }
@@ -455,67 +627,107 @@ export async function mirrorCustomerToCloud(customer, options = {}) {
   try {
     const updatedAt = customer.updatedAt ? new Date(customer.updatedAt).toISOString() : new Date().toISOString();
     const pin = customer.khataPin || customer.khata_pin || customer.pin || null;
+    const rawCardUid = customer.cardUid || customer.nfcCardId || customer.nfc_card_id || null;
+    let effectiveCardUid = rawCardUid && String(rawCardUid).trim() ? String(rawCardUid).trim().toUpperCase() : null;
+    const accessToken = customer.access_token || customer.id;
+    const isActiveVal = customer.is_active ?? customer.isActive ?? 1;
 
-    await tursoCloudClient.execute({
-      sql: `INSERT INTO Customer (
-        id, tenantId, name, phone, cpr, batchNo, description,
-        nfcCardId, cardUid, nfc_card_id, balance, khataPin, khata_pin,
-        pin, access_token, credit_limit, is_active, isActive, mess_id,
-        card_deposit_amount, card_deposit_status, card_deposit_receipt_no, card_deposit_date,
-        card_type, payday_day_of_month, cash_advance_balance,
-        createdAt, updatedAt
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name,
-        phone = excluded.phone,
-        cpr = excluded.cpr,
-        description = excluded.description,
-        nfcCardId = excluded.nfcCardId,
-        cardUid = excluded.cardUid,
-        nfc_card_id = excluded.nfc_card_id,
-        balance = excluded.balance,
-        khataPin = excluded.khataPin,
-        khata_pin = excluded.khata_pin,
-        pin = excluded.pin,
-        credit_limit = excluded.credit_limit,
-        mess_id = excluded.mess_id,
-        card_deposit_amount = excluded.card_deposit_amount,
-        card_deposit_status = excluded.card_deposit_status,
-        card_deposit_receipt_no = COALESCE(excluded.card_deposit_receipt_no, Customer.card_deposit_receipt_no),
-        card_deposit_date = COALESCE(excluded.card_deposit_date, Customer.card_deposit_date),
-        card_type = COALESCE(excluded.card_type, Customer.card_type),
-        payday_day_of_month = COALESCE(excluded.payday_day_of_month, Customer.payday_day_of_month),
-        cash_advance_balance = COALESCE(excluded.cash_advance_balance, Customer.cash_advance_balance),
-        updatedAt = excluded.updatedAt`,
-      args: [
+    const { cardConflictLocalHolder } = await releaseConflictingCloudCustomerKeys(
+      cloudClient,
+      localDb,
+      customer.id,
+      effectiveCardUid,
+      accessToken,
+      updatedAt
+    );
+
+    if (cardConflictLocalHolder) {
+      // Stale customer payload tried to assert a card UID now owned by another active local customer.
+      console.warn(`⚠️ [CloudSync] Skipping stale cardUid ${effectiveCardUid} for ${customer.id}; active local owner is ${cardConflictLocalHolder.name} (${cardConflictLocalHolder.id}).`);
+      effectiveCardUid = null;
+    }
+
+    const executeUpsert = async (cardUidArg) => {
+      await cloudClient.execute({
+        sql: `INSERT INTO Customer (
+          id, tenantId, name, phone, cpr, batchNo, description,
+          nfcCardId, cardUid, nfc_card_id, balance, khataPin, khata_pin,
+          pin, access_token, credit_limit, is_active, isActive, mess_id,
+          card_deposit_amount, card_deposit_status, card_deposit_receipt_no, card_deposit_date,
+          card_type, payday_day_of_month, cash_advance_balance,
+          createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          phone = excluded.phone,
+          cpr = excluded.cpr,
+          description = excluded.description,
+          nfcCardId = excluded.nfcCardId,
+          cardUid = excluded.cardUid,
+          nfc_card_id = excluded.nfc_card_id,
+          balance = excluded.balance,
+          khataPin = excluded.khataPin,
+          khata_pin = excluded.khata_pin,
+          pin = excluded.pin,
+          credit_limit = excluded.credit_limit,
+          is_active = COALESCE(excluded.is_active, Customer.is_active),
+          isActive = COALESCE(excluded.isActive, Customer.isActive),
+          mess_id = excluded.mess_id,
+          card_deposit_amount = excluded.card_deposit_amount,
+          card_deposit_status = excluded.card_deposit_status,
+          card_deposit_receipt_no = COALESCE(excluded.card_deposit_receipt_no, Customer.card_deposit_receipt_no),
+          card_deposit_date = COALESCE(excluded.card_deposit_date, Customer.card_deposit_date),
+          card_type = COALESCE(excluded.card_type, Customer.card_type),
+          payday_day_of_month = COALESCE(excluded.payday_day_of_month, Customer.payday_day_of_month),
+          cash_advance_balance = COALESCE(excluded.cash_advance_balance, Customer.cash_advance_balance),
+          updatedAt = excluded.updatedAt`,
+        args: [
+          customer.id,
+          customer.tenantId || 'tenant_askar_01',
+          customer.name,
+          customer.phone || null,
+          customer.cpr || null,
+          customer.batchNo || null,
+          customer.description || null,
+          cardUidArg,
+          cardUidArg,
+          cardUidArg,
+          customer.balance ?? 0.0,
+          pin,
+          pin,
+          pin,
+          accessToken,
+          customer.credit_limit ?? 30.0,
+          isActiveVal,
+          isActiveVal,
+          customer.mess_id || null,
+          customer.card_deposit_amount ?? 0.0,
+          customer.card_deposit_status || 'NONE',
+          customer.card_deposit_receipt_no || null,
+          customer.card_deposit_date || null,
+          customer.card_type || 'PHYSICAL_NFC',
+          customer.payday_day_of_month ?? 28,
+          customer.cash_advance_balance ?? 0.0,
+          customer.createdAt ? new Date(customer.createdAt).toISOString() : updatedAt,
+          updatedAt
+        ]
+      });
+    };
+
+    try {
+      await executeUpsert(effectiveCardUid);
+    } catch (upsertErr) {
+      if (!isSqliteUniqueConstraintError(upsertErr)) throw upsertErr;
+      const retryCheck = await releaseConflictingCloudCustomerKeys(
+        cloudClient,
+        localDb,
         customer.id,
-        customer.tenantId || 'tenant_askar_01',
-        customer.name,
-        customer.phone || null,
-        customer.cpr || null,
-        customer.batchNo || null,
-        customer.description || null,
-        customer.cardUid || customer.nfcCardId || null,
-        customer.cardUid || customer.nfcCardId || null,
-        customer.cardUid || customer.nfcCardId || null,
-        customer.balance ?? 0.0,
-        pin,
-        pin,
-        pin,
-        customer.access_token || customer.id,
-        customer.credit_limit ?? 30.0,
-        customer.mess_id || null,
-        customer.card_deposit_amount ?? 0.0,
-        customer.card_deposit_status || 'NONE',
-        customer.card_deposit_receipt_no || null,
-        customer.card_deposit_date || null,
-        customer.card_type || 'PHYSICAL_NFC',
-        customer.payday_day_of_month ?? 28,
-        customer.cash_advance_balance ?? 0.0,
-        customer.createdAt ? new Date(customer.createdAt).toISOString() : updatedAt,
+        effectiveCardUid,
+        accessToken,
         updatedAt
-      ]
-    });
+      );
+      await executeUpsert(retryCheck.cardConflictLocalHolder ? null : effectiveCardUid);
+    }
 
     // Membership rows in MessMember are mirrored explicitly by syncCustomerMessMemberships /
     // handleMessMemberDeparture / group roster endpoints, never inferred from read-helper unions.
@@ -524,14 +736,22 @@ export async function mirrorCustomerToCloud(customer, options = {}) {
       await mirrorCustomerMessMembershipsToCloud(customer.id, targetIds, customer.mess_id ?? null).catch(() => {});
     }
 
+    if (!options.skipHealQuarantined) {
+      await healQuarantinedLedgerForCustomer(customer.id, { db: localDb, cloudClient }).catch((hErr) => {
+        console.warn(`⚠️ [CloudSync] Post-upsert quarantine heal notice for ${customer.id}:`, hErr?.message || hErr);
+      });
+    }
+
     console.log(`☁️ [CloudSync] Customer '${customer.name}' (${customer.id}) mirrored to Turso Cloud.`);
     recordCloudSyncSuccess();
     return true;
   } catch (err) {
     console.warn(`⚠️ [CloudSync] Could not mirror customer ${customer.id} to cloud:`, err.message);
-    tripCloudSyncCircuitBreaker(err);
-    if (!options.fromOutbox) {
-      recordOutboxEvent(db, 'CUSTOMER_UPSERT', String(customer.id), { customerId: customer.id }).catch(() => {});
+    if (!isSqliteUniqueConstraintError(err)) {
+      tripCloudSyncCircuitBreaker(err);
+    }
+    if (!options.fromOutbox && localDb) {
+      recordOutboxEvent(localDb, 'CUSTOMER_UPSERT', String(customer.id), { customerId: customer.id }).catch(() => {});
     }
     return false;
   }
@@ -801,12 +1021,26 @@ export async function mirrorCustomerDeleteToCloud(customerId) {
 
   try {
     await tursoCloudClient.execute({
+      sql: `DELETE FROM NfcCard WHERE customer_id = ?`,
+      args: [customerId]
+    }).catch(() => {});
+    await tursoCloudClient.execute({
       sql: `DELETE FROM Customer WHERE id = ?`,
       args: [customerId]
     });
     console.log(`☁️ [CloudSync] Customer ${customerId} deleted from Turso Cloud.`);
     return true;
   } catch (err) {
+    try {
+      await tursoCloudClient.execute({
+        sql: `UPDATE Customer
+              SET is_active = 0, isActive = 0, cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL, updatedAt = datetime('now')
+              WHERE id = ?`,
+        args: [customerId]
+      });
+      console.log(`☁️ [CloudSync] Customer ${customerId} soft-deactivated & card released in Turso Cloud.`);
+      return true;
+    } catch {}
     console.warn(`⚠️ [CloudSync] Could not mirror customer deletion to cloud:`, err.message);
     return false;
   }
@@ -815,9 +1049,11 @@ export async function mirrorCustomerDeleteToCloud(customerId) {
 /**
  * 6. Asynchronously mirror a Khata ledger entry and update customer balance on Turso Cloud
  */
-export async function mirrorLedgerEntryToCloud(entry) {
-  if (!tursoCloudClient || !entry || !entry.id) return false;
-  if (Date.now() < cloudBackoffUntil) {
+export async function mirrorLedgerEntryToCloud(entry, options = {}) {
+  const cloudClient = options.cloudClient || tursoCloudClient;
+  const localDb = options.db || db;
+  if (!cloudClient || !entry || !entry.id) return false;
+  if (!options.ignoreBackoff && Date.now() < cloudBackoffUntil) {
     return false; // Circuit breaker active: throttle request
   }
 
@@ -877,19 +1113,24 @@ export async function mirrorLedgerEntryToCloud(entry) {
 
     const tSync0 = Date.now();
     try {
-      await tursoCloudClient.batch(statements, 'write');
+      await cloudClient.batch(statements, 'write');
     } catch (batchErr) {
       const msg = String(batchErr?.message || '');
       if (msg.includes('FOREIGN KEY') || msg.includes('SQLITE_CONSTRAINT_FOREIGNKEY')) {
         // Attempt self-heal: ensure parent Customer row exists in Turso first, then retry once
         let healed = false;
-        if (customerId) {
+        if (customerId && !options.skipParentHealRecursion && localDb) {
           try {
-            const custRes = await db.execute({ sql: `SELECT * FROM Customer WHERE id = ? LIMIT 1`, args: [customerId] });
+            const custRes = await localDb.execute({ sql: `SELECT * FROM Customer WHERE id = ? LIMIT 1`, args: [customerId] });
             if (custRes.rows && custRes.rows[0]) {
-              const custSynced = await mirrorCustomerToCloud(custRes.rows[0]);
+              const custSynced = await mirrorCustomerToCloud(custRes.rows[0], {
+                skipHealQuarantined: true,
+                db: localDb,
+                cloudClient,
+                ignoreBackoff: options.ignoreBackoff
+              });
               if (custSynced) {
-                await tursoCloudClient.batch(statements, 'write');
+                await cloudClient.batch(statements, 'write');
                 healed = true;
               }
             }
@@ -897,7 +1138,9 @@ export async function mirrorLedgerEntryToCloud(entry) {
         }
         if (!healed) {
           console.warn(`⚠️ [CloudSync] Quarantining orphaned ledger entry ${entry.id} (missing parent FK in cloud): ${msg}`);
-          await db.execute({ sql: `UPDATE KhataLedger SET syncStatus = 'QUARANTINED_FK' WHERE id = ?`, args: [entry.id] }).catch(() => {});
+          if (localDb) {
+            await localDb.execute({ sql: `UPDATE KhataLedger SET syncStatus = 'QUARANTINED_FK' WHERE id = ?`, args: [entry.id] }).catch(() => {});
+          }
           return false; // Do NOT trip global circuit breaker for a single orphaned row
         }
       } else {
@@ -907,10 +1150,12 @@ export async function mirrorLedgerEntryToCloud(entry) {
     congestionGovernor.updateWanRtt(Date.now() - tSync0);
 
     // Mark local ledger as SYNCED
-    await db.execute({
-      sql: `UPDATE KhataLedger SET syncStatus = 'SYNCED' WHERE id = ?`,
-      args: [entry.id]
-    });
+    if (localDb) {
+      await localDb.execute({
+        sql: `UPDATE KhataLedger SET syncStatus = 'SYNCED' WHERE id = ?`,
+        args: [entry.id]
+      });
+    }
 
     recordCloudSyncSuccess();
     console.log(`☁️ [CloudSync] Ledger entry ${entry.id} (${entry.type} ${entry.amount}) mirrored to Turso Cloud.`);
@@ -1011,59 +1256,84 @@ export async function syncAllPendingToCloud() {
       }
     }
 
-    // C. Reconcile Disbanded Tombstones & Active Mess Groups/Members to Cloud
+    // C. Reconcile Disbanded Tombstones & Active Mess Groups/Members to Cloud ONLY when local state changed
     if (Date.now() >= cloudBackoffUntil) {
       try {
-        const lTombstones = await db.execute(`SELECT * FROM DisbandedMessGroup`);
-        for (const t of lTombstones.rows || []) {
-          if (Date.now() < cloudBackoffUntil) break;
-          await tursoCloudClient.batch([
-            {
-              sql: `INSERT INTO DisbandedMessGroup (id, group_name, tenantId, disbandedAt)
-                    VALUES (?, ?, ?, ?)
-                    ON CONFLICT(id) DO NOTHING`,
-              args: [t.id, t.group_name || 'Disbanded Group', t.tenantId || 'tenant_askar_01', t.disbandedAt || new Date().toISOString()]
-            },
-            { sql: `DELETE FROM MessMember WHERE mess_id = ?`, args: [t.id] },
-            { sql: `UPDATE Customer SET mess_id = NULL WHERE mess_id = ?`, args: [t.id] },
-            { sql: `DELETE FROM NfcCard WHERE mess_id = ?`, args: [t.id] },
-            { sql: `DELETE FROM MessGroup WHERE id = ?`, args: [t.id] }
-          ], 'write');
-        }
-        const pendingMmRes = await db.execute({
-          sql: `SELECT entityId FROM OutboxEvent WHERE status = 'PENDING' AND topic IN ('MESS_MEMBERS_SYNC', 'MESS_MEMBER_DEPART', 'MESS_GROUP_ROSTER_SYNC')`,
-          args: []
-        }).catch(() => ({ rows: [] }));
-        const pendingMmEntities = new Set((pendingMmRes.rows || []).map(r => String(r.entityId)));
+        const [dgStat, mgStat, mmStat, storedDigestRes] = await Promise.all([
+          db.execute(`SELECT COUNT(*) AS cnt FROM DisbandedMessGroup`),
+          db.execute(`SELECT COUNT(*) AS cnt, COALESCE(SUM(roster_updated_ms), 0) AS msSum FROM MessGroup`),
+          db.execute(`SELECT COUNT(*) AS cnt, COALESCE(SUM(is_active), 0) AS activeSum, COALESCE(SUM(updated_at_ms), 0) AS msSum FROM MessMember`),
+          db.execute({ sql: `SELECT value FROM StoreSetting WHERE key = 'cloud_mess_sync_digest' LIMIT 1`, args: [] }).catch(() => ({ rows: [] }))
+        ]);
+        const currentMessDigest = [
+          dgStat.rows?.[0]?.cnt || 0,
+          mgStat.rows?.[0]?.cnt || 0,
+          mgStat.rows?.[0]?.msSum || 0,
+          mmStat.rows?.[0]?.cnt || 0,
+          mmStat.rows?.[0]?.activeSum || 0,
+          mmStat.rows?.[0]?.msSum || 0
+        ].join(':');
+        const lastSyncedDigest = storedDigestRes.rows?.[0]?.value ? String(storedDigestRes.rows[0].value) : null;
 
-        const lGroups = await db.execute(`SELECT * FROM MessGroup WHERE id NOT IN (SELECT id FROM DisbandedMessGroup)`);
-        for (const g of lGroups.rows || []) {
-          if (Date.now() < cloudBackoffUntil) break;
-          await tursoCloudClient.execute({
-            sql: `INSERT INTO MessGroup (id, tenantId, group_name, roster_updated_ms, createdAt)
-                  VALUES (?, ?, ?, ?, ?)
-                  ON CONFLICT(id) DO UPDATE SET
-                    group_name = excluded.group_name,
-                    roster_updated_ms = CASE WHEN excluded.roster_updated_ms > COALESCE(MessGroup.roster_updated_ms, 0) THEN excluded.roster_updated_ms ELSE COALESCE(MessGroup.roster_updated_ms, 0) END`,
-            args: [g.id, g.tenantId || 'tenant_askar_01', g.group_name, Number(g.roster_updated_ms || 0), g.createdAt || new Date().toISOString()]
-          });
-        }
-        const lMembers = await db.execute(`
-          SELECT mm.* FROM MessMember mm 
-          WHERE mm.mess_id NOT IN (SELECT id FROM DisbandedMessGroup)
-        `);
-        for (const m of lMembers.rows || []) {
-          if (Date.now() < cloudBackoffUntil) break;
-          if (pendingMmEntities.has(String(m.customer_id)) || pendingMmEntities.has(String(m.mess_id))) continue;
-          await tursoCloudClient.execute({
-            sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at, updated_at_ms)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                  ON CONFLICT(mess_id, customer_id) DO UPDATE SET
-                    is_active = excluded.is_active,
-                    updated_at_ms = excluded.updated_at_ms
-                  WHERE excluded.updated_at_ms >= COALESCE(MessMember.updated_at_ms, 0)`,
-            args: [m.id, m.tenantId || 'tenant_askar_01', m.mess_id, m.customer_id, m.role || 'MEMBER', m.is_active ?? 1, m.joined_at || new Date().toISOString(), Number(m.updated_at_ms || 0)]
-          });
+        if (currentMessDigest !== lastSyncedDigest) {
+          const lTombstones = await db.execute(`SELECT * FROM DisbandedMessGroup`);
+          for (const t of lTombstones.rows || []) {
+            if (Date.now() < cloudBackoffUntil) break;
+            await tursoCloudClient.batch([
+              {
+                sql: `INSERT INTO DisbandedMessGroup (id, group_name, tenantId, disbandedAt)
+                      VALUES (?, ?, ?, ?)
+                      ON CONFLICT(id) DO NOTHING`,
+                args: [t.id, t.group_name || 'Disbanded Group', t.tenantId || 'tenant_askar_01', t.disbandedAt || new Date().toISOString()]
+              },
+              { sql: `DELETE FROM MessMember WHERE mess_id = ?`, args: [t.id] },
+              { sql: `UPDATE Customer SET mess_id = NULL WHERE mess_id = ?`, args: [t.id] },
+              { sql: `DELETE FROM NfcCard WHERE mess_id = ?`, args: [t.id] },
+              { sql: `DELETE FROM MessGroup WHERE id = ?`, args: [t.id] }
+            ], 'write');
+          }
+          const pendingMmRes = await db.execute({
+            sql: `SELECT entityId FROM OutboxEvent WHERE status = 'PENDING' AND topic IN ('MESS_MEMBERS_SYNC', 'MESS_MEMBER_DEPART', 'MESS_GROUP_ROSTER_SYNC')`,
+            args: []
+          }).catch(() => ({ rows: [] }));
+          const pendingMmEntities = new Set((pendingMmRes.rows || []).map(r => String(r.entityId)));
+
+          const lGroups = await db.execute(`SELECT * FROM MessGroup WHERE id NOT IN (SELECT id FROM DisbandedMessGroup)`);
+          for (const g of lGroups.rows || []) {
+            if (Date.now() < cloudBackoffUntil) break;
+            await tursoCloudClient.execute({
+              sql: `INSERT INTO MessGroup (id, tenantId, group_name, roster_updated_ms, createdAt)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                      group_name = excluded.group_name,
+                      roster_updated_ms = CASE WHEN excluded.roster_updated_ms > COALESCE(MessGroup.roster_updated_ms, 0) THEN excluded.roster_updated_ms ELSE COALESCE(MessGroup.roster_updated_ms, 0) END`,
+              args: [g.id, g.tenantId || 'tenant_askar_01', g.group_name, Number(g.roster_updated_ms || 0), g.createdAt || new Date().toISOString()]
+            });
+          }
+          const lMembers = await db.execute(`
+            SELECT mm.* FROM MessMember mm 
+            WHERE mm.mess_id NOT IN (SELECT id FROM DisbandedMessGroup)
+          `);
+          for (const m of lMembers.rows || []) {
+            if (Date.now() < cloudBackoffUntil) break;
+            if (pendingMmEntities.has(String(m.customer_id)) || pendingMmEntities.has(String(m.mess_id))) continue;
+            await tursoCloudClient.execute({
+              sql: `INSERT INTO MessMember (id, tenantId, mess_id, customer_id, role, is_active, joined_at, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(mess_id, customer_id) DO UPDATE SET
+                      is_active = excluded.is_active,
+                      updated_at_ms = excluded.updated_at_ms
+                    WHERE excluded.updated_at_ms >= COALESCE(MessMember.updated_at_ms, 0)`,
+              args: [m.id, m.tenantId || 'tenant_askar_01', m.mess_id, m.customer_id, m.role || 'MEMBER', m.is_active ?? 1, m.joined_at || new Date().toISOString(), Number(m.updated_at_ms || 0)]
+            });
+          }
+          if (Date.now() >= cloudBackoffUntil) {
+            await db.execute({
+              sql: `INSERT INTO StoreSetting (key, value, updatedAt) VALUES ('cloud_mess_sync_digest', ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = CURRENT_TIMESTAMP`,
+              args: [currentMessDigest]
+            }).catch(() => {});
+          }
         }
       } catch (err) {
         tripCloudSyncCircuitBreaker(err);
@@ -1175,6 +1445,16 @@ async function upsertLocalCustomer(c) {
         ? Number(localLedgerBal.rows[0].bal || 0)
         : Number(c.balance ?? 0.0);
 
+      const localAdvLedgerBal = await db.execute({
+        sql: `SELECT ROUND(COALESCE(SUM(amount), 0), 3) as advBal, COUNT(id) as cnt
+              FROM KhataLedger
+              WHERE customerId = ? AND COALESCE(subledger_type, '') = 'CASH_ADVANCE' AND COALESCE(type, '') != 'VOIDED'`,
+        args: [c.id]
+      });
+      const effectiveCashAdvance = (localAdvLedgerBal.rows && localAdvLedgerBal.rows[0]?.cnt > 0)
+        ? Math.max(0, Number(localAdvLedgerBal.rows[0].advBal || 0))
+        : cloudAdvBal;
+
       const localFrozen = (local.is_frozen === 1 || Number(local.is_frozen) === 1 || local.is_active === 0) ? 1 : 0;
       const cloudFrozen = (c.is_frozen === 1 || Number(c.is_frozen) === 1 || c.is_active === 0 || c.isActive === 0) ? 1 : 0;
       const localFreezeTs = Number(local.freeze_updated_ms || 0);
@@ -1189,7 +1469,7 @@ async function upsertLocalCustomer(c) {
         (local.mess_id || '') !== (c.mess_id || '') ||
         Math.abs(Number(local.card_deposit_amount || 0) - cloudDepAmt) > 0.001 ||
         String(local.card_deposit_status || 'NONE') !== cloudDepStatus ||
-        Math.abs(Number(local.cash_advance_balance || 0) - cloudAdvBal) > 0.001 ||
+        Math.abs(Number(local.cash_advance_balance || 0) - effectiveCashAdvance) > 0.001 ||
         shouldApplyCloudFreeze;
 
       if (hasDiff) {
@@ -1228,7 +1508,7 @@ async function upsertLocalCustomer(c) {
             c.card_deposit_date || null,
             c.card_type || null,
             cloudPayday,
-            cloudAdvBal,
+            effectiveCashAdvance,
             nextFrozen,
             nextActive,
             nextActive,
@@ -1258,13 +1538,24 @@ export async function pullCloudDeltas() {
     return { pulledCustomers: 0, pulledSales: 0, pulledLedger: 0, pulledProducts: 0, backedOff: true };
   }
 
+  const tickIndex = pullDeltaTickCount++;
+  const includeSlowTables = tickIndex % 4 === 0; // MessGroup / MessMember / NfcCard pulled every ~60s instead of every tick
+
   let pulledCustomers = 0;
   let pulledSales = 0;
   let pulledLedger = 0;
   let pulledProducts = 0;
 
   try {
-    // A. Reconcile Customers FIRST (skip locally dirty outbox accounts, use incremental watermark when available)
+    // Load all local watermarks in a single local SQLite query (0 Turso reads)
+    const wmRowsRes = await db.execute({
+      sql: `SELECT key, value FROM StoreSetting
+            WHERE key IN ('cloud_customer_pull_watermark', 'cloud_sale_pull_rowid', 'cloud_ledger_pull_rowid', 'cloud_product_pull_watermark')`,
+      args: []
+    }).catch(() => ({ rows: [] }));
+    const wmMap = new Map((wmRowsRes.rows || []).map((r) => [String(r.key), String(r.value || '')]));
+
+    // A. Reconcile Customers FIRST (index-friendly dual-format watermark, 2 rows read when idle)
     const pendingCustOutboxRes = await db.execute({
       sql: `SELECT DISTINCT entityId FROM OutboxEvent
             WHERE status = 'PENDING'
@@ -1273,41 +1564,33 @@ export async function pullCloudDeltas() {
     }).catch(() => ({ rows: [] }));
     const dirtyCustIds = new Set((pendingCustOutboxRes.rows || []).map((r) => String(r.entityId)));
 
-    let custWatermarkIso = null;
-    try {
-      const wmRes = await db.execute({
-        sql: `SELECT value FROM StoreSetting WHERE key = 'cloud_customer_pull_watermark' LIMIT 1`,
+    const custWmMs = parseSqliteUtcOrIsoMs(wmMap.get('cloud_customer_pull_watermark'));
+    let cloudCustRes;
+    if (Number.isFinite(custWmMs) && custWmMs > 0) {
+      const w = buildMixedFormatTimestampWhere('updatedAt', custWmMs - 120000);
+      cloudCustRes = await tursoCloudClient.execute({
+        sql: `SELECT * FROM Customer WHERE ${w.sql} ORDER BY updatedAt DESC LIMIT 250`,
+        args: w.args
+      });
+    } else {
+      cloudCustRes = await tursoCloudClient.execute({
+        sql: `SELECT * FROM Customer ORDER BY updatedAt DESC LIMIT 1000`,
         args: []
       });
-      if (wmRes.rows?.[0]?.value) {
-        const parsedMs = Date.parse(String(wmRes.rows[0].value));
-        if (Number.isFinite(parsedMs)) {
-          custWatermarkIso = new Date(Math.max(0, parsedMs - 120000)).toISOString();
-        }
-      }
-    } catch { }
+    }
 
-    const cloudCustRes = custWatermarkIso
-      ? await tursoCloudClient.execute({
-          sql: `SELECT * FROM Customer WHERE updatedAt >= ? ORDER BY updatedAt DESC LIMIT 500`,
-          args: [custWatermarkIso]
-        })
-      : await tursoCloudClient.execute({
-          sql: `SELECT * FROM Customer ORDER BY updatedAt DESC LIMIT 1000`,
-          args: []
-        });
-
-    let newestCustUpdatedAt = null;
+    let newestCustMs = Number.isFinite(custWmMs) ? custWmMs : 0;
     for (const cc of (cloudCustRes.rows || [])) {
-      if (cc.updatedAt && (!newestCustUpdatedAt || String(cc.updatedAt) > newestCustUpdatedAt)) {
-        newestCustUpdatedAt = String(cc.updatedAt);
+      const rowMs = parseSqliteUtcOrIsoMs(cc.updatedAt);
+      if (Number.isFinite(rowMs) && rowMs > newestCustMs) {
+        newestCustMs = rowMs;
       }
       if (dirtyCustIds.has(String(cc.id))) continue;
       const ok = await upsertLocalCustomer(cc);
       if (ok) pulledCustomers++;
     }
-    if (newestCustUpdatedAt || !custWatermarkIso) {
-      const nextWm = newestCustUpdatedAt || new Date().toISOString();
+    if ((cloudCustRes.rows && cloudCustRes.rows.length > 0) || !Number.isFinite(custWmMs)) {
+      const nextWm = newestCustMs > 0 ? new Date(newestCustMs).toISOString() : new Date().toISOString();
       await db.execute({
         sql: `INSERT INTO StoreSetting (key, value, updatedAt) VALUES ('cloud_customer_pull_watermark', ?, CURRENT_TIMESTAMP)
               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = CURRENT_TIMESTAMP`,
@@ -1315,20 +1598,35 @@ export async function pullCloudDeltas() {
       }).catch(() => {});
     }
 
-    // B. Reconcile Sales & SaleItems (check both > maxDate AND recent 14-day window to catch failover sales)
-    const maxSaleRes = await db.execute({
-      sql: `SELECT MAX(createdAt) as maxDate FROM Sale`,
-      args: []
-    });
-    const latestLocalSaleDate = maxSaleRes.rows?.[0]?.maxDate || '1970-01-01T00:00:00.000Z';
+    // B. Reconcile Sales & SaleItems (strict rowid cursor: 1 row read when idle!)
+    const rawSaleRowid = wmMap.get('cloud_sale_pull_rowid');
+    const lastSaleRowid = rawSaleRowid && /^\d+$/.test(rawSaleRowid) ? Number(rawSaleRowid) : null;
+    let cloudSalesRes;
+    let seededMaxSaleRowid = null;
 
-    const cloudSalesRes = await tursoCloudClient.execute({
-      sql: `SELECT * FROM Sale WHERE createdAt > ? OR datetime(createdAt) >= datetime('now', '-14 days') ORDER BY createdAt DESC LIMIT 400`,
-      args: [latestLocalSaleDate]
-    });
+    if (lastSaleRowid !== null) {
+      cloudSalesRes = await tursoCloudClient.execute({
+        sql: `SELECT rowid AS _cloudRowid, * FROM Sale WHERE rowid > ? ORDER BY rowid ASC LIMIT 300`,
+        args: [lastSaleRowid]
+      });
+    } else {
+      const [bootSales, maxRow] = await Promise.all([
+        tursoCloudClient.execute({
+          sql: `SELECT rowid AS _cloudRowid, * FROM Sale ORDER BY createdAt DESC LIMIT 200`,
+          args: []
+        }),
+        tursoCloudClient.execute({ sql: `SELECT COALESCE(MAX(rowid), 0) AS mx FROM Sale`, args: [] })
+      ]);
+      cloudSalesRes = bootSales;
+      seededMaxSaleRowid = Number(maxRow.rows?.[0]?.mx || 0);
+    }
 
     const newCloudSales = cloudSalesRes.rows || [];
+    let nextSaleRowid = lastSaleRowid !== null ? lastSaleRowid : (seededMaxSaleRowid || 0);
     for (const cs of newCloudSales) {
+      if (cs._cloudRowid !== undefined && Number(cs._cloudRowid) > nextSaleRowid) {
+        nextSaleRowid = Number(cs._cloudRowid);
+      }
       // Check if this sale already exists locally
       const localCheck = await db.execute({
         sql: `SELECT id FROM Sale WHERE id = ? OR invoiceNo = ? LIMIT 1`,
@@ -1418,17 +1716,45 @@ export async function pullCloudDeltas() {
         pulledSales++;
       }
     }
+    if (lastSaleRowid === null || (newCloudSales.length > 0 && nextSaleRowid > lastSaleRowid)) {
+      await db.execute({
+        sql: `INSERT INTO StoreSetting (key, value, updatedAt) VALUES ('cloud_sale_pull_rowid', ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = CURRENT_TIMESTAMP`,
+        args: [String(nextSaleRowid)]
+      }).catch(() => {});
+    }
 
-    // C. Reconcile Khata Ledger from Cloud
-    const cloudLedgerRes = await tursoCloudClient.execute({
-      sql: `SELECT * FROM KhataLedger ORDER BY datetime(COALESCE(created_at, timestamp, '1970-01-01')) DESC LIMIT 500`,
-      args: []
-    });
+    // C. Reconcile Khata Ledger from Cloud (strict rowid cursor: 1 row read when idle instead of 9,404!)
+    const rawLedgerRowid = wmMap.get('cloud_ledger_pull_rowid');
+    const lastLedgerRowid = rawLedgerRowid && /^\d+$/.test(rawLedgerRowid) ? Number(rawLedgerRowid) : null;
+    let cloudLedgerRes;
+    let seededMaxLedgerRowid = null;
+
+    if (lastLedgerRowid !== null) {
+      cloudLedgerRes = await tursoCloudClient.execute({
+        sql: `SELECT rowid AS _cloudRowid, * FROM KhataLedger WHERE rowid > ? ORDER BY rowid ASC LIMIT 300`,
+        args: [lastLedgerRowid]
+      });
+    } else {
+      const [bootLedger, maxLRow] = await Promise.all([
+        tursoCloudClient.execute({
+          sql: `SELECT rowid AS _cloudRowid, * FROM KhataLedger ORDER BY created_at DESC LIMIT 250`,
+          args: []
+        }),
+        tursoCloudClient.execute({ sql: `SELECT COALESCE(MAX(rowid), 0) AS mx FROM KhataLedger`, args: [] })
+      ]);
+      cloudLedgerRes = bootLedger;
+      seededMaxLedgerRowid = Number(maxLRow.rows?.[0]?.mx || 0);
+    }
 
     const newCloudLedgers = cloudLedgerRes.rows || [];
     const touchedCustomerIds = new Set();
+    let nextLedgerRowid = lastLedgerRowid !== null ? lastLedgerRowid : (seededMaxLedgerRowid || 0);
 
     for (const cl of newCloudLedgers) {
+      if (cl._cloudRowid !== undefined && Number(cl._cloudRowid) > nextLedgerRowid) {
+        nextLedgerRowid = Number(cl._cloudRowid);
+      }
       const localCheck = await db.execute({
         sql: `SELECT id, amount, type, reference, subledger_type FROM KhataLedger WHERE id = ? LIMIT 1`,
         args: [cl.id]
@@ -1494,6 +1820,13 @@ export async function pullCloudDeltas() {
         pulledLedger++;
       }
     }
+    if (lastLedgerRowid === null || (newCloudLedgers.length > 0 && nextLedgerRowid > lastLedgerRowid)) {
+      await db.execute({
+        sql: `INSERT INTO StoreSetting (key, value, updatedAt) VALUES ('cloud_ledger_pull_rowid', ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = CURRENT_TIMESTAMP`,
+        args: [String(nextLedgerRowid)]
+      }).catch(() => {});
+    }
 
     // Recalculate local customer balances for touched customers (deposit-isolated)
     for (const custId of touchedCustomerIds) {
@@ -1506,8 +1839,9 @@ export async function pullCloudDeltas() {
       });
     }
 
-    // Pull Mess Groups & Members from Cloud
-    try {
+    // Pull Mess Groups, Members & NFC Cards on slow cadence (~60s instead of every 15s)
+    if (includeSlowTables) {
+      try {
       // 1. Sync disbanded mess group tombstones first
       try {
         const cTombstones = await tursoCloudClient.execute(`SELECT * FROM DisbandedMessGroup`);
@@ -1588,42 +1922,64 @@ export async function pullCloudDeltas() {
           }).catch(() => {});
         }
       }
-    } catch { }
+      } catch { }
+    }
 
-    // D2. Pull NFC Card Registry & WhatsApp Message Logs from Cloud
-    try {
-      const cCards = await tursoCloudClient.execute(`SELECT tag_id, card_type, customer_id, mess_id, createdAt FROM NfcCard`);
-      for (const nc of cCards.rows || []) {
-        await db.execute({
-          sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(tag_id) DO UPDATE SET
-                  card_type = excluded.card_type,
-                  customer_id = excluded.customer_id,
-                  mess_id = excluded.mess_id`,
-          args: [nc.tag_id, nc.card_type || 'PERSONAL', nc.customer_id || null, nc.mess_id || null, nc.createdAt || new Date().toISOString()]
-        }).catch(() => {});
-      }
-    } catch { }
+    // D2. Pull NFC Card Registry from Cloud (slow cadence ~60s)
+    if (includeSlowTables) {
+      try {
+        const cCards = await tursoCloudClient.execute(`SELECT tag_id, card_type, customer_id, mess_id, createdAt FROM NfcCard`);
+        for (const nc of cCards.rows || []) {
+          await db.execute({
+            sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
+                  VALUES (?, ?, ?, ?, ?)
+                  ON CONFLICT(tag_id) DO UPDATE SET
+                    card_type = excluded.card_type,
+                    customer_id = excluded.customer_id,
+                    mess_id = excluded.mess_id`,
+            args: [nc.tag_id, nc.card_type || 'PERSONAL', nc.customer_id || null, nc.mess_id || null, nc.createdAt || new Date().toISOString()]
+          }).catch(() => {});
+        }
+      } catch { }
+    }
 
     // WhatsAppMessageLog bidirectional sync (plus Shift, ShiftSession, Expense, Refund)
     // is handled in syncOperationalTablesWithCloud(db, tursoCloudClient).
 
-    // E. Reconcile Products from Cloud (Produce prices, PLU short codes, catalog updates)
+    // E. Reconcile Products from Cloud (index-friendly dual-format watermark, 2 rows read when idle!)
     pulledProducts = 0;
     const updatedProduceList = [];
     try {
-      const cloudProdRes = await tursoCloudClient.execute({
-        sql: `SELECT id, barcode, name, name_ar, plu_code, image_url, 
-                     sellingPrice, purchasePrice, unitCost, stockQuantity, 
-                     minThreshold, maxThreshold, distributorId, vatRate, taxRate, 
-                     is_weighed_item, category, updatedAt 
-              FROM Product 
-              ORDER BY datetime(COALESCE(updatedAt, '1970-01-01')) DESC LIMIT 250`,
-        args: []
-      });
+      const prodWmMs = parseSqliteUtcOrIsoMs(wmMap.get('cloud_product_pull_watermark'));
+      let cloudProdRes;
+      if (Number.isFinite(prodWmMs) && prodWmMs > 0) {
+        const wp = buildMixedFormatTimestampWhere('updatedAt', prodWmMs - 120000);
+        cloudProdRes = await tursoCloudClient.execute({
+          sql: `SELECT id, barcode, name, name_ar, plu_code, image_url, 
+                       sellingPrice, purchasePrice, unitCost, stockQuantity, 
+                       minThreshold, maxThreshold, distributorId, vatRate, taxRate, 
+                       is_weighed_item, category, updatedAt 
+                FROM Product 
+                WHERE ${wp.sql}
+                ORDER BY updatedAt DESC LIMIT 250`,
+          args: wp.args
+        });
+      } else {
+        cloudProdRes = await tursoCloudClient.execute({
+          sql: `SELECT id, barcode, name, name_ar, plu_code, image_url, 
+                       sellingPrice, purchasePrice, unitCost, stockQuantity, 
+                       minThreshold, maxThreshold, distributorId, vatRate, taxRate, 
+                       is_weighed_item, category, updatedAt 
+                FROM Product 
+                ORDER BY updatedAt DESC LIMIT 250`,
+          args: []
+        });
+      }
 
+      let newestProdMs = Number.isFinite(prodWmMs) ? prodWmMs : 0;
       for (const cp of (cloudProdRes.rows || [])) {
+        const pMs = parseSqliteUtcOrIsoMs(cp.updatedAt);
+        if (Number.isFinite(pMs) && pMs > newestProdMs) newestProdMs = pMs;
         const localCheck = await db.execute({
           sql: `SELECT id, sellingPrice, purchasePrice, plu_code, name, name_ar, image_url, is_weighed_item, updatedAt FROM Product WHERE id = ? LIMIT 1`,
           args: [cp.id]
@@ -1700,6 +2056,14 @@ export async function pullCloudDeltas() {
             });
           }
         }
+      }
+      if ((cloudProdRes.rows && cloudProdRes.rows.length > 0) || !Number.isFinite(prodWmMs)) {
+        const nextProdWm = newestProdMs > 0 ? new Date(newestProdMs).toISOString() : new Date().toISOString();
+        await db.execute({
+          sql: `INSERT INTO StoreSetting (key, value, updatedAt) VALUES ('cloud_product_pull_watermark', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = CURRENT_TIMESTAMP`,
+          args: [nextProdWm]
+        }).catch(() => {});
       }
 
       if (pulledProducts > 0 && wsBroadcastServer?.clients) {
@@ -1855,13 +2219,15 @@ export async function drainOutboxEvents() {
             const ok = await mirrorProductTombstoneToCloud(p.id || evt.entityId, p.barcode, p.name, { fromOutbox: true });
             if (!ok) throw new Error('Failed to mirror deferred PRODUCT_DELETE to cloud');
           } else if (evt.topic === 'CARD_REBOUND') {
-            const cleanUid = String(p.tagId || p.cardUid || '').trim().toUpperCase();
+            const cleanUid = String(p.tagId || p.tag_id || p.cardUid || '').trim().toUpperCase();
             if (cleanUid) {
               const cleanNoColon = cleanUid.replace(/[:\-]/g, '');
               await tursoCloudClient.execute({
-                sql: `UPDATE Customer SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL
-                      WHERE UPPER(COALESCE(cardUid, '')) = ? OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?`,
-                args: [cleanUid, cleanNoColon]
+                sql: `UPDATE Customer SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL, updatedAt = datetime('now')
+                      WHERE UPPER(COALESCE(cardUid, '')) = ? OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                         OR UPPER(COALESCE(nfcCardId, '')) = ? OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                         OR UPPER(COALESCE(nfc_card_id, '')) = ? OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?`,
+                args: [cleanUid, cleanNoColon, cleanUid, cleanNoColon, cleanUid, cleanNoColon]
               });
               await tursoCloudClient.execute({
                 sql: `DELETE FROM NfcCard WHERE UPPER(tag_id) = ? OR REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?`,
@@ -1875,7 +2241,9 @@ export async function drainOutboxEvents() {
                 if (!ok) throw new Error('Failed to mirror CARD_REBOUND holder to cloud');
                 if (cleanUid) {
                   await tursoCloudClient.execute({
-                    sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt) VALUES (?, 'PERSONAL', ?, ?, datetime('now'))`,
+                    sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
+                          VALUES (?, 'PERSONAL', ?, ?, datetime('now'))
+                          ON CONFLICT(tag_id) DO UPDATE SET card_type = 'PERSONAL', customer_id = excluded.customer_id, mess_id = excluded.mess_id`,
                     args: [cleanUid, p.targetCustomerId, tRes.rows[0].mess_id || null]
                   });
                 }
@@ -1942,16 +2310,33 @@ export async function drainOutboxEvents() {
  * 8c. Zero-Drift Anti-Entropy Sentinel: Periodically validates that all local KhataLedger
  * entries exist in Turso Cloud, all Customer balances match, and hashes match bit-for-bit.
  */
-export async function reconcileCloudKhataIntegrity() {
+export async function reconcileCloudKhataIntegrity(options = {}) {
   if (!tursoCloudClient || Date.now() < cloudBackoffUntil) return { checked: 0, reconciled: 0 };
 
+  const passNum = reconcilePassCount++;
+  const runDeepScan = Boolean(options.forceDeep) || passNum % 3 === 0;
+
   try {
-    // 1. Check for any missing local KhataLedger entries in Turso Cloud (skip permanently quarantined rows)
-    const localEntriesRes = await db.execute(`SELECT id FROM KhataLedger WHERE COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK' ORDER BY created_at DESC LIMIT 300`);
+    // 0. Auto-heal any KhataLedger entries previously quarantined on missing parent FK
+    const quarantinedCustRes = await db.execute({
+      sql: `SELECT DISTINCT customerId FROM KhataLedger WHERE syncStatus = 'QUARANTINED_FK' AND customerId IS NOT NULL LIMIT 25`,
+      args: []
+    });
+    for (const qRow of quarantinedCustRes.rows || []) {
+      if (Date.now() < cloudBackoffUntil) break;
+      const qCustId = String(qRow.customerId);
+      const cRes = await db.execute({ sql: `SELECT * FROM Customer WHERE id = ? LIMIT 1`, args: [qCustId] });
+      if (cRes.rows && cRes.rows[0]) {
+        await mirrorCustomerToCloud(cRes.rows[0]);
+      }
+    }
+
+    // 1. Check for any missing local KhataLedger entries in Turso Cloud (uses idx_khataledger_created_at: 150 rows read instead of 9,404)
+    const localEntriesRes = await db.execute(`SELECT id FROM KhataLedger WHERE COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK' ORDER BY created_at DESC LIMIT 150`);
     const localIds = (localEntriesRes.rows || []).map(r => r.id);
     if (localIds.length === 0) return { checked: 0, reconciled: 0 };
 
-    const cloudEntriesRes = await tursoCloudClient.execute(`SELECT id FROM KhataLedger ORDER BY created_at DESC LIMIT 300`);
+    const cloudEntriesRes = await tursoCloudClient.execute(`SELECT id FROM KhataLedger ORDER BY created_at DESC LIMIT 150`);
     const cloudIdSet = new Set((cloudEntriesRes.rows || []).map(r => r.id));
 
     const missingIds = localIds.filter(id => !cloudIdSet.has(id));
@@ -1966,46 +2351,52 @@ export async function reconcileCloudKhataIntegrity() {
       }
     }
 
-    // 2. Anti-Entropy Balance Invariant Check: Verify Customer balances match deposit-isolated ledger sum
-    const driftingRes = await tursoCloudClient.execute(`
-      SELECT c.id, c.balance as current_bal, ${isolatedKhataSumExpr('kl')} as true_bal
-      FROM Customer c
-      LEFT JOIN KhataLedger kl ON c.id = kl.customerId
-      GROUP BY c.id
-      HAVING ABS(COALESCE(c.balance, 0) - ${isolatedKhataSumExpr('kl')}) > 0.0005
-      LIMIT 20
-    `);
-
-    if (driftingRes.rows && driftingRes.rows.length > 0) {
-      console.log(`⚖️ [CloudSync Sentinel] Auto-aligning ${driftingRes.rows.length} drifting customer balances in Turso Cloud...`);
-      for (const d of driftingRes.rows) {
-        await tursoCloudClient.execute({
-          sql: `UPDATE Customer SET balance = ?, updatedAt = datetime('now') WHERE id = ?`,
-          args: [d.true_bal, d.id]
-        });
-      }
-    }
-
-    // 3. Systemic Precaution 1: Cryptographic Hash Sentinel (Zero-Knowledge Invariant)
-    const activeCusts = await db.execute(`
-      SELECT DISTINCT customerId FROM KhataLedger
-      WHERE customerId IS NOT NULL AND COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK'
-      ORDER BY created_at DESC LIMIT 20
-    `);
+    let balancesAdjusted = 0;
     let hashDivergences = 0;
-    for (const row of activeCusts.rows || []) {
-      if (Date.now() < cloudBackoffUntil) break;
-      const localH = await computeCustomerLedgerHash(db, row.customerId);
-      const cloudH = await computeCustomerLedgerHash(tursoCloudClient, row.customerId);
-      if (localH && cloudH && localH !== cloudH) {
-        hashDivergences++;
-        console.warn(`🔒 [Cryptographic Sentinel] Hash divergence on customer ${row.customerId}. Auto-healing ledger...`);
-        const fullLedger = await db.execute({
-          sql: `SELECT * FROM KhataLedger WHERE customerId = ? AND COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK'`,
-          args: [row.customerId]
-        });
-        for (const entry of fullLedger.rows || []) {
-          await mirrorLedgerEntryToCloud(entry);
+
+    // Run full-table balance join & 20-customer hash check every ~30m (or when missing rows healed)
+    if (runDeepScan || missingIds.length > 0) {
+      // 2. Anti-Entropy Balance Invariant Check: Verify Customer balances match deposit-isolated ledger sum
+      const driftingRes = await tursoCloudClient.execute(`
+        SELECT c.id, c.balance as current_bal, ${isolatedKhataSumExpr('kl')} as true_bal
+        FROM Customer c
+        LEFT JOIN KhataLedger kl ON c.id = kl.customerId
+        GROUP BY c.id
+        HAVING ABS(COALESCE(c.balance, 0) - ${isolatedKhataSumExpr('kl')}) > 0.0005
+        LIMIT 20
+      `);
+
+      if (driftingRes.rows && driftingRes.rows.length > 0) {
+        balancesAdjusted = driftingRes.rows.length;
+        console.log(`⚖️ [CloudSync Sentinel] Auto-aligning ${driftingRes.rows.length} drifting customer balances in Turso Cloud...`);
+        for (const d of driftingRes.rows) {
+          await tursoCloudClient.execute({
+            sql: `UPDATE Customer SET balance = ?, updatedAt = datetime('now') WHERE id = ?`,
+            args: [d.true_bal, d.id]
+          });
+        }
+      }
+
+      // 3. Systemic Precaution 1: Cryptographic Hash Sentinel (Zero-Knowledge Invariant)
+      const activeCusts = await db.execute(`
+        SELECT DISTINCT customerId FROM KhataLedger
+        WHERE customerId IS NOT NULL AND COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK'
+        ORDER BY created_at DESC LIMIT 20
+      `);
+      for (const row of activeCusts.rows || []) {
+        if (Date.now() < cloudBackoffUntil) break;
+        const localH = await computeCustomerLedgerHash(db, row.customerId);
+        const cloudH = await computeCustomerLedgerHash(tursoCloudClient, row.customerId);
+        if (localH && cloudH && localH !== cloudH) {
+          hashDivergences++;
+          console.warn(`🔒 [Cryptographic Sentinel] Hash divergence on customer ${row.customerId}. Auto-healing ledger...`);
+          const fullLedger = await db.execute({
+            sql: `SELECT * FROM KhataLedger WHERE customerId = ? AND COALESCE(syncStatus, 'SYNCED') != 'QUARANTINED_FK'`,
+            args: [row.customerId]
+          });
+          for (const entry of fullLedger.rows || []) {
+            await mirrorLedgerEntryToCloud(entry);
+          }
         }
       }
     }
@@ -2013,8 +2404,9 @@ export async function reconcileCloudKhataIntegrity() {
     return { 
       checked: localIds.length, 
       missingSynced: missingIds.length, 
-      balancesAdjusted: driftingRes.rows?.length || 0,
-      hashDivergences
+      balancesAdjusted,
+      hashDivergences,
+      deepScan: runDeepScan || missingIds.length > 0
     };
   } catch (err) {
     console.warn(`⚠️ [CloudSync Sentinel] Auto-reconciliation check deferred: ${err.message}`);
@@ -2025,7 +2417,7 @@ export async function reconcileCloudKhataIntegrity() {
 /**
  * 9. Master Reconciliation Routine
  */
-export async function syncAllWithCloud() {
+export async function syncAllWithCloud(options = {}) {
   if (!tursoCloudClient || isReconciling) return;
   if (Date.now() < cloudBackoffUntil) return;
   isReconciling = true;
@@ -2035,11 +2427,14 @@ export async function syncAllWithCloud() {
     if (Date.now() >= cloudBackoffUntil) {
       await pullCloudDeltas();
     }
-    if (Date.now() >= cloudBackoffUntil) {
-      await reconcileCloudKhataIntegrity();
-    }
-    if (Date.now() >= cloudBackoffUntil) {
-      await syncOperationalTablesWithCloud(db, tursoCloudClient, { lookbackDays: 14 });
+    const now = Date.now();
+    const dueHeavy = Boolean(options.forceHeavy) || (now - lastHeavyReconcileAtMs >= HEAVY_RECONCILE_INTERVAL_MS);
+    if (dueHeavy && Date.now() >= cloudBackoffUntil) {
+      lastHeavyReconcileAtMs = now;
+      await reconcileCloudKhataIntegrity(options);
+      if (Date.now() >= cloudBackoffUntil) {
+        await syncOperationalTablesWithCloud(db, tursoCloudClient, { lookbackDays: 3 });
+      }
     }
   } catch (err) {
     tripCloudSyncCircuitBreaker(err);
@@ -2091,11 +2486,11 @@ export function startCloudSyncDaemon(wsServer = null) {
     return;
   }
 
-  console.log('🚀 [CloudSync] Zero-SPOF Cloud Sync Daemon activated (Priority outbox 3s, cloud deltas 8s, reconciliation 30s).');
+  console.log('🚀 [CloudSync] Zero-SPOF Cloud Sync Daemon activated (Priority outbox 3s, incremental pull 15s, reconciliation 60s / deep 10m).');
 
-  // Initial reconciliation after 2 seconds
+  // Initial full reconciliation after 2 seconds
   setTimeout(() => {
-    syncAllWithCloud().catch(() => { });
+    syncAllWithCloud({ forceHeavy: true }).catch(() => { });
   }, 2000);
 
   // Fast 3s Priority Outbox Drain for zero-delay customer balances
@@ -2103,15 +2498,15 @@ export function startCloudSyncDaemon(wsServer = null) {
     syncPriorityPendingToCloud().catch(() => { });
   }, 3000);
 
-  // Fast 8s Cloud Delta Pull (BenefitPay claims / Edge failover updates)
+  // Incremental 15s Cloud Delta Pull (rowid & indexed watermarks -> ~6-10 rows read when idle)
   setInterval(() => {
     if (!isReconciling && Date.now() >= cloudBackoffUntil) {
       pullCloudDeltas().catch(() => { });
     }
-  }, 8000);
+  }, 15000);
 
-  // Periodic full integrity reconciliation every 30s
+  // Periodic sync cycle every 60s (heavy reconcile/operational sync runs every 10m)
   setInterval(() => {
     syncAllWithCloud().catch(() => { });
-  }, 30000);
+  }, 60000);
 }

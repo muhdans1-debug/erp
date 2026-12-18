@@ -146,13 +146,15 @@ export function normalizeCardToken(raw?: string | null): string {
   return extractCustomerLookupToken(raw);
 }
 
-function addUidKeys(map: Map<string, any>, rawVal: unknown, cust: any) {
+function addUidKeys(map: Map<string, any>, rawVal: unknown, cust: any, onlyIfMissing = false) {
   if (!rawVal || typeof rawVal !== 'string') return;
   const lower = rawVal.trim().toLowerCase();
   if (!lower) return;
-  map.set(lower, cust);
+  if (!onlyIfMissing || !map.has(lower)) {
+    map.set(lower, cust);
+  }
   const noSep = lower.replace(/[:\-]/g, '');
-  if (noSep && noSep !== lower) {
+  if (noSep && noSep !== lower && (!onlyIfMissing || !map.has(noSep))) {
     map.set(noSep, cust);
   }
 }
@@ -179,9 +181,6 @@ export function buildCustomerCardIndex(customers: any[]): void {
     addUidKeys(nextUidMap, c.cardUid, c);
     addUidKeys(nextUidMap, c.nfcCardId, c);
     addUidKeys(nextUidMap, c.nfc_card_id, c);
-    if (Array.isArray(c.nfcCardIds)) {
-      for (const extraUid of c.nfcCardIds) addUidKeys(nextUidMap, extraUid, c);
-    }
 
     const rawPhone = String(c.phone || '').trim();
     if (rawPhone) {
@@ -203,6 +202,14 @@ export function buildCustomerCardIndex(customers: any[]): void {
     }
 
     nextSearchEntries.push(buildSearchEntry(c));
+  }
+
+  // Pass 2: Fallback array tags only fill keys not already claimed by any customer's primary card
+  for (const c of customers || []) {
+    if (!c || !Array.isArray(c.nfcCardIds)) continue;
+    for (const extraUid of c.nfcCardIds) {
+      addUidKeys(nextUidMap, extraUid, c, true);
+    }
   }
 
   indexedMap = nextUidMap;
@@ -331,7 +338,7 @@ export function upsertCustomerFastIndex(customer: any): void {
   addUidKeys(indexedMap, customer.nfcCardId, customer);
   addUidKeys(indexedMap, customer.nfc_card_id, customer);
   if (Array.isArray(customer.nfcCardIds)) {
-    for (const extraUid of customer.nfcCardIds) addUidKeys(indexedMap, extraUid, customer);
+    for (const extraUid of customer.nfcCardIds) addUidKeys(indexedMap, extraUid, customer, true);
   }
 
   const nextEntry = buildSearchEntry(customer);

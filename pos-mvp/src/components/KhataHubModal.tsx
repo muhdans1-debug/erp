@@ -8,7 +8,7 @@ import { CustomerDisplay } from '../plugins/CustomerDisplay';
 import { db } from '../db';
 import { generateBenefitPayPayload, getStoredBenefitPayConfig } from '../utils/benefitPay';
 import { getManagerPin, verifyManagerPinAsync, createManagerAuthHeaders } from '../utils/authUtils';
-import { getApiBaseUrl, DEFAULT_EDGE_API_URL, getResilientApiCandidates, filterIsolatedApiCandidates } from '../utils/apiConfig';
+import { getApiBaseUrl, DEFAULT_EDGE_API_URL, getResilientApiCandidates, filterIsolatedApiCandidates, buildKhataPwaUrl, getActiveStoreName, isIsolatedNonFlagshipStore } from '../utils/apiConfig';
 import { saveOfflineKhataSettlement } from '../utils/nativeDb';
 import { calculateProportionalMessAllocation } from '../utils/khataAllocation';
 import { triggerTestTransactionNotification } from '../utils/pushNotification';
@@ -17,6 +17,7 @@ import { PersonalStatementView } from './PersonalStatementView';
 import { DepositAndSalfahWizard } from './DepositAndSalfahWizard';
 import { AddCustomerBookBalanceModal } from './AddCustomerBookBalanceModal';
 import { safeUUID } from '../utils/idUtils';
+import { saveCustomerFastSnapshot } from '../utils/customerFastIndex';
 
 interface Customer {
   id: string;
@@ -1267,6 +1268,9 @@ function SettleBalanceView({
       const combined = [...normalized, ...normalizedGroups];
       if (combined.length > 0) {
         setCustomers(combined);
+        if (normalized.length > 0) {
+          saveCustomerFastSnapshot(normalized);
+        }
         setSelectedCustomer((prev) => {
           if (!prev) return null;
           const fresh = combined.find((c) => c.id === prev.id);
@@ -1699,6 +1703,8 @@ function SettleBalanceView({
         showToast(`💳 Khata Card Recognized: ${localMatch.name}`, 'success');
       }
       setIsNfcLoading(false);
+      // Trigger non-blocking background refresh so cached card/local state never masks fresh mess/ledger balances
+      fetchKhataCustomers();
       return;
     }
 
@@ -1961,9 +1967,57 @@ function SettleBalanceView({
       mess_group_total: isMessGroupPayment ? 0 : selectedCustomer.mess_group_total
     };
 
-    // 1. Immediately update UI state (0ms delay - no modal freeze!)
+    // 1. Immediately update UI state & persistent fast snapshot (0ms delay - no modal freeze or stale refresh!)
     setSelectedCustomer(updated);
-    setCustomers((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    setCustomers((prev) => {
+      const next = prev.map((c) => {
+        if (c.id === updated.id) return updated;
+        if (isMessGroupPayment && targetMessId) {
+          if (c.isMessGroup && c.id === targetMessId) {
+            return {
+              ...c,
+              balance: 0,
+              currentBalance: 0,
+              totalBalance: 0,
+              messGroupTotal: 0,
+              mess_group_total: 0
+            };
+          }
+          const hasRoom =
+            c.mess_id === targetMessId ||
+            (c as any).messId === targetMessId ||
+            (Array.isArray(c.messes) && c.messes.some((m: any) => m.id === targetMessId));
+          if (!c.isMessGroup && hasRoom) {
+            const roomEntry = Array.isArray(c.messes)
+              ? c.messes.find((m: any) => m.id === targetMessId)
+              : null;
+            const roomShare = Number(roomEntry?.memberShare ?? roomEntry?.myShare ?? 0);
+            const nextPersonal = Number(c.personalBalance ?? 0);
+            const nextMessShare = Math.max(0, Number((Number(c.messShare ?? 0) - roomShare).toFixed(3)));
+            const nextTotal = Number((Math.max(0, nextPersonal) + nextMessShare).toFixed(3));
+            const nextMesses = Array.isArray(c.messes)
+              ? c.messes.map((m: any) =>
+                  m.id === targetMessId
+                    ? { ...m, groupTotal: 0, totalBalance: 0, memberShare: 0, myShare: 0 }
+                    : m
+                )
+              : c.messes;
+            return {
+              ...c,
+              balance: nextTotal,
+              currentBalance: nextTotal,
+              messShare: nextMessShare,
+              messes: nextMesses,
+              messGroupTotal: (c.mess_id === targetMessId || (c as any).messId === targetMessId) ? 0 : c.messGroupTotal,
+              mess_group_total: (c.mess_id === targetMessId || (c as any).messId === targetMessId) ? 0 : c.mess_group_total
+            };
+          }
+        }
+        return c;
+      });
+      saveCustomerFastSnapshot(next.filter((c: any) => !c?.isMessGroup));
+      return next;
+    });
     setPayAmount('');
     setForgiveGoodwill(false);
     setIsSubmitting(false);
@@ -3727,21 +3781,30 @@ function SettleBalanceView({
                           const d = customer.phone.replace(/[^0-9]/g, '');
                           return d.length === 8 ? `973${d}` : d;
                         })()}?text=${encodeURIComponent(
-                          `*LAYALI SUPERMARKET - ACCOUNT STATEMENT / كشف حساب أسواق ليالي*\n` +
-                          `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                          `👤 *Customer / العميل:* ${customer.name}\n` +
-                          `• *Personal Tab / الحساب الشخصي:* BD ${personalBal.toFixed(3)}\n` +
-                          ((customer.card_deposit_status === 'IN_CREDIT' || customer.card_deposit_status === 'DEFERRED_CREDIT' || customer.card_deposit_status === 'DEFERRED_PAYDAY' || customer.depositInCredit) ? `• *Card Deposit: Credit Deposit / تأمين البطاقة:* BD ${Number(customer.card_deposit_amount || 3).toFixed(3)}\n` : '') +
-                          (hasMess ? `• *Mess Room (${messName}) / نصيب الميس:* BD ${messBal.toFixed(3)}\n` : '') +
-                          `💰 *Grocery Balance Due / إجمالي حساب المشتريات:* *BHD ${totalBal.toFixed(3)}*\n\n` +
-                          `📄 *View Live Digital Statement / كشف الحساب الإلكتروني:*\n` +
-                          `https://askar-khata-pwa.vercel.app/customer?id=${encodeURIComponent(customer.id)}\n\n` +
-                          `📲 *Pay Instantly via BenefitPay (Fawri+):*\n` +
-                          `• Registered Mobile: *+973 33843855*\n` +
-                          `• Beneficiary Name: *layali sbi*\n` +
-                          `• IBAN: *BH77SBIN02740045310001*\n` +
-                          `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
-                          `Thank you for shopping with Layali Supermarket! / شكراً لتسوقكم معنا!`
+                          (() => {
+                            const bp = getStoredBenefitPayConfig();
+                            const storeDisplay = isIsolatedNonFlagshipStore() ? getActiveStoreName() : 'LAYALI SUPERMARKET';
+                            const bpLines = (bp.mobileNumber || bp.iban || !isIsolatedNonFlagshipStore())
+                              ? `\n📲 *Pay Instantly via BenefitPay (Fawri+):*\n` +
+                                (bp.mobileNumber ? `• Registered Mobile: *${bp.mobileNumber}*\n` : '') +
+                                (bp.merchantName ? `• Beneficiary Name: *${bp.merchantName}*\n` : '') +
+                                (bp.iban ? `• IBAN: *${bp.iban}*\n` : '')
+                              : '';
+                            return (
+                              `*${storeDisplay.toUpperCase()} - ACCOUNT STATEMENT / كشف حساب*\n` +
+                              `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                              `👤 *Customer / العميل:* ${customer.name}\n` +
+                              `• *Personal Tab / الحساب الشخصي:* BD ${personalBal.toFixed(3)}\n` +
+                              ((customer.card_deposit_status === 'IN_CREDIT' || customer.card_deposit_status === 'DEFERRED_CREDIT' || customer.card_deposit_status === 'DEFERRED_PAYDAY' || customer.depositInCredit) ? `• *Card Deposit: Credit Deposit / تأمين البطاقة:* BD ${Number(customer.card_deposit_amount || 3).toFixed(3)}\n` : '') +
+                              (hasMess ? `• *Mess Room (${messName}) / نصيب الميس:* BD ${messBal.toFixed(3)}\n` : '') +
+                              `💰 *Grocery Balance Due / إجمالي حساب المشتريات:* *BHD ${totalBal.toFixed(3)}*\n\n` +
+                              `📄 *View Live Digital Statement / كشف الحساب الإلكتروني:*\n` +
+                              `${buildKhataPwaUrl(`/customer`, { id: customer.id })}\n` +
+                              bpLines +
+                              `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
+                              `Thank you for shopping with ${storeDisplay}! / شكراً لتسوقكم معنا!`
+                            );
+                          })()
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -4083,7 +4146,7 @@ function SettleBalanceView({
                 </div>
               ) : (
                 <QRCodeSVG
-                  value={signedPairUrl || `https://askar-khata-pwa.vercel.app/tab/${alertSetupCustomer.id}`}
+                  value={signedPairUrl || buildKhataPwaUrl(`/tab/${alertSetupCustomer.id}`)}
                   size={170}
                   level="M"
                 />
@@ -4170,12 +4233,12 @@ function SettleBalanceView({
                   const d = (alertSetupCustomer.phone || '').replace(/[^0-9]/g, '');
                   return d.length === 8 ? `973${d}` : d;
                 })()}?text=${encodeURIComponent(
-                  `*LAYALI SUPERMARKET / أسواق ليالي*\n` +
+                  `*${(isIsolatedNonFlagshipStore() ? getActiveStoreName() : 'LAYALI SUPERMARKET').toUpperCase()}*\n` +
                   `━━━━━━━━━━━━━━━━━━━━━━━━━━\n` +
                   `👤 *Hello ${alertSetupCustomer.name},*\n` +
                   `Tap this link once to pair your phone and open your live Khata card:\n\n` +
                   `📲 *1-Tap Open & Pair Account:*\n` +
-                  `${signedPairUrl || `https://askar-khata-pwa.vercel.app/tab/${alertSetupCustomer.id}`}\n\n` +
+                  `${signedPairUrl || buildKhataPwaUrl(`/tab/${alertSetupCustomer.id}`)}\n\n` +
                   `Thank you for shopping with us!`
                 )}`}
                 target="_blank"

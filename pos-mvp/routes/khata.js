@@ -103,6 +103,95 @@ const resolveCustomerCardMeta = (row, linkedTags = []) => {
   };
 };
 
+// Synchronize Customer primary card ownership with NfcCard (local + Turso Cloud) so old cards never linger as ghosts
+const syncPersonalNfcCardRegistry = async (executor, customerId, rawCardUid, messId = null, options = {}) => {
+  if (!customerId) return;
+  const targetId = String(customerId).trim();
+  const cleanUid = rawCardUid && String(rawCardUid).trim() ? String(rawCardUid).trim().toUpperCase() : null;
+  const cleanNoColon = cleanUid ? cleanUid.replace(/[:\-]/g, '') : null;
+
+  try {
+    if (cleanUid) {
+      await executor.execute({
+        sql: `UPDATE Customer
+              SET cardUid = NULL, nfcCardId = NULL, nfc_card_id = NULL
+              WHERE id != ?
+                AND (UPPER(COALESCE(cardUid, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfcCardId, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfc_card_id, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?)`,
+        args: [targetId, cleanUid, cleanNoColon, cleanUid, cleanNoColon, cleanUid, cleanNoColon]
+      }).catch(() => {});
+
+      await executor.execute({
+        sql: `DELETE FROM NfcCard
+              WHERE customer_id = ?
+                AND COALESCE(card_type, 'PERSONAL') = 'PERSONAL'
+                AND UPPER(tag_id) != ?
+                AND REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') != ?`,
+        args: [targetId, cleanUid, cleanNoColon]
+      }).catch(() => {});
+
+      await executor.execute({
+        sql: `DELETE FROM NfcCard
+              WHERE REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ?
+                AND UPPER(tag_id) != ?`,
+        args: [cleanNoColon, cleanUid]
+      }).catch(() => {});
+
+      await executor.execute({
+        sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
+              VALUES (?, 'PERSONAL', ?, ?, datetime('now'))
+              ON CONFLICT(tag_id) DO UPDATE SET
+                card_type = 'PERSONAL',
+                customer_id = excluded.customer_id,
+                mess_id = COALESCE(excluded.mess_id, NfcCard.mess_id)`,
+        args: [cleanUid, targetId, messId || null]
+      }).catch(() => {});
+    } else {
+      await executor.execute({
+        sql: `DELETE FROM NfcCard
+              WHERE customer_id = ?
+                AND COALESCE(card_type, 'PERSONAL') = 'PERSONAL'`,
+        args: [targetId]
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('syncPersonalNfcCardRegistry local notice:', err?.message || err);
+  }
+
+  if (options?.mirrorCloud !== false && tursoCloudClient) {
+    setImmediate(async () => {
+      try {
+        if (cleanUid) {
+          await tursoCloudClient.execute({
+            sql: `DELETE FROM NfcCard
+                  WHERE (customer_id = ? AND COALESCE(card_type, 'PERSONAL') = 'PERSONAL' AND UPPER(tag_id) != ? AND REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') != ?)
+                     OR (REPLACE(REPLACE(UPPER(tag_id), ':', ''), '-', '') = ? AND UPPER(tag_id) != ?)`,
+            args: [targetId, cleanUid, cleanNoColon, cleanNoColon, cleanUid]
+          }).catch(() => {});
+          await tursoCloudClient.execute({
+            sql: `INSERT INTO NfcCard (tag_id, card_type, customer_id, mess_id, createdAt)
+                  VALUES (?, 'PERSONAL', ?, ?, datetime('now'))
+                  ON CONFLICT(tag_id) DO UPDATE SET
+                    card_type = 'PERSONAL',
+                    customer_id = excluded.customer_id,
+                    mess_id = COALESCE(excluded.mess_id, NfcCard.mess_id)`,
+            args: [cleanUid, targetId, messId || null]
+          }).catch(() => {});
+        } else {
+          await tursoCloudClient.execute({
+            sql: `DELETE FROM NfcCard WHERE customer_id = ? AND COALESCE(card_type, 'PERSONAL') = 'PERSONAL'`,
+            args: [targetId]
+          }).catch(() => {});
+        }
+      } catch { }
+    });
+  }
+};
+
 // Helper: Compute customer balance dynamically via high-performance SQLite engine aggregation
 // With Aging Analysis (Days Since Last Payment) and Hard Credit Limit Enforcement (0ms Sub-millisecond Execution)
 const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 'highest') => {
@@ -136,6 +225,17 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
   const rows = result.rows || [];
 
   const nfcCardMap = await fetchNfcCardMap();
+
+  // Authoritative primary card owners declared directly on Customer rows: prevent stale NfcCard rows from leaking reassigned cards
+  const claimedPrimaryOwners = new Map();
+  for (const row of rows) {
+    for (const candidate of [row.cardUid, row.nfcCardId, row.nfc_card_id]) {
+      const clean = String(candidate || '').trim().toUpperCase().replace(/[:\-]/g, '');
+      if (clean && !claimedPrimaryOwners.has(clean)) {
+        claimedPrimaryOwners.set(clean, row.id);
+      }
+    }
+  }
 
   // Query strictly active mess memberships from MessMember (or un-migrated legacy Customer.mess_id),
   // excluding disbanded groups and NEVER inferring active membership from historical KhataLedger entries.
@@ -263,7 +363,12 @@ const getAllCustomersWithBalances = async (includeArchived = false, sortParam = 
     const totalDue = Number((computedPersonal + Number(c.messShare || 0)).toFixed(3));
 
     const advanceCreditAmt = (c.personalBalance !== undefined && c.personalBalance !== null && c.personalBalance < 0) ? Math.abs(Number(c.personalBalance.toFixed(3))) : 0.0;
-    const cardMeta = resolveCustomerCardMeta(c, nfcCardMap.get(c.id));
+    const rawLinkedTags = (nfcCardMap.get(c.id) || []).filter((tag) => {
+      const noSep = String(tag || '').trim().toUpperCase().replace(/[:\-]/g, '');
+      const primaryOwner = claimedPrimaryOwners.get(noSep);
+      return !primaryOwner || primaryOwner === c.id;
+    });
+    const cardMeta = resolveCustomerCardMeta(c, rawLinkedTags);
     return {
       ...c,
       ...cardMeta,
@@ -402,7 +507,26 @@ const getCustomerWithBalanceById = async (id) => {
   let linkedTags = [];
   try {
     const ncRes = await db.execute({ sql: `SELECT tag_id FROM NfcCard WHERE customer_id = ?`, args: [actualCustomerId] });
-    linkedTags = (ncRes.rows || []).map(r => r.tag_id).filter(Boolean);
+    const rawTags = (ncRes.rows || []).map(r => r.tag_id).filter(Boolean);
+    for (const t of rawTags) {
+      const tUpper = String(t).trim().toUpperCase();
+      const tNoSep = tUpper.replace(/[:\-]/g, '');
+      const conflictRes = await db.execute({
+        sql: `SELECT id FROM Customer
+              WHERE id != ?
+                AND (UPPER(COALESCE(cardUid, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(cardUid, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfcCardId, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfcCardId, '')), ':', ''), '-', '') = ?
+                  OR UPPER(COALESCE(nfc_card_id, '')) = ?
+                  OR REPLACE(REPLACE(UPPER(COALESCE(nfc_card_id, '')), ':', ''), '-', '') = ?)
+              LIMIT 1`,
+        args: [actualCustomerId, tUpper, tNoSep, tUpper, tNoSep, tUpper, tNoSep]
+      }).catch(() => ({ rows: [] }));
+      if (!conflictRes.rows || conflictRes.rows.length === 0) {
+        linkedTags.push(t);
+      }
+    }
   } catch { }
   const cardMeta = resolveCustomerCardMeta(customer, linkedTags);
 
@@ -880,7 +1004,7 @@ const syncCustomerMessMemberships = async (customerId, messIds, primaryMessId = 
   return { ids, primary };
 };
 
-export { getAllCustomersWithBalances, getCustomerWithBalanceById, loadKhataConfig, saveKhataConfig, fetchMessGroupDetails, syncCustomerMessMemberships };
+export { getAllCustomersWithBalances, getCustomerWithBalanceById, loadKhataConfig, saveKhataConfig, fetchMessGroupDetails, syncCustomerMessMemberships, syncPersonalNfcCardRegistry };
 
 export default async function khataRoutes(fastify, options) {
   // --- Core Khata Ledger & Customer Management Routes ---
@@ -2964,10 +3088,25 @@ export default async function khataRoutes(fastify, options) {
       }
 
       // Record ledger entry for card deposit
+      let depositLedgerEntry = null;
       if (cleanDeposit > 0) {
         const depLedgerId = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         if (isDeferredDeposit) {
           // CHARGED TO TAB: Recorded as a debt charge payable on first payday
+          const depRef = `Physical Card Security Deposit (${depositReceiptNo || 'DEP'}) - Due on Payday (${resolvedPayday}th)`;
+          depositLedgerEntry = {
+            id: depLedgerId,
+            tenantId: 'tenant_askar_01',
+            customerId: id,
+            amount: 0,
+            type: 'CHARGE',
+            reference: depRef,
+            running_balance: totalStartingBalance,
+            syncStatus: 'PENDING',
+            timestamp: nowIso,
+            created_at: nowIso,
+            subledger_type: 'DEPOSIT_DEFERRED'
+          };
           await db.execute({
             sql: `INSERT INTO KhataLedger (
             id, tenantId, customerId, amount, type, reference, running_balance,
@@ -2978,7 +3117,7 @@ export default async function khataRoutes(fastify, options) {
               depLedgerId,
               id,
               0,
-              `Physical Card Security Deposit (${depositReceiptNo || 'DEP'}) - Due on Payday (${resolvedPayday}th)`,
+              depRef,
               totalStartingBalance,
               nowIso,
               nowIso
@@ -2986,6 +3125,20 @@ export default async function khataRoutes(fastify, options) {
           });
         } else {
           // CASH UPFRONT: Custodial trust record (amount: 0 so no tab debt)
+          const depRef = `Card Security Deposit (${depositReceiptNo}) - Held: BD ${cleanDeposit.toFixed(3)} (Paid Cash at Counter)`;
+          depositLedgerEntry = {
+            id: depLedgerId,
+            tenantId: 'tenant_askar_01',
+            customerId: id,
+            amount: 0,
+            type: 'CARD_DEPOSIT',
+            reference: depRef,
+            running_balance: 0,
+            syncStatus: 'PENDING',
+            timestamp: nowIso,
+            created_at: nowIso,
+            subledger_type: 'DEPOSIT'
+          };
           await db.execute({
             sql: `INSERT INTO KhataLedger (
             id, tenantId, customerId, amount, type, reference, running_balance,
@@ -2996,7 +3149,7 @@ export default async function khataRoutes(fastify, options) {
               depLedgerId,
               id,
               0,
-              `Card Security Deposit (${depositReceiptNo}) - Held: BD ${cleanDeposit.toFixed(3)} (Paid Cash at Counter)`,
+              depRef,
               nowIso,
               nowIso
             ]
@@ -3005,8 +3158,13 @@ export default async function khataRoutes(fastify, options) {
       }
 
       const incomingMessIds = mess_ids !== undefined ? mess_ids : (messIds !== undefined ? messIds : (mess_id !== undefined ? mess_id : messId));
+      let syncedPrimaryMessId = null;
       if (incomingMessIds !== undefined && incomingMessIds !== null) {
-        await syncCustomerMessMemberships(id, incomingMessIds);
+        const syncRes = await syncCustomerMessMemberships(id, incomingMessIds);
+        syncedPrimaryMessId = syncRes?.primary || null;
+      }
+      if (cleanCardUid) {
+        await syncPersonalNfcCardRegistry(db, id, cleanCardUid, syncedPrimaryMessId);
       }
 
       // If customer has a previous book balance, post an Opening Balance debit to KhataLedger
@@ -3063,6 +3221,11 @@ export default async function khataRoutes(fastify, options) {
         syncMessMemberships: incomingMessIds !== undefined && incomingMessIds !== null,
         explicitMessIds: incomingMessIds
       }).catch(() => { });
+      if (depositLedgerEntry) {
+        await mirrorLedgerEntryToCloud(depositLedgerEntry).catch((dErr) => {
+          console.warn('Initial cloud mirror notice for card deposit:', dErr.message);
+        });
+      }
       if (openingLedgerEntry) {
         await mirrorLedgerEntryToCloud(openingLedgerEntry).catch((mErr) => {
           console.warn('Initial cloud mirror notice for opening balance:', mErr.message);
@@ -3257,6 +3420,7 @@ export default async function khataRoutes(fastify, options) {
             sql: 'UPDATE Customer SET cardUid = ?, nfc_card_id = ?, nfcCardId = ? WHERE id = ?',
             args: [cleanUid, cleanUid, cleanUid, id]
           });
+          await syncPersonalNfcCardRegistry(db, id, cleanUid, null);
         } catch { }
         if (updateData.name) {
           queueCustomerVoiceSynthesis({ id, name: updateData.name });
@@ -4099,10 +4263,7 @@ export default async function khataRoutes(fastify, options) {
           args: [nowIso, id]
         });
 
-        await tx.execute({
-          sql: `UPDATE NfcCard SET customer_id = NULL WHERE customer_id = ?`,
-          args: [id]
-        }).catch(() => {});
+        await syncPersonalNfcCardRegistry(tx, id, null, null);
 
         const ledgerId = `REF-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         const refNote = deduction > 0
@@ -4168,25 +4329,55 @@ export default async function khataRoutes(fastify, options) {
       const nowIso = getRegionalIsoString();
       const receiptNo = `ADV-${Date.now().toString().slice(-6)}`;
 
+      let advLedgerEntry = null;
       await db.transaction(async (tx) => {
         const ledgerId = `ADV-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        const refText = `${reason} (#${receiptNo})`;
+        advLedgerEntry = {
+          id: ledgerId,
+          tenantId: 'tenant_askar_01',
+          customerId: id,
+          amount: advAmount,
+          type: 'CHARGE',
+          reference: refText,
+          syncStatus: 'PENDING',
+          timestamp: nowIso,
+          created_at: nowIso,
+          subledger_type: 'CASH_ADVANCE'
+        };
         await tx.execute({
           sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, subledger_type)
               VALUES (?, ?, ?, 'CHARGE', ?, 'PENDING', ?, ?, 'tenant_askar_01', 'CASH_ADVANCE')`,
-          args: [ledgerId, id, advAmount, `${reason} (#${receiptNo})`, nowIso, nowIso]
+          args: [ledgerId, id, advAmount, refText, nowIso, nowIso]
         });
+
+        await recordOutboxEvent(tx, 'KHATA_CHARGE', ledgerId, {
+          customerId: id,
+          amount: advAmount,
+          type: 'CHARGE',
+          subledger_type: 'CASH_ADVANCE',
+          reference: refText,
+          created_at: nowIso
+        }).catch(() => { });
 
         // Update cash_advance_balance & optional payday_day_of_month (keeping Customer.balance isolated to grocery/mess debt)
         await tx.execute({
           sql: `UPDATE Customer SET 
                 cash_advance_balance = ROUND(COALESCE(cash_advance_balance, 0) + ?, 3),
-                payday_day_of_month = COALESCE(?, payday_day_of_month)
+                payday_day_of_month = COALESCE(?, payday_day_of_month),
+                updatedAt = ?
               WHERE id = ?`,
-          args: [advAmount, parsedPayday, id]
+          args: [advAmount, parsedPayday, nowIso, id]
         });
       });
 
       const updated = await getCustomerWithBalanceById(id);
+      if (advLedgerEntry) {
+        mirrorLedgerEntryToCloud(advLedgerEntry).catch(() => {});
+      }
+      if (updated) {
+        mirrorCustomerToCloud(updated).catch(() => {});
+      }
       try {
         broadcastTransactionEvent({
           txType: 'CASH_ADVANCE',
@@ -4234,9 +4425,12 @@ export default async function khataRoutes(fastify, options) {
 
       const allCustomers = await getAllCustomersWithBalances(true);
       const existing = allCustomers.find((c) => {
-        if (c.id === id || !c.cardUid) return false;
-        const cUid = c.cardUid.trim().toUpperCase();
-        return cUid === cleanCardUid || cUid.replace(/:/g, '') === cleanNoColon;
+        if (c.id === id) return false;
+        const candidateTags = [c.cardUid, c.nfcCardId, c.nfc_card_id, ...(Array.isArray(c.nfcCardIds) ? c.nfcCardIds : [])];
+        return candidateTags.some((rawTag) => {
+          const cUid = String(rawTag || '').trim().toUpperCase();
+          return cUid && (cUid === cleanCardUid || cUid.replace(/[:\-]/g, '') === cleanNoColon);
+        });
       });
 
       if (existing) {
@@ -4253,8 +4447,10 @@ export default async function khataRoutes(fastify, options) {
           args: [cleanCardUid, cleanCardUid, cleanCardUid, id]
         });
       } catch { }
+      await syncPersonalNfcCardRegistry(db, id, cleanCardUid, customer.mess_id || null);
 
       const depVal = parseFloat(card_deposit_amount !== undefined ? card_deposit_amount : depositAmount);
+      let bindDepositLedgerEntry = null;
       if (!isNaN(depVal) && depVal >= 0) {
         const nowIso = getRegionalIsoString();
         const receiptNo = depVal > 0 ? `DEP-${Date.now().toString().slice(-6)}` : null;
@@ -4269,21 +4465,31 @@ export default async function khataRoutes(fastify, options) {
         if (depVal > 0) {
           const ledgerId = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
           if (isDeferred) {
+            const refStr = `Physical Card Security Deposit (${receiptNo || 'DEP'}) - Due on Payday`;
             await db.execute({
               sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, subledger_type)
                   VALUES (?, ?, 0, 'CHARGE', ?, 'PENDING', ?, ?, 'tenant_askar_01', 'DEPOSIT_DEFERRED')`,
-              args: [ledgerId, id, `Physical Card Security Deposit (${receiptNo || 'DEP'}) - Due on Payday`, nowIso, nowIso]
+              args: [ledgerId, id, refStr, nowIso, nowIso]
             });
+            bindDepositLedgerEntry = { id: ledgerId, customerId: id, amount: 0, type: 'CHARGE', reference: refStr, timestamp: nowIso, created_at: nowIso, tenantId: 'tenant_askar_01', subledger_type: 'DEPOSIT_DEFERRED' };
           } else {
+            const refStr = `Card Security Deposit (${receiptNo}) - Held: BD ${depVal.toFixed(3)} (Paid Cash at Counter)`;
             await db.execute({
               sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, subledger_type)
                   VALUES (?, ?, 0, 'CARD_DEPOSIT', ?, 'PENDING', ?, ?, 'tenant_askar_01', 'DEPOSIT')`,
-              args: [ledgerId, id, `Card Security Deposit (${receiptNo}) - Held: BD ${depVal.toFixed(3)} (Paid Cash at Counter)`, nowIso, nowIso]
+              args: [ledgerId, id, refStr, nowIso, nowIso]
             });
+            bindDepositLedgerEntry = { id: ledgerId, customerId: id, amount: 0, type: 'CARD_DEPOSIT', reference: refStr, timestamp: nowIso, created_at: nowIso, tenantId: 'tenant_askar_01', subledger_type: 'DEPOSIT' };
           }
         }
       }
       const updated = await getCustomerWithBalanceById(id);
+      if (updated) {
+        mirrorCustomerToCloud(updated).catch(() => {});
+      }
+      if (bindDepositLedgerEntry) {
+        mirrorLedgerEntryToCloud(bindDepositLedgerEntry).catch(() => {});
+      }
       return { success: true, customer: updated };
     } catch (err) {
       fastify.log.error(err);
@@ -4325,7 +4531,7 @@ export default async function khataRoutes(fastify, options) {
   // Debt-aware settlement of Mess Group debt:
   // Allocates payment strictly to room members with outstanding positive mess debt.
   // NEVER credits negative mess balances or deducts from members' personal balances!
-  const settleMessGroupDebtAware = async (messGroup, settleAmount, payRef, receiptNo, payingCustomer = null) => {
+  const settleMessGroupDebtAware = async (messGroup, settleAmount, payRef, receiptNo, payingCustomer = null, idemTag = null, paymentMethod = 'CASH') => {
     const activeMembers = messGroup.members || [];
     if (activeMembers.length === 0) {
       return { success: false, error: 'Mess group has no active members to credit' };
@@ -4375,17 +4581,45 @@ export default async function khataRoutes(fastify, options) {
       }
     }
 
-    // 3. Atomically record payments for credited members and sync balances
+    // 3. Atomically record payments for credited members, record outbox events, and sync balances
     const nowIso = getRegionalIsoString();
+    const insertedLedgerEntries = [];
     await db.transaction(async (tx) => {
       for (const [memberId, creditAmt] of credits.entries()) {
         if (creditAmt <= 0) continue;
         const entryId = crypto.randomUUID();
+        const refText = `Mess Settlement: ${messGroup.group_name} (${payRef})`;
+        const entryItem = {
+          id: entryId,
+          tenantId: 'tenant_askar_01',
+          customerId: memberId,
+          amount: -creditAmt,
+          type: 'PAYMENT',
+          reference: refText,
+          notes: idemTag || null,
+          syncStatus: 'PENDING',
+          timestamp: nowIso,
+          created_at: nowIso,
+          mess_id: messGroup.id,
+          subledger_type: 'MESS_SHARE'
+        };
+        insertedLedgerEntries.push(entryItem);
+
         await tx.execute({
-          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
-              VALUES (?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, 'tenant_askar_01', ?, 'MESS_SHARE')`,
-          args: [entryId, memberId, -creditAmt, `Mess Settlement: ${messGroup.group_name} (${payRef})`, nowIso, nowIso, messGroup.id]
+          sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, notes, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
+              VALUES (?, ?, ?, 'PAYMENT', ?, ?, 'PENDING', ?, ?, 'tenant_askar_01', ?, 'MESS_SHARE')`,
+          args: [entryId, memberId, -creditAmt, refText, idemTag || null, nowIso, nowIso, messGroup.id]
         });
+
+        await recordOutboxEvent(tx, 'KHATA_PAYMENT', entryId, {
+          customerId: memberId,
+          amount: -creditAmt,
+          type: 'PAYMENT',
+          mess_id: messGroup.id,
+          subledger_type: 'MESS_SHARE',
+          reference: refText,
+          created_at: nowIso
+        }).catch(() => { });
 
         await tx.execute({
           sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = datetime('now') WHERE id = ?`,
@@ -4398,11 +4632,37 @@ export default async function khataRoutes(fastify, options) {
         const excess = Number((settleAmount - totalPositiveDebt).toFixed(3));
         if (excess > 0) {
           const advanceId = crypto.randomUUID();
+          const advRef = `Advance Payment from Mess Settlement: ${messGroup.group_name} (${payRef})`;
+          const advanceItem = {
+            id: advanceId,
+            tenantId: 'tenant_askar_01',
+            customerId: payingCustomer.id,
+            amount: -excess,
+            type: 'PAYMENT',
+            reference: advRef,
+            notes: idemTag || null,
+            syncStatus: 'PENDING',
+            timestamp: nowIso,
+            created_at: nowIso,
+            mess_id: null,
+            subledger_type: 'PERSONAL'
+          };
+          insertedLedgerEntries.push(advanceItem);
+
           await tx.execute({
-            sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
-                VALUES (?, ?, ?, 'PAYMENT', ?, 'SYNCED', ?, ?, 'tenant_askar_01', NULL, 'PERSONAL')`,
-            args: [advanceId, payingCustomer.id, -excess, `Advance Payment from Mess Settlement: ${messGroup.group_name} (${payRef})`, nowIso, nowIso]
+            sql: `INSERT INTO KhataLedger (id, customerId, amount, type, reference, notes, syncStatus, timestamp, created_at, tenantId, mess_id, subledger_type)
+                VALUES (?, ?, ?, 'PAYMENT', ?, ?, 'PENDING', ?, ?, 'tenant_askar_01', NULL, 'PERSONAL')`,
+            args: [advanceId, payingCustomer.id, -excess, advRef, idemTag || null, nowIso, nowIso]
           });
+
+          await recordOutboxEvent(tx, 'KHATA_PAYMENT', advanceId, {
+            customerId: payingCustomer.id,
+            amount: -excess,
+            type: 'PAYMENT',
+            subledger_type: 'PERSONAL',
+            reference: advRef,
+            created_at: nowIso
+          }).catch(() => { });
 
           await tx.execute({
             sql: `UPDATE Customer SET balance = (SELECT ROUND(COALESCE(SUM(amount), 0), 3) FROM KhataLedger WHERE customerId = ?), updatedAt = datetime('now') WHERE id = ?`,
@@ -4418,9 +4678,70 @@ export default async function khataRoutes(fastify, options) {
       updatedPayingCustomer = await getCustomerWithBalanceById(payingCustomer.id);
     }
 
+    // Broadcast updated balances over WebSocket for all affected room members so open registers & dashboards refresh immediately
+    const affectedMemberIds = Array.from(new Set([
+      ...credits.keys(),
+      ...(payingCustomer ? [payingCustomer.id] : [])
+    ]));
+    if (fastify.websocketServer?.clients && affectedMemberIds.length > 0) {
+      const memberSnaps = await Promise.all(
+        affectedMemberIds.map((mId) => getCustomerWithBalanceById(mId).catch(() => null))
+      );
+      for (const memberSnap of memberSnaps) {
+        if (!memberSnap) continue;
+        const creditDelta = Number((credits.get(memberSnap.id) || 0).toFixed(3));
+        fastify.websocketServer.clients.forEach(client => {
+          if (client.readyState === 1) {
+            client.send(JSON.stringify({
+              type: 'KHATA_BALANCE_UPDATED',
+              customerId: memberSnap.id,
+              messId: messGroup.id,
+              delta: -creditDelta,
+              balance: Number(memberSnap.currentBalance ?? memberSnap.balance ?? 0),
+              personalBalance: Number(memberSnap.personalBalance ?? 0),
+              messShare: Number(memberSnap.messShare ?? 0)
+            }));
+          }
+        });
+      }
+    }
+
+    // Mirror mess settlement entries to Turso Cloud BEFORE responding so immediate admin/PWA refreshes never read stale unpaid debt
+    if (insertedLedgerEntries.length > 0) {
+      await raceTimeout(
+        Promise.allSettled(insertedLedgerEntries.map((ent) => mirrorLedgerEntryToCloud(ent))),
+        1500
+      ).catch(() => { });
+    }
+
+    // Non-blocking push/event broadcast after ledger durability + cloud mirror attempt
+    setImmediate(() => {
+      try {
+        const payerName = payingCustomer?.name || messGroup.group_name || 'Mess Room';
+        broadcastTransactionEvent({
+          txType: 'KHATA_PAYMENT',
+          title: `Mess Payment • ${messGroup.group_name}`,
+          message: `${Number(settleAmount).toFixed(3)} BHD received via ${paymentMethod || 'CASH'} (${payerName}). Room debt remaining: ${Number(updatedMess?.totalMessDebt || 0).toFixed(3)} BHD`,
+          amount: settleAmount,
+          newBalance: Number(updatedPayingCustomer ? updatedPayingCustomer.currentBalance : (updatedMess?.totalMessDebt || 0)),
+          paymentMethod: paymentMethod || 'CASH',
+          customerId: payingCustomer?.id || messGroup.id,
+          customerName: payerName,
+          reference: receiptNo || '',
+          metadata: {
+            messId: messGroup.id,
+            messGroupName: messGroup.group_name,
+            customerId: payingCustomer?.id || null,
+            receiptNo
+          }
+        });
+      } catch (_) { }
+    });
+
     return {
       success: true,
       isMess: true,
+      messId: messGroup.id,
       message: `Mess debt settled: BD ${settleAmount.toFixed(3)} allocated to clear communal room debt`,
       messGroup: updatedMess,
       customer: updatedPayingCustomer,
@@ -4499,7 +4820,7 @@ export default async function khataRoutes(fastify, options) {
 
       // Case A: Direct Mess Group Entity Settlement (Debt-Aware allocation across mess members)
       if (messGroup && !customer) {
-        const result = await settleMessGroupDebtAware(messGroup, settleAmount, payRef, receiptNo);
+        const result = await settleMessGroupDebtAware(messGroup, settleAmount, payRef, receiptNo, null, idemTag, paymentMethod);
         if (!result.success) {
           return reply.status(400).send(result);
         }
@@ -4543,7 +4864,7 @@ export default async function khataRoutes(fastify, options) {
         if (targetMessId) {
           const mg = await fetchMessGroupDetails(targetMessId);
           if (mg) {
-            const result = await settleMessGroupDebtAware(mg, settleAmount, payRef, receiptNo, customer);
+            const result = await settleMessGroupDebtAware(mg, settleAmount, payRef, receiptNo, customer, idemTag, paymentMethod);
             if (!result.success) {
               return reply.status(400).send(result);
             }

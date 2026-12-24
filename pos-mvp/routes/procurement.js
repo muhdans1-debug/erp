@@ -3,6 +3,7 @@ import { db, recordStockMovement } from '../db.js';
 import { managerAuth, posOrManagerAuth } from '../middleware/auth.js';
 import { requireEntitlement } from '../middleware/entitlements.js';
 import { runReorderCheck, snoozedDistributors } from '../src/automation/reorderJob.js';
+import { recordFinancialAudit } from '../services/financialAuditService.js';
 
 export default async function procurementRoutes(fastify, options) {
   // --- Distributors Management & Minimum Order Value (MOV) Rules ---
@@ -125,14 +126,20 @@ export default async function procurementRoutes(fastify, options) {
       args: [id]
     });
     const assignedCount = Number(countRes.rows?.[0]?.cnt || 0);
-    if (assignedCount > 0) {
+    const force = String(request.query?.force || '') === '1' || String(request.query?.force || '').toLowerCase() === 'true';
+    if (assignedCount > 0 && !force) {
       return reply.status(400).send({
-        error: `Cannot delete "${existing.name}" because ${assignedCount} product(s) are assigned to it. Reassign products first.`
+        error: `Cannot delete "${existing.name}" because ${assignedCount} product(s) are assigned to it. Reassign products first.`,
+        assignedCount,
+        canForce: true
       });
+    }
+    if (assignedCount > 0 && force) {
+      await db.execute({ sql: `UPDATE Product SET distributorId = NULL WHERE distributorId = ?`, args: [id] });
     }
 
     await db.orm.Distributor.where({ id }).delete();
-    return { success: true, message: `Distributor "${existing.name}" removed.` };
+    return { success: true, unassignedCount: assignedCount, message: `Distributor "${existing.name}" removed.` };
   });
 
 
@@ -201,6 +208,18 @@ fastify.post('/api/inventory/wastage', { preHandler: managerAuth }, async (reque
     });
 
     console.log(`🗑️ Wastage Logged: ${qty}x ${product.name} (Wholesale Loss: BD ${totalLoss.toFixed(3)}) [Reason: ${reason || 'EXPIRED'}]`);
+    void recordFinancialAudit({
+      actorId: loggedBy || request.manager?.name || 'MANAGER',
+      actorRole: 'MANAGER',
+      terminalId: String(request.headers?.['x-terminal-id'] || 'T1'),
+      action: 'INVENTORY_WASTAGE',
+      entityType: 'PRODUCT',
+      entityId: String(product.id),
+      amountBhd: -Number(totalLoss || 0),
+      beforeState: { stockQuantity: beforeQty },
+      afterState: { stockQuantity: afterQty, quantity: qty, productName: product.name, wastageId },
+      reasonCode: reason || 'EXPIRED'
+    }).catch(() => {});
     return {
       success: true,
       message: 'Stock deducted and loss recorded.',
@@ -527,7 +546,7 @@ const handleReceivePO = async (request, reply) => {
           const beforeQty = Number(liveProduct.stockQuantity || 0);
           const afterQty = Number((beforeQty + countedQty).toFixed(3));
           await tx.execute({
-            sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, updatedAt = ? WHERE id = ?`,
+            sql: `UPDATE Product SET stockQuantity = stockQuantity + ?, stockCountStatus = 'COUNTED', updatedAt = ? WHERE id = ?`,
             args: [countedQty, nowIso, liveProduct.id]
           });
           await recordStockMovement(tx, {
@@ -658,8 +677,11 @@ fastify.post('/api/procurement/van-payout', { preHandler: posOrManagerAuth }, as
   }
 });
 
-// Seed helper for instant front-counter receiving testing
-fastify.post('/api/purchase-orders/seed-transit', async (request, reply) => {
+// Seed helper for instant front-counter receiving testing (locked in production + requires Manager Auth)
+fastify.post('/api/purchase-orders/seed-transit', { preHandler: managerAuth }, async (request, reply) => {
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_SEED !== 'true') {
+    return reply.code(403).send({ success: false, error: 'Demo seed route disabled in production.' });
+  }
   try {
     const demoPO = {
       id: `po_transit_${Date.now().toString().slice(-6)}`,

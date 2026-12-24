@@ -4,6 +4,11 @@ import { getActiveStoreId } from './apiConfig';
 export interface CapgoOtaSyncOptions {
   storeId?: string;
   controlPlaneUrl?: string;
+  overrideVersion?: string;
+  overrideBundleUrl?: string;
+  overrideSha256?: string;
+  bypassPinGuard?: boolean;
+  applyImmediatelyIfIdle?: boolean;
   isCheckoutActive?: () => boolean;
 }
 
@@ -12,6 +17,7 @@ export interface CapgoOtaSyncResult {
   deferred?: boolean;
   updated?: boolean;
   reason?: string;
+  error?: string;
   rolloutRing?: string;
   targetVersion?: string;
 }
@@ -61,33 +67,54 @@ export const syncCapgoOtaChannel = async (
       DEFAULT_CONTROL_PLANE_URL
   ).replace(/\/+$/, '');
 
+  const hasExplicitOverride = Boolean(
+    options.bypassPinGuard ||
+      (options.overrideVersion && options.overrideBundleUrl && options.overrideSha256)
+  );
+
   try {
-    const res = await fetch(`${controlUrl}/public/release-manifest/${encodeURIComponent(storeId)}`, {
-      signal: AbortSignal.timeout(6000)
-    });
-    if (!res.ok) {
-      return { skipped: true, reason: `MANIFEST_HTTP_${res.status}` };
+    let data: any = null;
+    let storeMeta: any = {};
+    let rolloutRing = '';
+    let autoUpdateAllowed = true;
+
+    try {
+      const res = await fetch(`${controlUrl}/public/release-manifest/${encodeURIComponent(storeId)}`, {
+        signal: AbortSignal.timeout(6000)
+      });
+      if (res.ok) {
+        data = await res.json();
+        storeMeta = data?.store || {};
+        rolloutRing = String(storeMeta.rolloutRing || data?.rolloutRing || '').trim();
+        autoUpdateAllowed = data?.autoUpdateAllowed !== false && storeMeta.autoUpdateAllowed !== false;
+      } else if (!hasExplicitOverride) {
+        return { skipped: true, reason: `MANIFEST_HTTP_${res.status}` };
+      }
+    } catch (manifestErr: any) {
+      if (!hasExplicitOverride) {
+        return { skipped: true, reason: 'ERROR', error: manifestErr?.message || 'Manifest fetch failed' };
+      }
+      rolloutRing = 'EXPLICIT_OVERRIDE';
     }
 
-    const data = await res.json();
-    const storeMeta = data?.store || {};
-    const rolloutRing = String(storeMeta.rolloutRing || data?.rolloutRing || '').trim();
-    const autoUpdateAllowed = data?.autoUpdateAllowed !== false && storeMeta.autoUpdateAllowed !== false;
-
-    if (rolloutRing === 'RING_3_PINNED_FLAGSHIP' || !autoUpdateAllowed) {
+    if (!hasExplicitOverride && (rolloutRing === 'RING_3_PINNED_FLAGSHIP' || !autoUpdateAllowed)) {
       console.log(`🔒 [OTA Engine] Store ${storeId} pinned (${rolloutRing || 'DISALLOWED'}); skipping Capgo OTA.`);
       return { skipped: true, reason: 'PINNED_OR_DISALLOWED', rolloutRing };
+    }
+    if (hasExplicitOverride && (rolloutRing === 'RING_3_PINNED_FLAGSHIP' || !autoUpdateAllowed)) {
+      console.log(`🔓 [OTA Engine] Explicit Ed25519 manual override accepted for pinned store ${storeId} (${rolloutRing}).`);
     }
 
     const releases: any[] = Array.isArray(data?.releases) ? data.releases : [];
     const capgoTargets = new Set(['CAPGO_WEB', 'ANDROID_CAPGO', 'WEB_BUNDLE', 'CAPACITOR_WEB']);
     const matchedRelease =
-      releases.find((r) => capgoTargets.has(String(r?.appTarget || '').toUpperCase())) ||
+      releases.find((r) => capgoTargets.has(String(r?.appTarget || '').toUpperCase().replace(/-/g, '_'))) ||
       data?.capgoBundle ||
       null;
 
     const targetVersion = String(
-      data?.capgoVersion ||
+      options.overrideVersion ||
+        data?.capgoVersion ||
         (rolloutRing === 'RING_0_CANARY'
           ? matchedRelease?.canaryVersion || matchedRelease?.stableVersion
           : matchedRelease?.stableVersion) ||
@@ -95,12 +122,29 @@ export const syncCapgoOtaChannel = async (
     ).trim();
 
     const bundleUrl = String(
-      data?.capgoBundleUrl || matchedRelease?.bundleUrl || matchedRelease?.artifactUrl || ''
+      options.overrideBundleUrl ||
+        data?.capgoBundleUrl ||
+        matchedRelease?.bundleUrl ||
+        matchedRelease?.artifactUrl ||
+        ''
     ).trim();
 
-    const isPaused = Boolean(data?.paused || matchedRelease?.paused);
+    const bundleSha256 = String(
+      options.overrideSha256 ||
+        data?.capgoSha256 ||
+        matchedRelease?.sha256 ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+
+    const isPaused = !hasExplicitOverride && Boolean(data?.paused || matchedRelease?.paused);
     if (isPaused || !targetVersion || !bundleUrl || !/^https?:\/\//i.test(bundleUrl)) {
       return { skipped: true, reason: isPaused ? 'RELEASE_PAUSED' : 'NO_CAPGO_BUNDLE', rolloutRing };
+    }
+
+    if (!/^[a-f0-9]{64}$/.test(bundleSha256)) {
+      return { skipped: true, reason: 'MISSING_SHA256_CHECKSUM', rolloutRing, targetVersion };
     }
 
     if (options.isCheckoutActive?.()) {
@@ -117,7 +161,8 @@ export const syncCapgoOtaChannel = async (
 
     const downloaded = await CapacitorUpdater.download({
       url: bundleUrl,
-      version: targetVersion
+      version: targetVersion,
+      checksum: bundleSha256
     });
 
     if (options.isCheckoutActive?.()) {
@@ -127,10 +172,19 @@ export const syncCapgoOtaChannel = async (
 
     // Queue via .next() so bundle activates cleanly on next app background/restart without interrupting user
     await CapacitorUpdater.next({ id: downloaded.id });
-    console.log(`✅ [OTA Engine] Capgo bundle v${targetVersion} (${rolloutRing}) staged for next resume.`);
+    console.log(`✅ [OTA Engine] Capgo bundle v${targetVersion} (${rolloutRing}) staged (id=${downloaded.id}).`);
+
+    if (options.applyImmediatelyIfIdle && typeof window !== 'undefined') {
+      setTimeout(() => {
+        if (!options.isCheckoutActive?.()) {
+          CapacitorUpdater.set({ id: downloaded.id }).catch(() => {});
+        }
+      }, 1800);
+    }
+
     return { updated: true, rolloutRing, targetVersion };
-  } catch (err) {
+  } catch (err: any) {
     console.warn('⚠️ [OTA Engine] Non-blocking Capgo OTA check failed:', err);
-    return { skipped: true, reason: 'ERROR' };
+    return { skipped: true, reason: 'ERROR', error: err?.message || String(err || 'OTA download failed') };
   }
 };

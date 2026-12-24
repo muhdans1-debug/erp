@@ -7,12 +7,308 @@ import { managerAuth, isManagerAuthorized, posOrManagerAuth, isPosOrStaffAuthori
 import { mirrorProductToCloud, mirrorProductTombstoneToCloud } from '../services/cloudSync.js';
 import { l1ProductCache } from '../services/l1ProductCache.js';
 import { isForbiddenProductBarcode } from '../shared/scanClassifier.js';
+import { recordFinancialAudit } from '../services/financialAuditService.js';
+import { validatePriceChange, enqueuePriceChange } from '../services/stockHandlingService.js';
+import { parseUniversalBarcode } from '../shared/barcodeStandards.js';
 
 export default async function productRoutes(fastify, options) {
   const uploadsStaticDir = path.join(dataDir, 'public', 'uploads');
   if (!fs.existsSync(uploadsStaticDir)) {
     fs.mkdirSync(uploadsStaticDir, { recursive: true });
   }
+
+  // Safe additive schema columns for Cold Store Split Onboarding & Counter Safety Guard
+  const ensurePriceDeskColumns = async () => {
+    const cols = [
+      "priceStatus TEXT DEFAULT 'LIVE'",
+      'holdReason TEXT',
+      'holdPriority INTEGER DEFAULT 0',
+      'counterRequestedAt TEXT',
+      'shelfZone TEXT',
+      'priceHintBhd REAL',
+      'costEstimated INTEGER DEFAULT 0',
+      "entrySource TEXT DEFAULT 'MANUAL'",
+      'stockCountStatus TEXT'
+    ];
+    for (const def of cols) {
+      try { await db.execute(`ALTER TABLE Product ADD COLUMN ${def}`); } catch {}
+    }
+    try {
+      await db.execute(`
+        UPDATE Product
+        SET stockCountStatus = 'UNCOUNTED'
+        WHERE stockCountStatus IS NULL
+          AND (COALESCE(sellingPrice, 0) <= 0 OR UPPER(COALESCE(priceStatus, 'LIVE')) = 'PRICE_PENDING')
+          AND COALESCE(stockQuantity, 0) <= 0
+      `);
+    } catch {}
+  };
+  await ensurePriceDeskColumns();
+
+  const roundBhd3 = (n) => Number((Number(n) || 0).toFixed(3));
+  const broadcastWs = (msgObj) => {
+    try {
+      const json = JSON.stringify(msgObj);
+      if (fastify.websocketServer?.clients) {
+        fastify.websocketServer.clients.forEach((client) => {
+          if (client.readyState === 1) client.send(json);
+        });
+      }
+      if (typeof globalThis.__askarBroadcastWs === 'function') {
+        globalThis.__askarBroadcastWs(msgObj);
+      }
+    } catch {}
+  };
+
+  // GET /api/products/price-pending — Owner Armchair Price Desk Queue
+  fastify.get('/api/products/price-pending', async (request, reply) => {
+    try {
+      const scope = String(request.query?.scope || 'all').toLowerCase();
+      const zone = String(request.query?.zone || '').trim().toUpperCase();
+      const category = String(request.query?.category || '').trim().toUpperCase();
+      const q = String(request.query?.q || '').trim().toLowerCase();
+
+      const res = await db.execute(`
+        SELECT id, name, name_ar, barcode, category, image_url,
+               COALESCE(purchasePrice, unitCost, 0) AS cost,
+               COALESCE(sellingPrice, 0) AS sell,
+               COALESCE(stockQuantity, 0) AS stockQuantity,
+               COALESCE(vatRate, 0) AS vatRate,
+               distributorId, supplierName,
+               COALESCE(priceStatus, 'LIVE') AS priceStatus,
+               holdReason,
+               COALESCE(holdPriority, 0) AS holdPriority,
+               counterRequestedAt, shelfZone, priceHintBhd,
+               COALESCE(costEstimated, 0) AS costEstimated,
+               COALESCE(entrySource, 'MANUAL') AS entrySource,
+               COALESCE(stockCountStatus, 'COUNTED') AS stockCountStatus,
+               updatedAt
+        FROM Product
+      `);
+
+      const all = (res.rows || []).map((r) => {
+        const sell = roundBhd3(Number(r.sell || 0));
+        const cost = roundBhd3(Number(r.cost || 0));
+        const ps = String(r.priceStatus || 'LIVE').toUpperCase();
+        const hr = r.holdReason ? String(r.holdReason).toUpperCase() : null;
+        const isCounter = hr === 'COUNTER_WAIT' && (ps === 'PRICE_PENDING' || sell <= 0);
+        const isPending = ps === 'PRICE_PENDING';
+        const isZero = sell <= 0;
+        const isMissingCost = sell > 0 && cost <= 0;
+        const effectiveReason = isCounter
+          ? 'COUNTER_WAIT'
+          : isZero && !isPending
+            ? 'POS_ZERO_PRICE'
+            : (hr || (isPending ? 'LEGACY_CAPTURE' : null));
+        return {
+          ...r,
+          cost,
+          sell,
+          stockQuantity: roundBhd3(Number(r.stockQuantity || 0)),
+          vatRate: Number(r.vatRate ?? 0),
+          priceStatus: ps,
+          holdReason: effectiveReason,
+          holdPriority: isCounter ? 1 : Number(r.holdPriority || 0),
+          isCounter,
+          isPending,
+          isZero,
+          isMissingCost
+        };
+      });
+
+      const counts = {
+        totalCount: all.length,
+        pricedCount: all.filter((x) => !x.isPending && !x.isZero).length,
+        counter: all.filter((x) => x.isCounter).length,
+        zero: all.filter((x) => x.isZero && !x.isPending).length,
+        pending: all.filter((x) => x.isPending && !x.isCounter).length,
+        missingCost: all.filter((x) => x.isMissingCost).length,
+        allActionable: all.filter((x) => x.isCounter || x.isPending || x.isZero).length
+      };
+
+      const zones = Array.from(new Set(all.map((x) => String(x.shelfZone || '').trim().toUpperCase()).filter(Boolean))).sort();
+
+      let items = all.filter((x) => {
+        if (scope === 'counter') return x.isCounter;
+        if (scope === 'zero') return x.isZero && !x.isPending;
+        if (scope === 'pending') return x.isPending;
+        if (scope === 'missingcost') return x.isMissingCost;
+        return x.isCounter || x.isPending || x.isZero;
+      });
+
+      if (zone) items = items.filter((x) => String(x.shelfZone || '').trim().toUpperCase() === zone);
+      if (category) items = items.filter((x) => String(x.category || '').trim().toUpperCase() === category);
+      if (q) {
+        items = items.filter((x) => `${x.name || ''} ${x.barcode || ''} ${x.category || ''} ${x.shelfZone || ''}`.toLowerCase().includes(q));
+      }
+
+      items.sort((a, b) => {
+        if (a.holdPriority !== b.holdPriority) return b.holdPriority - a.holdPriority;
+        if (a.isCounter && b.isCounter) {
+          return String(b.counterRequestedAt || '').localeCompare(String(a.counterRequestedAt || ''));
+        }
+        if (a.isZero !== b.isZero) return a.isZero ? -1 : 1;
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+
+      return reply.send({ success: true, counts, zones, items });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to load price-pending queue' });
+    }
+  });
+
+  // POST /api/products/:id/hold-for-pricing — Counter Safety Guard: auto-hold existing unpriced POS item (#1 priority)
+  fastify.post('/api/products/:id/hold-for-pricing', async (request, reply) => {
+    try {
+      const id = String(request.params?.id || '').trim();
+      const b = request.body || {};
+      if (!id) return reply.status(400).send({ success: false, error: 'Product ID required' });
+
+      const found = await db.execute({
+        sql: `SELECT id, name, barcode, category, image_url, stockQuantity, sellingPrice, purchasePrice, shelfZone, priceHintBhd FROM Product WHERE id = ? OR barcode = ? LIMIT 1`,
+        args: [id, id]
+      });
+      const prod = found.rows?.[0];
+      if (!prod) return reply.status(404).send({ success: false, error: 'Product not found' });
+
+      const nowIso = new Date().toISOString();
+      const shelfZone = b.shelfZone ? String(b.shelfZone).trim().toUpperCase() : (prod.shelfZone || null);
+      const hint = b.priceHintBhd != null && Number(b.priceHintBhd) > 0 ? roundBhd3(Number(b.priceHintBhd)) : (prod.priceHintBhd || null);
+
+      await db.execute({
+        sql: `UPDATE Product
+              SET priceStatus = 'PRICE_PENDING',
+                  holdReason = 'COUNTER_WAIT',
+                  holdPriority = 1,
+                  counterRequestedAt = ?,
+                  shelfZone = COALESCE(?, shelfZone),
+                  priceHintBhd = COALESCE(?, priceHintBhd),
+                  updatedAt = ?
+              WHERE id = ?`,
+        args: [nowIso, shelfZone, hint, nowIso, String(prod.id)]
+      });
+      try { l1ProductCache?.invalidate?.(); } catch {}
+      if (typeof globalThis.__invalidateReadCaches === 'function') globalThis.__invalidateReadCaches();
+
+      const alertPayload = {
+        type: 'PRICE_REQUEST_ALERT',
+        productId: String(prod.id),
+        name: String(prod.name || ''),
+        barcode: String(prod.barcode || prod.id),
+        category: prod.category || '',
+        image_url: prod.image_url || null,
+        stockQuantity: Number(prod.stockQuantity || 0),
+        terminalId: String(request.headers?.['x-terminal-id'] || b.terminalId || 'T1'),
+        counterRequestedAt: nowIso,
+        timestamp: Date.now()
+      };
+      broadcastWs(alertPayload);
+
+      return reply.send({ success: true, held: true, item: alertPayload });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to hold item for pricing' });
+    }
+  });
+
+  // POST /api/products/price-pending/batch-price — Save & Next + Same-Price Bulk Copy + Instant WS Unlock
+  fastify.post('/api/products/price-pending/batch-price', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const b = request.body || {};
+      const primaryId = String(b.id || '').trim();
+      const applyToIds = Array.isArray(b.applyToIds)
+        ? b.applyToIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const allIds = Array.from(new Set([primaryId, ...applyToIds].filter(Boolean)));
+      if (allIds.length === 0) {
+        return reply.status(400).send({ success: false, error: 'At least one product id is required.' });
+      }
+      const sell = roundBhd3(Number(b.sellingPrice ?? 0));
+      const cost = roundBhd3(Number(b.purchasePrice ?? b.unitCost ?? 0));
+      const vatRate = b.vatRate !== undefined ? Number(b.vatRate) : 0;
+      const taxRate = vatRate / 100.0;
+      const costEstimated = b.costEstimated ? 1 : 0;
+      const distId = b.distributorId ? String(b.distributorId).trim() : null;
+
+      if (sell <= 0) {
+        return reply.status(400).send({ success: false, error: 'Selling price must be greater than BD 0.000.' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const updated = [];
+      for (const pid of allIds) {
+        const prevRes = await db.execute({
+          sql: `SELECT id, name, barcode, category, image_url, stockQuantity, sellingPrice, purchasePrice, vatRate, distributorId FROM Product WHERE id = ? LIMIT 1`,
+          args: [pid]
+        });
+        const prev = prevRes.rows?.[0];
+        if (!prev) continue;
+        await db.execute({
+          sql: `UPDATE Product
+                SET purchasePrice = ?,
+                    unitCost = ?,
+                    sellingPrice = ?,
+                    vatRate = ?,
+                    taxRate = ?,
+                    priceStatus = 'LIVE',
+                    holdReason = NULL,
+                    holdPriority = 0,
+                    counterRequestedAt = NULL,
+                    costEstimated = ?,
+                    distributorId = COALESCE(?, distributorId),
+                    updatedAt = ?
+                WHERE id = ?`,
+          args: [cost, cost, sell, vatRate, taxRate, costEstimated, distId, nowIso, pid]
+        });
+        try {
+          await enqueuePriceChange(db, {
+            productId: pid,
+            productName: prev.name,
+            oldPrice: Number(prev.sellingPrice || 0),
+            newPrice: sell,
+            changedBy: request.manager?.name || 'OWNER'
+          });
+        } catch {}
+        const updatedObj = {
+          ...prev,
+          purchasePrice: cost,
+          unitCost: cost,
+          sellingPrice: sell,
+          price: sell,
+          vatRate,
+          taxRate,
+          priceStatus: 'LIVE',
+          holdReason: null,
+          holdPriority: 0,
+          costEstimated,
+          distributorId: distId || prev.distributorId || null,
+          updatedAt: nowIso
+        };
+        updated.push(updatedObj);
+        mirrorProductToCloud(updatedObj).catch(() => {});
+        broadcastWs({
+          type: 'PRODUCT_PRICE_READY',
+          productId: pid,
+          product: updatedObj,
+          timestamp: Date.now()
+        });
+        broadcastWs({
+          type: 'CATALOG_UPDATED',
+          payload: updatedObj,
+          timestamp: nowIso
+        });
+      }
+
+      try { l1ProductCache?.invalidate?.(); } catch {}
+      if (typeof globalThis.__invalidateReadCaches === 'function') globalThis.__invalidateReadCaches();
+
+      return reply.send({ success: true, count: updated.length, updated });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to save price' });
+    }
+  });
 
   // Persistent Quick Products Configuration
   const QUICK_CONFIG_FILE = path.join(dataDir, 'quick_products_config.json');
@@ -447,8 +743,54 @@ export default async function productRoutes(fastify, options) {
       sql: `SELECT * FROM Product WHERE LOWER(barcode) = ? OR LOWER(id) = ? LIMIT 1`,
       args: [clean, clean]
     });
-    const found = prodRes.rows?.[0];
-    if (!found) return reply.status(404).send({ error: 'Product not found' });
+    let found = prodRes.rows?.[0];
+    let aliasMeta = null;
+
+    // Fallback: Universal GCC/UPC/ITF-14/GS1-128/2D QR + ProductBarcodeAlias lookup!
+    if (!found) {
+      const parsed = parseUniversalBarcode(barcode);
+      const candidates = parsed?.candidates || [String(barcode || '').trim()];
+      for (const cand of candidates) {
+        const cLow = String(cand || '').trim().toLowerCase();
+        if (!cLow) continue;
+        const aRes = await db.execute({
+          sql: `SELECT a.multiplier AS _aliasMultiplier, a.label AS _aliasLabel, p.*
+                FROM ProductBarcodeAlias a
+                JOIN Product p ON p.id = a.productId
+                WHERE LOWER(a.barcode) = ? LIMIT 1`,
+          args: [cLow]
+        }).catch(() => ({ rows: [] }));
+        if (aRes.rows?.length) {
+          found = aRes.rows[0];
+          aliasMeta = {
+            multiplier: Number(parsed.cartonCount || found._aliasMultiplier || 1),
+            packLabel: String(found._aliasLabel || 'CARTON'),
+            viaAlias: true,
+            barcodeMeta: parsed
+          };
+          break;
+        }
+        const p2Res = await db.execute({
+          sql: `SELECT * FROM Product WHERE LOWER(barcode) = ? LIMIT 1`,
+          args: [cLow]
+        }).catch(() => ({ rows: [] }));
+        if (p2Res.rows?.length) {
+          found = p2Res.rows[0];
+          aliasMeta = {
+            multiplier: Number(parsed.cartonCount || 1),
+            packLabel: parsed.isCarton ? 'CARTON' : parsed.isVariableWeight ? 'SCALE' : 'UNIT',
+            viaAlias: false,
+            barcodeMeta: parsed
+          };
+          break;
+        }
+      }
+    }
+
+    if (!found) return reply.status(404).send({ error: 'Product not found', barcodeMeta: parseUniversalBarcode(barcode) });
+    if (aliasMeta) {
+      return reply.send({ ...found, ...aliasMeta });
+    }
 
     let dist = null;
     if (found.distributorId) {
@@ -917,6 +1259,10 @@ export default async function productRoutes(fastify, options) {
     await db.transaction(async (tx) => {
       await tx.orm.Product.where({ id }).update(updateData);
       if (stockQuantity !== undefined) {
+        await tx.execute({
+          sql: `UPDATE Product SET stockCountStatus = 'COUNTED' WHERE id = ?`,
+          args: [id]
+        });
         const beforeQty = Number(existing.stockQuantity || 0);
         const afterQty = Number(updateData.stockQuantity || 0);
         if (Math.abs(afterQty - beforeQty) > 0.0001) {
@@ -1001,10 +1347,18 @@ export default async function productRoutes(fastify, options) {
         }
       }
 
-      const cost = Number(unitCost ?? purchasePrice ?? 0);
-      const price = Number(sellingPrice ?? (cost > 0 ? Number((cost * 1.3).toFixed(3)) : 1.0));
+      const isPricePending = String(body.priceStatus || 'LIVE').toUpperCase() === 'PRICE_PENDING';
+      const cost = isPricePending ? 0 : Number(unitCost ?? purchasePrice ?? 0);
+      const price = isPricePending
+        ? 0
+        : Number(sellingPrice ?? (cost > 0 ? Number((cost * 1.3).toFixed(3)) : 1.0));
       const finalVatRate = vatRate !== undefined ? Number(vatRate) : 10.0;
       const finalTaxRate = finalVatRate / 100.0;
+      const shelfZoneVal = body.shelfZone ? String(body.shelfZone).trim().toUpperCase() : null;
+      const priceHintVal = body.priceHintBhd != null && Number(body.priceHintBhd) > 0 ? roundBhd3(Number(body.priceHintBhd)) : null;
+      const holdReasonVal = isPricePending ? String(body.holdReason || 'LEGACY_CAPTURE').toUpperCase() : null;
+      const entrySourceVal = String(body.entrySource || (isPricePending ? 'LEGACY_COUNT' : 'MANUAL')).toUpperCase();
+      const costEstimatedVal = body.costEstimated ? 1 : 0;
 
       const newProd = {
         id: prodId,
@@ -1032,6 +1386,21 @@ export default async function productRoutes(fastify, options) {
 
       await db.transaction(async (tx) => {
         await tx.orm.Product.create(newProd);
+        await tx.execute({
+          sql: `UPDATE Product
+                SET priceStatus = ?, holdReason = ?, holdPriority = 0, shelfZone = ?, priceHintBhd = ?, costEstimated = ?, entrySource = ?, stockCountStatus = ?
+                WHERE id = ?`,
+          args: [
+            isPricePending ? 'PRICE_PENDING' : 'LIVE',
+            holdReasonVal,
+            shelfZoneVal,
+            priceHintVal,
+            costEstimatedVal,
+            entrySourceVal,
+            isPricePending && Number(newProd.stockQuantity || 0) <= 0 ? 'UNCOUNTED' : 'COUNTED',
+            prodId
+          ]
+        });
         if (Number(newProd.stockQuantity || 0) !== 0) {
           await recordStockMovement(tx, {
             tenantId: newProd.tenantId,
@@ -1241,7 +1610,31 @@ export default async function productRoutes(fastify, options) {
       const priceChanged = Math.abs(oldPrice - newPrice) > 0.0001;
       const costChanged = Math.abs(oldCost - newCost) > 0.0001;
 
+      if (priceChanged) {
+        const guard = validatePriceChange({
+          oldPrice,
+          newPrice,
+          costPrice: newCost,
+          override: Boolean(request.body?.marginOverride),
+          overrideReason: request.body?.overrideReason || ''
+        });
+        if (!guard.allowed) {
+          return reply.code(400).send({ success: false, productId: id, ...guard });
+        }
+      }
+
       if (priceChanged || costChanged) {
+        if (priceChanged) {
+          await enqueuePriceChange(db, {
+            productId: id,
+            productName: updateData.name || existing.name,
+            barcode: updateData.barcode || existing.barcode || null,
+            oldPrice,
+            newPrice,
+            source: 'CATALOG_EDIT',
+            changedBy
+          }).catch(() => {});
+        }
         const historyEntry = {
           id: crypto.randomUUID(),
           productId: id,
@@ -1265,6 +1658,10 @@ export default async function productRoutes(fastify, options) {
       await db.transaction(async (tx) => {
         await tx.orm.Product.where({ id }).update(updateData);
         if (stockQuantity !== undefined) {
+          await tx.execute({
+            sql: `UPDATE Product SET stockCountStatus = 'COUNTED' WHERE id = ?`,
+            args: [id]
+          });
           const beforeQty = Number(existing.stockQuantity || 0);
           const afterQty = Number(updateData.stockQuantity || 0);
           if (Math.abs(afterQty - beforeQty) > 0.0001) {
@@ -1300,6 +1697,30 @@ export default async function productRoutes(fastify, options) {
       // Asynchronous non-blocking mirror to Turso Cloud (Zero-SPOF)
       if (updated) {
         mirrorProductToCloud(updated).catch(() => { });
+      }
+
+      if (priceChanged || costChanged || stockQuantity !== undefined) {
+        void recordFinancialAudit({
+          actorId: request.manager?.name || changedBy || 'STAFF',
+          actorRole: request.manager ? 'MANAGER' : 'STAFF',
+          terminalId: String(request.headers?.['x-terminal-id'] || 'T1'),
+          action: priceChanged || costChanged ? 'PRODUCT_PRICE_UPDATED' : 'STOCK_ADJUSTED',
+          entityType: 'PRODUCT',
+          entityId: String(id),
+          amountBhd: Number(updated?.sellingPrice ?? 0),
+          beforeState: {
+            sellingPrice: Number(existing?.sellingPrice ?? 0),
+            purchasePrice: Number(existing?.purchasePrice ?? 0),
+            stockQuantity: Number(existing?.stockQuantity ?? 0)
+          },
+          afterState: {
+            name: updated?.name || existing?.name,
+            sellingPrice: Number(updated?.sellingPrice ?? 0),
+            purchasePrice: Number(updated?.purchasePrice ?? 0),
+            stockQuantity: Number(updated?.stockQuantity ?? 0)
+          },
+          reasonCode: reason || 'CATALOG_UPDATE'
+        }).catch(() => {});
       }
 
       const marginPct = updated.sellingPrice > 0
@@ -1620,6 +2041,18 @@ export default async function productRoutes(fastify, options) {
         updatedList.push(updated);
       }
 
+      void recordFinancialAudit({
+        actorId: request.manager?.name || changedBy || 'MANAGER',
+        actorRole: 'MANAGER',
+        terminalId: String(request.headers?.['x-terminal-id'] || 'T1'),
+        action: 'BULK_CATALOG_UPDATE',
+        entityType: 'CATALOG',
+        entityId: String(action || 'BULK'),
+        amountBhd: 0,
+        afterState: { action, updatedCount: updatedList.length, reason: defaultReason },
+        reasonCode: defaultReason || 'BULK_UPDATE'
+      }).catch(() => {});
+
       return {
         success: true,
         message: `Successfully executed ${action} on ${updatedList.length} products.`,
@@ -1821,6 +2254,24 @@ export default async function productRoutes(fastify, options) {
         }
         const oldSell = Number(item.oldPrice || item.previousPrice || newSell);
         const oldCost = Number(item.oldCost || newCost);
+        // Margin Typo Guardrail (blocks below-cost or >40% drop unless override + reason provided)
+        if (Math.abs(newSell - oldSell) > 0.0001) {
+          const guard = validatePriceChange({
+            oldPrice: oldSell,
+            newPrice: newSell,
+            costPrice: newCost > 0 ? newCost : oldCost,
+            override: Boolean(item.marginOverride || request.body?.marginOverride),
+            overrideReason: item.overrideReason || request.body?.overrideReason || ''
+          });
+          if (!guard.allowed) {
+            return reply.code(400).send({
+              success: false,
+              productId: pid,
+              productName: item.name || pid,
+              ...guard
+            });
+          }
+        }
         const wastageKg = Number(item.wastageKg || 0);
         const pluCode = item.plu_code !== undefined ? (item.plu_code ? String(item.plu_code).trim() : null) : undefined;
         const imageUrl = item.image_url !== undefined ? (item.image_url ? String(item.image_url).trim() : null) : undefined;
@@ -1838,8 +2289,19 @@ export default async function productRoutes(fastify, options) {
           args
         });
 
-        // Record history
+        // Record history & enqueue Changed Shelf Tag
         if (Math.abs(newSell - oldSell) > 0.0001 || Math.abs(newCost - oldCost) > 0.0001) {
+          if (Math.abs(newSell - oldSell) > 0.0001) {
+            await enqueuePriceChange(db, {
+              productId: pid,
+              productName: item.name || pid,
+              barcode: item.barcode || null,
+              oldPrice: oldSell,
+              newPrice: newSell,
+              source: reason && String(reason).toLowerCase().includes('60') ? 'FLASH_60S' : 'PRODUCE_BATCH',
+              changedBy
+            }).catch(() => {});
+          }
           try {
             await db.orm.ProductPriceHistory.create({
               id: crypto.randomUUID(),
@@ -1899,6 +2361,25 @@ export default async function productRoutes(fastify, options) {
       const purchasePrice = body.purchasePrice !== undefined ? Number(body.purchasePrice) : undefined;
       const isWeighed = body.is_weighed_item !== undefined ? (body.is_weighed_item ? 1 : 0) : undefined;
 
+      // Capture existing price/cost for Margin Typo Guardrail + PriceChangeQueue
+      let existingRow = null;
+      if (sellingPrice !== undefined) {
+        const eRes = await db.execute({ sql: `SELECT name, barcode, sellingPrice, purchasePrice FROM Product WHERE id = ? LIMIT 1`, args: [id] });
+        existingRow = eRes.rows?.[0] || null;
+        if (existingRow) {
+          const guard = validatePriceChange({
+            oldPrice: Number(existingRow.sellingPrice || 0),
+            newPrice: sellingPrice,
+            costPrice: purchasePrice !== undefined ? purchasePrice : Number(existingRow.purchasePrice || 0),
+            override: Boolean(body.marginOverride),
+            overrideReason: body.overrideReason || ''
+          });
+          if (!guard.allowed) {
+            return reply.code(400).send({ success: false, productId: id, ...guard });
+          }
+        }
+      }
+
       const sets = ['updatedAt = CURRENT_TIMESTAMP'];
       const args = [];
       if (pluCode !== undefined) { sets.push('plu_code = ?'); args.push(pluCode); }
@@ -1914,6 +2395,18 @@ export default async function productRoutes(fastify, options) {
         sql: `UPDATE Product SET ${sets.join(', ')} WHERE id = ?`,
         args
       });
+
+      if (sellingPrice !== undefined && existingRow && Math.abs(sellingPrice - Number(existingRow.sellingPrice || 0)) > 0.0001) {
+        await enqueuePriceChange(db, {
+          productId: id,
+          productName: name || existingRow.name || id,
+          barcode: existingRow.barcode || null,
+          oldPrice: Number(existingRow.sellingPrice || 0),
+          newPrice: sellingPrice,
+          source: 'PRODUCE_BATCH',
+          changedBy: request.manager?.name || 'MANAGER'
+        }).catch(() => {});
+      }
 
       if (isWeighed === 0) {
         await db.execute({

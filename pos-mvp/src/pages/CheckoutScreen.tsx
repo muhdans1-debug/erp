@@ -52,11 +52,13 @@ const StoreActivationWizard = lazy(() => import('../components/StoreActivationWi
 // --- LAZY-LOADED BACK-OFFICE & ADMINISTRATIVE MODALS ---
 const KhataHubModal = lazy(() => import('../components/KhataHubModal'));
 const DepositAndSalfahWizard = lazy(() => import('../components/DepositAndSalfahWizard').then(m => ({ default: m.DepositAndSalfahWizard })));
+const StockInWorkbenchModal = lazy(() => import('../components/StockInWorkbenchModal'));
 const ZReportModal = lazy(() => import('../components/ZReportModal'));
 const BlindCloseShiftModal = lazy(() => import('../components/BlindCloseShiftModal'));
 const CashOutModal = lazy(() => import('../components/CashOutModal'));
 const AddProductModal = lazy(() => import('../components/AddProductModal'));
 const PosAddProductModal = lazy(() => import('../components/PosAddProductModal'));
+const UnknownBarcodeWorkbench = lazy(() => import('../components/UnknownBarcodeWorkbench'));
 const RefundModal = lazy(() => import('../components/RefundModal'));
 const QuickProductEditModal = lazy(() => import('../components/QuickProductEditModal').then(m => ({ default: m.QuickProductEditModal })));
 const AddQuickProductModal = lazy(() => import('../components/AddQuickProductModal').then(m => ({ default: m.AddQuickProductModal })));
@@ -80,7 +82,7 @@ import { saveRecentSale, getLastSale } from '../services/recentSalesService';
 import PredictiveOmniPad, { DEFAULT_OMNI_ITEMS, OmniItem } from '../components/PredictiveOmniPad';
 import PosKeypadOverlay from '../components/PosKeypadOverlay';
 import F12SearchOverlay from '../components/F12SearchOverlay';
-import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates, isLocalPosBackendOrigin, getStoreScopedCacheKey, getActiveTerminalId } from '../utils/apiConfig';
+import { getApiBaseUrl, getServerIp, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, filterIsolatedApiCandidates, isLocalPosBackendOrigin, getStoreScopedCacheKey, getActiveTerminalId, clearActiveStoreBinding, isPublicSaasOrigin, isIsolatedNonFlagshipStore, buildKhataPwaUrl } from '../utils/apiConfig';
 import TapToEditDiscountModal from '../components/TapToEditDiscountModal';
 import { Product, Customer, CartTab, CreditLimitBlockedInfo } from '../types/pos';
 export type { Product, Customer, CartTab };
@@ -100,7 +102,7 @@ import { useOfflineSync } from '../hooks/useOfflineSync';
 import { saveSaleOffline } from '../utils/nativeDb';
 import { scheduleOutboxFlush } from '../services/syncService';
 import { generateCompliantInvoiceNumber, generateNextInvoiceNumber } from '../utils/nbrInvoice';
-import { installGlobalClickAndHotkeyAudit, logTerminalAction } from '../services/terminalTelemetry';
+import { installGlobalClickAndHotkeyAudit, logTerminalAction, startTerminalTrace } from '../services/terminalTelemetry';
 
 const DEFAULT_PRODUCTS: Product[] = [
   { id: '1', name: 'Arabian Perfume', price: 25.500, unitCost: 15.0, barcode: '1', vatRate: 10, isScaleItem: false, stockQuantity: 99999 },
@@ -176,6 +178,11 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     }
     return 'pos';
   });
+  const [lockedGateModule, setLockedGateModule] = useState<{
+    featureName: string;
+    description: string;
+    requiredTier: string;
+  } | null>(null);
   const [plan1AdminUnlocked, setPlan1AdminUnlocked] = useState<boolean>(() => {
     try {
       return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('askar_plan1_mgr_unlocked') === '1';
@@ -190,12 +197,24 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const pendingPlan1ActionRef = useRef<(() => void) | null>(null);
   const [showDeviceHub, setShowDeviceHub] = useState(false);
   const [showStoreSetupWizard, setShowStoreSetupWizard] = useState(false);
+  const [showDayZeroBanner, setShowDayZeroBanner] = useState(() => {
+    try {
+      const curStore = getActiveStoreId();
+      return Boolean(curStore && localStorage.getItem('askar_day0_welcome_store') === curStore);
+    } catch {
+      return false;
+    }
+  });
   const [emergencyUnlocked, setEmergencyUnlocked] = useState(false);
   const [emergencyPinInput, setEmergencyPinInput] = useState('');
   const [emergencyPinError, setEmergencyPinError] = useState(false);
 
-  const [catalog, setCatalog] = useState<Product[]>(DEFAULT_PRODUCTS);
+  const [catalog, setCatalog] = useState<Product[]>(() =>
+    isIsolatedNonFlagshipStore() ? [] : DEFAULT_PRODUCTS
+  );
   const lastCatalogSyncAtRef = useRef<number>(0);
+  const fetchCatalogInFlightRef = useRef<Promise<void> | null>(null);
+  const catalogVersionRef = useRef<number>(0);
   const lastCustomersSyncAtRef = useRef<number>(0);
   const verifiedCustomerAtRef = useRef<Map<string, number>>(new Map());
 
@@ -410,6 +429,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [isReturnMode, setIsReturnMode] = useState(false);
   const [showKhataHub, setShowKhataHub] = useState(false);
   const [showDepositSalfahWizard, setShowDepositSalfahWizard] = useState(false);
+  const [showStockInWorkbench, setShowStockInWorkbench] = useState(false);
   const showKhataHubRef = useRef(showKhataHub);
   useEffect(() => {
     showKhataHubRef.current = showKhataHub;
@@ -572,7 +592,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [selectedQuickCategory, setSelectedQuickCategory] = useState<string>('ALL');
   const [quickCategories, setQuickCategories] = useState<QuickCategory[]>(() => {
     try {
-      const saved = localStorage.getItem('pos_quick_categories');
+      const saved = localStorage.getItem(getStoreScopedCacheKey('pos_quick_categories'));
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) return normalizeCategories(parsed);
@@ -653,7 +673,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const [produceItems, setProduceItems] = useState<OmniItem[]>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const cached = localStorage.getItem('askar_produce_cache');
+        const cached = localStorage.getItem(PRODUCE_CACHE_KEY);
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -700,12 +720,12 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   // Fetch only weighed produce scale items from PIM (single source of truth with Daily Produce & 60s Price Change)
   const fetchProduceItems = useCallback(async () => {
     const url = await resolveApiBase();
-    const candidateUrls = [
+    const candidateUrls = filterIsolatedApiCandidates([
       url,
       DEFAULT_EDGE_API_URL,
       CLOUD_GATEWAY_URL,
       'http://localhost:3000'
-    ].filter((v, i, a): v is string => Boolean(v) && a.indexOf(v) === i);
+    ]);
 
     for (const base of candidateUrls) {
       try {
@@ -762,7 +782,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
             setProduceItems(mapped);
             try {
-              localStorage.setItem('askar_produce_cache', JSON.stringify(mapped));
+              localStorage.setItem(PRODUCE_CACHE_KEY, JSON.stringify(mapped));
             } catch { }
             return;
           }
@@ -1373,6 +1393,8 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   // --------------------------------------------------------------------------
   const CATALOG_CACHE_KEY = getStoreScopedCacheKey('askar_catalog_cache');
   const QUICK_PRODUCTS_CACHE_KEY = getStoreScopedCacheKey('askar_quick_products_v2');
+  const PRODUCE_CACHE_KEY = getStoreScopedCacheKey('askar_produce_cache');
+  const QUICK_CATEGORIES_CACHE_KEY = getStoreScopedCacheKey('pos_quick_categories');
   const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes stale threshold
 
   const readCatalogCache = (): Product[] | null => {
@@ -1405,11 +1427,51 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     } catch { return null; }
   };
 
+  const catalogPersistTimerRef = useRef<any>(null);
+  const lastCatalogSigRef = useRef<string>('');
   const writeCatalogCache = (data: Product[]) => {
-    try {
-      localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ data, ts: Date.now() }));
-      reindexCatalog(data);
-    } catch { }
+    // Update in-memory barcode index immediately (O(1) instant scan!)
+    reindexCatalog(data);
+    // Defer heavy JSON.stringify + eMMC localStorage write off Sunmi D2 Mini critical path
+    if (catalogPersistTimerRef.current) clearTimeout(catalogPersistTimerRef.current);
+    const runPersist = () => {
+      try {
+        const slim = data.map((p: any) => ({
+          id: p.id,
+          name: p.name,
+          arabicName: p.arabicName,
+          barcode: p.barcode,
+          price: p.price,
+          sellingPrice: p.sellingPrice ?? p.price,
+          purchasePrice: p.purchasePrice ?? p.unitCost ?? 0,
+          unitCost: p.unitCost ?? p.purchasePrice ?? 0,
+          stockQuantity: p.stockQuantity ?? 0,
+          category: p.category,
+          vatRate: p.vatRate,
+          taxRate: p.taxRate,
+          is_weighed_item: p.is_weighed_item,
+          isQuickTab: p.isQuickTab,
+          distributorId: p.distributorId,
+          image_url: p.image_url,
+          updatedAt: p.updatedAt
+        }));
+        const firstId = slim[0]?.id || '';
+        const lastId = slim[slim.length - 1]?.id || '';
+        const totalStock = slim.reduce((s, p) => s + Number(p.stockQuantity || 0), 0);
+        const sig = `${slim.length}|${firstId}|${lastId}|${totalStock.toFixed(2)}`;
+        if (sig === lastCatalogSigRef.current) return;
+        lastCatalogSigRef.current = sig;
+        const json = JSON.stringify(slim);
+        localStorage.setItem(CATALOG_CACHE_KEY, `{"ts":${Date.now()},"data":${json}}`);
+        localStorage.setItem(getStoreScopedCacheKey('askar_local_db_cache_Product'), json);
+      } catch { }
+    };
+    const ric = typeof window !== 'undefined' ? (window as any).requestIdleCallback : null;
+    if (typeof ric === 'function') {
+      catalogPersistTimerRef.current = setTimeout(() => ric(runPersist, { timeout: 2500 }), 400);
+    } else {
+      catalogPersistTimerRef.current = setTimeout(runPersist, 1200);
+    }
   };
 
   const readQuickCache = (): any[] | null => {
@@ -1427,54 +1489,79 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   };
 
   // Fetch fresh catalog from network (background, non-blocking) & purge deleted products
-  const fetchCatalog = useCallback(async () => {
-    const url = await resolveApiBase();
-    if (!url) { setCatalog(prev => prev.length > 0 ? prev : DEFAULT_PRODUCTS); return; }
-    try {
-      let prodRes: any = null;
+  const fetchCatalog = useCallback(async (opts?: { force?: boolean; delta?: boolean }) => {
+    // Prevent duplicate 3x catalog bursts on 10-min intervals / overlapping triggers
+    if (fetchCatalogInFlightRef.current) {
+      return fetchCatalogInFlightRef.current;
+    }
+    const now = Date.now();
+    if (!opts?.force && lastCatalogSyncAtRef.current > 0 && now - lastCatalogSyncAtRef.current < 20_000) {
+      return;
+    }
+    const run = (async () => {
+      const url = await resolveApiBase();
+      if (!url) { setCatalog(prev => prev.length > 0 ? prev : (isIsolatedNonFlagshipStore() ? [] : DEFAULT_PRODUCTS)); return; }
       try {
-        prodRes = await fetch(`${url}/api/products`, { signal: AbortSignal.timeout(4000) });
-        if (!prodRes.ok) throw new Error('not ok');
-      } catch {
-        prodRes = await fetch(`${url}/products`, { signal: AbortSignal.timeout(3000) }).catch(() => null);
-      }
-      const deletedIds = new Set<string>();
-      const deletedBarcodes = new Set<string>();
-
-      if (prodRes && prodRes.ok) {
+        const useDelta = Boolean(opts?.delta && catalogVersionRef.current > 0);
+        const query = useDelta ? `?since=${catalogVersionRef.current}` : '';
+        let prodRes: any = null;
         try {
-          const data = await prodRes.json();
-          const rawList = Array.isArray(data) ? data : (data?.products || data?.data || []);
-          if (Array.isArray(rawList) && rawList.length > 0) {
-            const activeList = rawList.filter((p: any) => {
-              const id = String(p.id || '');
-              const barcode = String(p.barcode || '');
-              return !deletedIds.has(id) && (!barcode || !deletedBarcodes.has(barcode));
-            });
-            const mapped = activeList.map(mapDbRowToProduct);
+          prodRes = await fetch(`${url}/api/products${query}`, { signal: AbortSignal.timeout(4000) });
+          if (!prodRes.ok) throw new Error('not ok');
+        } catch {
+          prodRes = await fetch(`${url}/products${query}`, { signal: AbortSignal.timeout(3000) }).catch(() => null);
+        }
+        const deletedIds = new Set<string>();
+        const deletedBarcodes = new Set<string>();
 
-            // Merge local unsynced/optimistic products so background refresh never wipes them out
-            setCatalog((prev) => {
-              const serverIdSet = new Set(mapped.map(m => m.id));
-              const serverBarcodeSet = new Set(mapped.map(m => m.barcode).filter(Boolean));
-              const localUnsynced = prev.filter(p =>
-                !serverIdSet.has(p.id) &&
-                (!p.barcode || !serverBarcodeSet.has(p.barcode)) &&
-                !deletedIds.has(p.id) &&
-                (!p.barcode || !deletedBarcodes.has(p.barcode))
-              );
-              const merged = [...localUnsynced, ...mapped];
-              writeCatalogCache(merged);
+        if (prodRes && prodRes.ok) {
+          try {
+            const data = await prodRes.json();
+            if (data && data.unchanged === true) {
               lastCatalogSyncAtRef.current = Date.now();
-              try {
-                localStorage.setItem(getStoreScopedCacheKey('askar_local_db_cache_Product'), JSON.stringify(merged));
-              } catch { }
-              return merged;
-            });
-          }
-        } catch { }
-      }
-    } catch { }
+              if (Number(data.catalogVersion) > 0) catalogVersionRef.current = Number(data.catalogVersion);
+              return;
+            }
+            if (data && Number(data.catalogVersion) > 0) {
+              catalogVersionRef.current = Number(data.catalogVersion);
+            } else {
+              catalogVersionRef.current = Date.now();
+            }
+            const rawList = Array.isArray(data) ? data : (data?.products || data?.data || []);
+            if (Array.isArray(rawList) && rawList.length > 0) {
+              const activeList = rawList.filter((p: any) => {
+                const id = String(p.id || '');
+                const barcode = String(p.barcode || '');
+                return !deletedIds.has(id) && (!barcode || !deletedBarcodes.has(barcode));
+              });
+              const mapped = activeList.map(mapDbRowToProduct);
+
+              // Merge local unsynced/optimistic products so background refresh never wipes them out
+              setCatalog((prev) => {
+                const serverIdSet = new Set(mapped.map(m => m.id));
+                const serverBarcodeSet = new Set(mapped.map(m => m.barcode).filter(Boolean));
+                const localUnsynced = prev.filter(p =>
+                  !serverIdSet.has(p.id) &&
+                  (!p.barcode || !serverBarcodeSet.has(p.barcode)) &&
+                  !deletedIds.has(p.id) &&
+                  (!p.barcode || !deletedBarcodes.has(p.barcode))
+                );
+                const merged = [...localUnsynced, ...mapped];
+                writeCatalogCache(merged);
+                lastCatalogSyncAtRef.current = Date.now();
+                return merged;
+              });
+            }
+          } catch { }
+        }
+      } catch { }
+    })();
+    fetchCatalogInFlightRef.current = run;
+    try {
+      await run;
+    } finally {
+      fetchCatalogInFlightRef.current = null;
+    }
   }, [resolveApiBase]);
 
   const fetchQuickProducts = useCallback(async () => {
@@ -1513,7 +1600,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
             const normalized = normalizeCategories(data.categories);
             setQuickCategories(normalized);
             try {
-              localStorage.setItem('pos_quick_categories', JSON.stringify(normalized));
+              localStorage.setItem(QUICK_CATEGORIES_CACHE_KEY, JSON.stringify(normalized));
             } catch { }
             return;
           }
@@ -1525,7 +1612,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   const handleSaveCategories = async (newCategories: QuickCategory[]) => {
     setQuickCategories(newCategories);
     try {
-      localStorage.setItem('pos_quick_categories', JSON.stringify(newCategories));
+      localStorage.setItem(QUICK_CATEGORIES_CACHE_KEY, JSON.stringify(newCategories));
     } catch { }
 
     const configuredTarget = getApiBaseUrl();
@@ -1555,13 +1642,13 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     // 1. Serve from localStorage cache immediately (0ms)
     const cachedCatalog = readCatalogCache();
     if (cachedCatalog && cachedCatalog.length > 0) setCatalog(cachedCatalog);
-    else setCatalog(DEFAULT_PRODUCTS);
+    else setCatalog(isIsolatedNonFlagshipStore() ? [] : DEFAULT_PRODUCTS);
 
     const cachedQuick = readQuickCache();
     if (Array.isArray(cachedQuick)) setQuickProducts(cachedQuick);
 
     try {
-      const cachedTabs = localStorage.getItem('pos_quick_categories');
+      const cachedTabs = localStorage.getItem(QUICK_CATEGORIES_CACHE_KEY);
       if (cachedTabs) {
         const parsed = JSON.parse(cachedTabs);
         if (Array.isArray(parsed) && parsed.length > 0) setQuickCategories(normalizeCategories(parsed));
@@ -1578,7 +1665,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     // Avoids 30s CPU spikes on ARM Cortex-A53 during active cashier scanning
     const catInterval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      fetchCatalog();
+      fetchCatalog({ delta: true });
       fetchProduceItems();
       fetchQuickProducts();
       fetchQuickCategories();
@@ -1630,7 +1717,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   nameAr: arNameVal
                 };
               });
-            try { localStorage.setItem('askar_produce_cache', JSON.stringify(nextList)); } catch { }
+            try { localStorage.setItem(PRODUCE_CACHE_KEY, JSON.stringify(nextList)); } catch { }
             return nextList;
           });
 
@@ -1676,7 +1763,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           if (data.is_weighed_item === 0 || data.is_weighed_item === false) {
             setProduceItems((prev) => {
               const filtered = prev.filter(p => p.productId !== targetId && p.barcode !== targetId);
-              try { localStorage.setItem('askar_produce_cache', JSON.stringify(filtered)); } catch { }
+              try { localStorage.setItem(PRODUCE_CACHE_KEY, JSON.stringify(filtered)); } catch { }
               return filtered;
             });
           }
@@ -1692,7 +1779,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           const targetBarcode = data.barcode ? String(data.barcode) : null;
           setProduceItems((prev) => {
             const filtered = prev.filter(p => p.productId !== targetId && (!targetBarcode || p.barcode !== targetBarcode));
-            try { localStorage.setItem('askar_produce_cache', JSON.stringify(filtered)); } catch { }
+            try { localStorage.setItem(PRODUCE_CACHE_KEY, JSON.stringify(filtered)); } catch { }
             return filtered;
           });
           setCatalog((prev) => {
@@ -1707,7 +1794,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           const idSet = new Set(data.deletedIds.map(String));
           setProduceItems((prev) => {
             const filtered = prev.filter(p => !idSet.has(String(p.productId)));
-            try { localStorage.setItem('askar_produce_cache', JSON.stringify(filtered)); } catch { }
+            try { localStorage.setItem(PRODUCE_CACHE_KEY, JSON.stringify(filtered)); } catch { }
             return filtered;
           });
           setCatalog((prev) => {
@@ -1740,6 +1827,67 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       if (data.type === 'KHATA_CUSTOMER_CREATED' || data.type === 'KHATA_CUSTOMER_DELETED' || data.type === 'KHATA_BALANCE_UPDATED' || data.type === 'SALE_VOIDED' || data.type === 'KHATA_LEDGER_VOIDED') {
         loadCustomers();
+      }
+
+      if (data.type === 'REMOTE_SALE_THANK_YOU' && data.payload) {
+        const p = data.payload;
+        const amt = Number(p.total || 0);
+        const label = p.isMess
+          ? (p.groupName || 'MESS')
+          : (p.customerName || '');
+        // Update Sunmi 4.3" Customer Display (non-blocking — never clears cashier's active cart!)
+        if (p.isMess) {
+          CustomerDisplay.updateDisplay?.({
+            text: `THANK YOU!\n${String(label).toUpperCase()}\n\nTOTAL: BD ${amt.toFixed(3)}\nSPLIT: BD ${Number(p.splitAmount || 0).toFixed(3)} / EA`
+          }).catch(() => {});
+        } else if (label && (p.paymentType === 'CREDIT' || p.paymentType === 'NFC_CREDIT')) {
+          CustomerDisplay.updateDisplay?.({
+            text: `THANK YOU, ${String(label).toUpperCase()}!\n\nPAID: BD ${amt.toFixed(3)}${p.newBalance !== null && p.newBalance !== undefined ? `\nNEW BALANCE: BD ${Number(p.newBalance).toFixed(3)}` : ''}`
+          }).catch(() => {});
+        } else {
+          CustomerDisplay.updateDisplay?.({
+            text: `THANK YOU!\nVISIT AGAIN\n\n${String(p.paymentType || 'PAID').replace('_', ' ')}: BD ${amt.toFixed(3)}`
+          }).catch(() => {});
+        }
+        playThankYouVoice('SALE', undefined, label ? { name: label } : undefined);
+        showToast(
+          `🙏 Thank You! Phone Sale ${p.invoiceNo || ''} • BD ${amt.toFixed(3)}${label ? ` • ${label}` : ''} (${p.isMess ? 'MESS SPLIT' : String(p.paymentType || '').replace('_', ' ')})`,
+          'success'
+        );
+        loadCustomers();
+      }
+
+      // ⚡ Owner Phone Confirmed Drawer Cash Payout (instant auto-pop!)
+      if (data.type === 'REMOTE_DRAWER_CASH_APPROVED') {
+        const amt = Number(data.amountBhd || 0);
+        const sName = String(data.supplierName || 'Supplier');
+        openCashDrawer({ reason: 'OWNER_REMOTE_APPROVAL' }).catch(() => {});
+        showToast(
+          `✅ Owner Approved Drawer Cash! Pay BD ${amt.toFixed(3)} to ${sName}${data.billNo ? ` (Inv #${data.billNo})` : ''}`,
+          'success'
+        );
+      }
+
+      // ✅ Owner Paid Supplier Outside (Bank / BenefitPay / Weekly Tab / Dispute)
+      if (data.type === 'SUPPLIER_BILL_PAID' && data.status !== 'APPROVED_DRAWER_NOW') {
+        const amt = Number(data.amountBhd || 0);
+        const sName = String(data.supplierName || 'Supplier');
+        const mLabel = String(data.paymentMethod || data.status || 'PAID').replace(/_/g, ' ');
+        showToast(
+          `✅ Owner ${mLabel}: ${sName} • BD ${amt.toFixed(3)}${data.paymentRef ? ` • Ref ${data.paymentRef}` : ''}`,
+          'success'
+        );
+      }
+
+      // ⚡ Owner Price Desk unlocked a held item — update catalog instantly!
+      if (data.type === 'PRODUCT_PRICE_READY' && data.product) {
+        const up = mapDbRowToProduct(data.product);
+        setCatalog((prev) => {
+          const next = [up, ...prev.filter((x) => x.id !== up.id)];
+          writeCatalogCache(next);
+          return next;
+        });
+        showToast(`✅ Price Ready: ${up.name} → BD ${Number(up.price || 0).toFixed(3)}`, 'success');
       }
     };
     window.addEventListener('master-ws-message', handleWsCatalogUpdate);
@@ -1867,6 +2015,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   // Bind a scanned UID to a customer
   const handleBindCard = async (customerId: string, uidToBind: string, depositAmount?: number) => {
     clearScan();
+    const traceId = startTerminalTrace('nfc_bind');
     try {
       const res = await fetch(`${apiBase}/api/customers/${customerId}/bind-card`, {
         method: 'POST',
@@ -1882,14 +2031,43 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       });
       const data = await res.json();
       if (data && data.success) {
+        logTerminalAction({
+          eventType: 'NFC_CARD_BIND_OK',
+          actionLabel: `NFC Card Bound [${uidToBind}] -> ${data.customer?.name || customerId}`,
+          screen: viewMode,
+          customerId,
+          customerName: data.customer?.name || null,
+          amount: depositAmount !== undefined ? depositAmount : 3.0,
+          status: 'SUCCESS',
+          traceId,
+          details: { uid: uidToBind }
+        });
         showToast(`✅ Card [${uidToBind}] successfully bound to ${data.customer?.name || 'customer'}!`, 'success');
         setBindingCustomerId(null);
         loadCustomers();
       } else {
+        logTerminalAction({
+          eventType: 'NFC_CARD_BIND_FAIL',
+          actionLabel: `NFC Card Bind Failed [${uidToBind}]`,
+          screen: viewMode,
+          customerId,
+          status: 'ERROR',
+          traceId,
+          details: { uid: uidToBind, error: data?.error || 'Unknown error' }
+        });
         showToast(`❌ Binding failed: ${data && data.error ? data.error : 'Unknown error'}`, 'error');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      logTerminalAction({
+        eventType: 'NFC_CARD_BIND_FAIL',
+        actionLabel: `NFC Card Bind Network Error [${uidToBind}]`,
+        screen: viewMode,
+        customerId,
+        status: 'ERROR',
+        traceId,
+        details: { uid: uidToBind, error: err?.message || 'Network error' }
+      });
       showToast("❌ Error saving card binding to backend.", 'error');
     }
   };
@@ -1937,20 +2115,59 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     return true;
   }, [attachNfcCustomerSmart, showPaymentModal, showToast]);
 
+  // Dedupe ref for relaying Sunmi customer barcode/QR/NFC reads to walk-around /mpos
+  const lastPhoneRelayRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
+  const relayCustomerToPhone = useCallback((cust: any, rawCode: string) => {
+    try {
+      const custKey = String(cust?.id || rawCode || '').trim();
+      if (!custKey) return;
+      const now = Date.now();
+      if (lastPhoneRelayRef.current.id === custKey && now - lastPhoneRelayRef.current.at < 2500) return;
+      lastPhoneRelayRef.current = { id: custKey, at: now };
+      const primaryBase = getApiBaseUrl() || apiBase || DEFAULT_EDGE_API_URL;
+      if (!primaryBase || primaryBase.includes('workers.dev')) return;
+      fetch(`${primaryBase}/api/nfc/relay`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-terminal-id': 'T1' },
+        body: JSON.stringify({
+          tag_id: String(cust?.cardUid || cust?.nfcCardId || rawCode || custKey),
+          customer: cust,
+          terminalId: 'T1',
+          source: 'SUNMI_SCAN'
+        })
+      }).catch(() => {});
+    } catch {}
+  }, [apiBase]);
+
   // Lookup customer by Card UID, Customer ID, or Digital Khata Pass QR Code (Instant non-blocking response)
-  const fetchCustomerByCard = async (uid: string) => {
+  const fetchCustomerByCard = async (uid: string, traceId?: string | null) => {
     clearScan();
     const rawTarget = uid.trim();
     const cleanTarget = extractCustomerLookupToken(rawTarget);
+    const activeTrace = traceId || startTerminalTrace('nfc');
 
     // 0. O(1) Microsecond Hash Index Fast Path (supports cardUid, nfcCardId, nfc_card_id, phone, CPR & cold snapshot)
     const localMatch =
       findCustomerFast(cleanTarget, customersList) ||
       (rawTarget !== cleanTarget ? findCustomerFast(rawTarget, customersList) : null);
     if (localMatch) {
+      logTerminalAction({
+        eventType: 'NFC_LOOKUP_MATCHED',
+        actionLabel: `NFC Matched (FastPath) -> ${localMatch.name || localMatch.group_name || localMatch.id}`,
+        screen: viewMode,
+        customerId: localMatch.id || null,
+        customerName: localMatch.name || null,
+        messId: localMatch.mess_id || (localMatch.isMess ? localMatch.id : null),
+        messName: localMatch.group_name || null,
+        amount: Number(localMatch.personalBalance ?? localMatch.balance ?? 0),
+        status: 'SUCCESS',
+        traceId: activeTrace,
+        details: { uid: cleanTarget, source: 'LOCAL_FAST_INDEX' }
+      });
       try { playNfcChime(); } catch { }
       try { void playWelcomeVoice(localMatch, { delayMs: 0 }); } catch { }
       applySmartNfcCustomer(localMatch);
+      relayCustomerToPhone(localMatch, cleanTarget);
 
       // Immediate background re-fetch from primary server scoped strictly by customer ID across all tabs
       const primaryBase = getApiBaseUrl() || apiBase || DEFAULT_EDGE_API_URL;
@@ -2006,16 +2223,46 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
 
       if (foundCust) {
         const activeCust = foundCust;
+        logTerminalAction({
+          eventType: 'NFC_LOOKUP_MATCHED',
+          actionLabel: `NFC Matched (Server) -> ${activeCust.name || activeCust.group_name || activeCust.id}`,
+          screen: viewMode,
+          customerId: activeCust.id || null,
+          customerName: activeCust.name || null,
+          messId: activeCust.mess_id || (activeCust.isMess ? activeCust.id : null),
+          messName: activeCust.group_name || null,
+          amount: Number(activeCust.personalBalance ?? activeCust.balance ?? 0),
+          status: 'SUCCESS',
+          traceId: activeTrace,
+          details: { uid: cleanTarget, source: 'SERVER_API' }
+        });
         if (activeCust?.id) verifiedCustomerAtRef.current.set(String(activeCust.id), Date.now());
         upsertCustomerFastIndex(activeCust);
         try { playNfcChime(); } catch { }
         try { void playWelcomeVoice(activeCust, { delayMs: 0 }); } catch { }
         applySmartNfcCustomer(activeCust);
+        relayCustomerToPhone(activeCust, cleanTarget);
       } else {
+        logTerminalAction({
+          eventType: 'NFC_LOOKUP_NOT_FOUND',
+          actionLabel: `NFC Card Not Registered [${cleanTarget}]`,
+          screen: viewMode,
+          status: 'WARN',
+          traceId: activeTrace,
+          details: { uid: cleanTarget, rawTarget }
+        });
         showToast(`⚠️ Card/Pass [${cleanTarget}] is not linked to any customer.`, 'info');
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Card lookup failed:", err);
+      logTerminalAction({
+        eventType: 'NFC_LOOKUP_ERROR',
+        actionLabel: `NFC Server Lookup Failed [${cleanTarget}]`,
+        screen: viewMode,
+        status: 'ERROR',
+        traceId: activeTrace,
+        details: { uid: cleanTarget, error: err?.message || 'Network unreachable' }
+      });
       showToast("❌ Could not reach backend server.", 'error');
     }
   };
@@ -2038,12 +2285,14 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     lastLookupRef.current = { uid: cleanUid, at: now };
     console.log("📡 [Unified NFC Reader]:", cleanUid);
     setLastDetectedUid(cleanUid);
+    const traceId = startTerminalTrace('nfc');
     logTerminalAction({
       eventType: 'NFC_TAP_DETECTED',
       actionLabel: `NFC Card Tap [${cleanUid}]`,
       screen: showKhataHubRef.current ? 'khata_hub' : viewMode,
       amount: total,
       status: 'INFO',
+      traceId,
       details: { uid: cleanUid, itemCount: cart.length }
     });
 
@@ -2064,7 +2313,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       handleBindCardRef.current(bindingCustomerId, cleanUid);
     } else {
       // FLOW 1: TAP-TO-PAY - Customer taps card at register
-      fetchCustomerByCardRef.current(cleanUid);
+      fetchCustomerByCardRef.current(cleanUid, traceId);
     }
     // Do NOT stop scanning: keep NFC antenna continuously active
   }, [showCustomersModal, bindingCustomerId, showToast]);
@@ -2105,6 +2354,18 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
   }, [handleKhataLookup]);
 
   const addToCart = (product: Product, quantity = 1): boolean => {
+    // Counter Safety Guard: never allow BD 0.000 or PRICE_PENDING items into active basket!
+    const effPrice = Number((product as any).sellingPrice ?? product.price ?? 0);
+    const isPending = String((product as any).priceStatus || '').toUpperCase() === 'PRICE_PENDING';
+    if (!isReturnMode && (isPending || effPrice <= 0)) {
+      showToast(`Price Needed: "${product.name}" held for Owner Price Desk. Keep scanning other items!`, 'error');
+      fetch(`${apiBase}/api/products/${encodeURIComponent(product.id)}/hold-for-pricing`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ terminalId: 'T1' })
+      }).catch(() => {});
+      return false;
+    }
     // Unlimited Stock Mode: Stock limits bypassed for Khata transactions
     setLastScannedProductId(product.id);
     useCartStore.getState().addItem(product as any, Math.abs(quantity), isReturnMode);
@@ -2835,13 +3096,17 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
       const configuredTerminalId = typeof window !== 'undefined'
         ? (localStorage.getItem('terminal_id') || localStorage.getItem('active_terminal_id') || 'T1')
         : 'T1';
+      const activeStoreId = (getActiveStoreId() || 'store_askar_01').trim();
+      const activeTenantId = activeStoreId === 'store_askar_01'
+        ? 'tenant_askar_01'
+        : (activeStoreId.startsWith('store_') ? `tenant_${activeStoreId.slice(6)}` : `tenant_${activeStoreId}`);
 
       // 2. Build the sale payload with per-item frozen VAT rates and extracted VAT amounts
       const salePayload = {
         id: safeUUID(),
-        tenantId: 'tenant_askar_01',
+        tenantId: activeTenantId,
         terminalId: configuredTerminalId,
-        storeId: 'store_askar_01',
+        storeId: activeStoreId,
         invoiceNo: `INV-${Date.now()}`,
         cart: [...cart],
         subtotal: cartTotals.subtotal,
@@ -3945,6 +4210,20 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
     };
   }, [activeCartId]);
 
+  if (lockedGateModule) {
+    return (
+      <div style={{ height: '100vh', width: '100vw', overflowY: 'auto' }}>
+        <TierUpgradeGate
+          featureName={lockedGateModule.featureName}
+          description={lockedGateModule.description}
+          requiredTier={lockedGateModule.requiredTier}
+          currentTierLabel={planLabel}
+          onBack={() => setLockedGateModule(null)}
+        />
+      </div>
+    );
+  }
+
   // Plan 1 Self-Contained Starter UI Suite & Plan 2+ In-App Owner Command (/admin/) & Sunmi In-POS Reports
   const STARTER_TABS_SET = new Set(['master', 'catalog', 'stock', 'price_change', 'produce', 'barcodes', 'scale_labels', 'khata']);
   const isStarterSuiteView = !hasEntitlement('localEdgeServer') && STARTER_TABS_SET.has(viewMode);
@@ -4553,6 +4832,21 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
               <span className="hidden md:inline">Owner Hub</span>
             </button>
           )}
+
+          {/* Public SaaS / Canary Exit Pill: switch stores or return to Store #1 safely */}
+          {(isPublicSaasOrigin() || getActiveStoreId().startsWith('store_canary_')) && (
+            <button
+              type="button"
+              onClick={() => {
+                clearActiveStoreBinding();
+                window.location.href = '/login';
+              }}
+              className="h-8 px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] font-bold text-amber-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              title="Sign out of this store session and switch store"
+            >
+              <span>{getActiveStoreId().startsWith('store_canary_') ? 'Exit Canary' : 'Switch Store'}</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Borderless Text Actions & ONLINE Indicator */}
@@ -4751,6 +5045,27 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                   <span className="text-[#6c757d] font-mono text-[9px]">HISTORY</span>
                 </div>
                 <div className="space-y-2">
+                  {/* STOCK-IN WORKBENCH (BILLS, GRN, AP & PDC) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHamburgerMenu(false);
+                      setShowStockInWorkbench(true);
+                    }}
+                    className="w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-emerald-500/35 rounded-xl transition cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                        <Truck size={15} />
+                      </span>
+                      <div>
+                        <div className="text-xs font-extrabold text-[#f8f9fa]">Stock-In Workbench</div>
+                        <div className="text-[10.5px] text-[#adb5bd]">Bill photo QR, GRN, carton scan &amp; supplier AP</div>
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-mono font-bold text-emerald-300">NEW</span>
+                  </button>
+
                   {/* DEPOSIT / SALFAH */}
                   <button
                     type="button"
@@ -5019,6 +5334,57 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                             Fawri+
                           </span>
                         </button>
+
+                        {/* Plan 2 & Plan 3 Upgrade Discovery Tiles (Locked 🔒) */}
+                        <div className="mt-3 pt-3 border-t border-[#2b272a]">
+                          <div className="text-[10px] font-black uppercase tracking-wider text-amber-300/90 mb-2 flex items-center justify-between">
+                            <span>Pro Upgrades (Tap to Preview &amp; Unlock)</span>
+                            <Lock size={10} className="text-amber-400" />
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHamburgerMenu(false);
+                                setLockedGateModule({
+                                  featureName: 'Executive Owner Hub, Shift Audit & Live Eye',
+                                  description: 'Run an on-premise Master Edge Box (up to 3 counters over Wi-Fi), watch live Register Spy, audit cashier blind shifts, and get WhatsApp Owner Pulse alerts.',
+                                  requiredTier: 'Plan 2 — Live Eye (BD 29/mo)'
+                                });
+                              }}
+                              className="p-3 bg-[#161416] hover:bg-[#221f21] border border-amber-500/25 rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
+                            >
+                              <span className="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                                <Lock size={14} />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-extrabold text-[#f8f9fa] truncate">Owner Hub &amp; Spy</div>
+                                <div className="text-[10px] text-amber-300/90 truncate">Live Eye · BD 29</div>
+                              </div>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHamburgerMenu(false);
+                                setLockedGateModule({
+                                  featureName: 'Live P&L, Bahrain NBR VAT & Receiving OCR',
+                                  description: 'Unlock 5 counters, automated 10% NBR VAT receipts, real-time FIFO P&L, Managed Accountant supplier bill OCR (50 bills/mo), and 2-way WhatsApp approvals.',
+                                  requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)'
+                                });
+                              }}
+                              className="p-3 bg-[#161416] hover:bg-[#221f21] border border-emerald-500/25 rounded-xl transition cursor-pointer text-left flex items-center gap-2.5"
+                            >
+                              <span className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                                <Lock size={14} />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-extrabold text-[#f8f9fa] truncate">VAT, P&amp;L &amp; Bills</div>
+                                <div className="text-[10px] text-emerald-300/90 truncate">Auto-Pilot · BD 69</div>
+                              </div>
+                            </button>
+                          </div>
+                        </div>
                       </>
                     );
                   }
@@ -5065,6 +5431,33 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
                           {hasLocalAdmin ? '/ADMIN ↗' : cloudAdminUrl ? 'CLOUD ↗' : 'IN-APP'}
                         </span>
                       </button>
+                      {!hasEntitlement('nbrVatAndLivePnl') && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHamburgerMenu(false);
+                            setLockedGateModule({
+                              featureName: 'Live P&L, Bahrain NBR VAT & Receiving OCR',
+                              description: 'Unlock 5 counters, automated 10% NBR VAT receipts, real-time FIFO P&L, Managed Accountant supplier bill OCR (50 bills/mo), and 2-way WhatsApp approvals.',
+                              requiredTier: 'Plan 3 — Auto-Pilot (BD 69/mo)'
+                            });
+                          }}
+                          className="mt-2 w-full flex items-center justify-between p-3 bg-[#161416] hover:bg-[#221f21] border border-emerald-500/25 rounded-xl transition cursor-pointer text-left"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                              <Lock size={15} />
+                            </span>
+                            <div>
+                              <div className="text-xs font-extrabold text-[#f8f9fa]">Unlock VAT, P&amp;L &amp; Receiving OCR</div>
+                              <div className="text-[10.5px] text-emerald-300/90">Upgrade Live Eye → Auto-Pilot (5 Counters · BD 69/mo)</div>
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-[#221f21] text-emerald-300 border border-emerald-500/30 font-mono text-[10px] font-black">
+                            LOCKED 🔒
+                          </span>
+                        </button>
+                      )}
                     </>
                   );
                 })()}
@@ -5169,6 +5562,49 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         </div>
       )}
 
+      {/* Day-0 Onboarding Quick Start Strip (first session only, dismissible) */}
+      {showDayZeroBanner && (
+        <div className="bg-emerald-950/80 border-b border-emerald-500/35 text-emerald-100 px-4 py-2 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 font-semibold">
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/25 border border-emerald-400/40 text-emerald-200 font-black text-[10px]">
+              DAY 0 READY
+            </span>
+            <span>Your store is live ({catalog.length} SKUs loaded).</span>
+            <button
+              type="button"
+              onClick={() => { fetchCatalog(); setShowF12SearchModal(true); }}
+              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+            >
+              1. Pick Item
+            </button>
+            <button
+              type="button"
+              onClick={() => { setShowKhataHub(true); loadCustomers(); }}
+              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+            >
+              2. Add Khata Customer
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('master')}
+              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer"
+            >
+              3. Counter Tools
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowDayZeroBanner(false);
+              try { localStorage.removeItem('askar_day0_welcome_store'); } catch {}
+            }}
+            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] cursor-pointer"
+          >
+            Got it ✕
+          </button>
+        </div>
+      )}
+
       {/* Prolonged Offline Notice (Only if unsynced sales exist and not dismissed) */}
       {syncStatus === 'OFFLINE_WARNING' && (offlinePendingCount || 0) > 0 && !offlineBannerDismissed && (
         <div className="bg-amber-500/10 border-b border-amber-500/30 text-amber-900 dark:text-amber-200 px-4 py-2 text-xs font-medium flex items-center justify-between shadow-sm shrink-0">
@@ -5244,43 +5680,6 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           </div>
         );
       })()}
-
-      {/* Unassigned Scanned Barcode Alert */}
-      {unassignedBarcode && !bindingProductId && (
-        <div className="bg-red-50 border-b border-red-200 px-6 py-2 flex items-center justify-between text-xs shrink-0">
-          <span className="font-bold text-red-800">
-            ⚠️ Unknown Barcode: <span className="font-mono bg-red-100 px-1.5 py-0.5 rounded text-red-900">{unassignedBarcode}</span>
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowProductsModal(true);
-                setManualBarcodeAssignInput(unassignedBarcode);
-              }}
-              className="px-2.5 py-1 bg-slate-800 text-white rounded font-bold hover:bg-slate-900"
-            >
-              Link to Product
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowProductsModal(true);
-              }}
-              className="px-2.5 py-1 bg-emerald-600 text-white rounded font-bold hover:bg-emerald-700"
-            >
-              Add as New
-            </button>
-            <button
-              type="button"
-              onClick={() => setUnassignedBarcode(null)}
-              className="text-slate-400 hover:text-slate-600 px-1 font-bold"
-            >
-              ✕
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* MAIN TWO-SECTION WORKSPACE */}
       <div className="flex-1 flex overflow-hidden min-h-0">
@@ -5850,6 +6249,19 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           </Suspense>
         )}
 
+        {/* STOCK-IN WORKBENCH (MULTI-DEVICE BILLS, GRN, SUPPLIER AP & PDC) */}
+        {showStockInWorkbench && (
+          <Suspense fallback={null}>
+            <StockInWorkbenchModal
+              isOpen={showStockInWorkbench}
+              onClose={() => setShowStockInWorkbench(false)}
+              apiBase={apiBase}
+              onCatalogRefresh={fetchCatalog}
+              showToast={showToast}
+            />
+          </Suspense>
+        )}
+
         {/* DEPOSIT & SALFAH GUIDED TOUCH WIZARD */}
         {showDepositSalfahWizard && (
           <Suspense fallback={null}>
@@ -6057,8 +6469,78 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
           />
         )}
 
-        {/* POS QUICK ADD PRODUCT MODAL (TOUCH-OPTIMIZED FOR SUNMI TERMINAL) */}
-        {showPosAddModal && (
+        {/* HORIZONTAL UNKNOWN BARCODE WORKBENCH (SHARED WITH STOCK-IN) */}
+        {showPosAddModal && unassignedBarcode && (
+          <Suspense fallback={null}>
+            <UnknownBarcodeWorkbench
+              barcode={unassignedBarcode}
+              apiBase={apiBase}
+              modeContext="POS"
+              onClose={() => {
+                setShowPosAddModal(false);
+                setUnassignedBarcode(null);
+              }}
+              showToast={showToast}
+              onComplete={({ action, product: newProduct, multiplier = 1, addToCart: shouldAdd = true }) => {
+                const price = Number(newProduct?.sellingPrice ?? newProduct?.price ?? 0);
+                const cost = Number(newProduct?.unitCost ?? newProduct?.purchasePrice ?? 0);
+                const prodToAdd: Product = {
+                  id: newProduct.id,
+                  name: newProduct.name,
+                  price,
+                  unitCost: cost,
+                  barcode: newProduct.barcode || newProduct.id,
+                  category: newProduct.category,
+                  isScaleItem: Boolean(newProduct.isScaleItem ?? newProduct.is_weighed_item),
+                  vatRate: Number(newProduct.vatRate ?? 0),
+                  stockQuantity: Number(newProduct.stockQuantity ?? 0),
+                };
+                if (shouldAdd) {
+                  addToCart(prodToAdd);
+                }
+                setUnassignedBarcode(null);
+                setShowPosAddModal(false);
+                setCatalog((prev) => {
+                  const existingIdx = prev.findIndex(p => p.id === prodToAdd.id || (p.barcode && p.barcode === prodToAdd.barcode));
+                  let nextList: Product[];
+                  if (existingIdx !== -1) {
+                    nextList = [...prev];
+                    nextList[existingIdx] = prodToAdd;
+                  } else {
+                    nextList = [prodToAdd, ...prev];
+                  }
+                  writeCatalogCache(nextList);
+                  try {
+                    localStorage.setItem(getStoreScopedCacheKey('askar_local_db_cache_Product'), JSON.stringify(nextList));
+                  } catch { }
+                  return nextList;
+                });
+                setQuickProducts((prev) => {
+                  const existingIdx = prev.findIndex(p => p.id === prodToAdd.id || (p.barcode && p.barcode === prodToAdd.barcode));
+                  if (existingIdx === -1) return prev;
+                  const nextQuick = [...prev];
+                  nextQuick[existingIdx] = {
+                    ...nextQuick[existingIdx],
+                    ...prodToAdd,
+                    sellingPrice: price,
+                  };
+                  writeQuickCache(nextQuick);
+                  return nextQuick;
+                });
+                refreshCatalogNow();
+                showToast(
+                  action === 'ALIAS'
+                    ? `🔗 Bound barcode alias (×${multiplier}) to "${prodToAdd.name}"${shouldAdd ? ' & added to cart' : ''}!`
+                    : `✅ "${prodToAdd.name}" saved${shouldAdd ? ' & added to cart' : ''}!`,
+                  'success'
+                );
+              }}
+            />
+          </Suspense>
+        )}
+
+        {/* POS QUICK ADD PRODUCT MODAL (MANUAL ADD ONLY — NO SCANNED BARCODE) */}
+        {showPosAddModal && !unassignedBarcode && (
           <PosAddProductModal
             onClose={() => setShowPosAddModal(false)}
             initialBarcode={unassignedBarcode || lastScannedBarcode || ''}
@@ -6913,7 +7395,7 @@ export default function CheckoutScreen({ isCashierTrapped: _isCashierTrapped = f
         {/* Khata QR Code */}
         <div className="flex flex-col items-center justify-center mt-2 pt-1 border-t border-dashed border-black">
           <QRCodeSVG
-            value={customer?.id ? `https://askar-khata-pwa.vercel.app/tab/${customer.id}` : `https://askar-khata-pwa.vercel.app`}
+            value={customer?.id ? buildKhataPwaUrl(`/tab/${customer.id}`) : buildKhataPwaUrl('/')}
             size={receiptFormat === '80mm' ? 82 : 68}
             level="M"
           />

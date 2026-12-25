@@ -29,6 +29,7 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { getManagerPin, setManagerSessionPin, clearManagerSessionPin } from '../utils/authUtils';
 import { MobileGrnWorkbenchSheet } from '../components/MobileGrnWorkbenchSheet';
 import { OwnerPriceDesk } from '../components/OwnerPriceDesk';
+import { PhotoBlitzModal, compressDualProductPhoto } from '../components/PhotoBlitzModal';
 import {
   startAdaptiveVideoScanner,
   tryNativeMlkitScan,
@@ -41,7 +42,7 @@ interface MobileStockAppProps {
 }
 
 type TabKey = 'scan' | 'catalog' | 'stockin' | 'audit' | 'pulse';
-type CatalogFilterKey = 'all' | 'newest' | 'lowStock' | 'noCost' | 'noSupplier' | 'lowMargin';
+type CatalogFilterKey = 'all' | 'newest' | 'lowStock' | 'noCost' | 'noPhoto' | 'noSupplier' | 'lowMargin';
 type CatalogSortKey = 'newest' | 'name' | 'stockAsc' | 'priceDesc';
 
 const CATEGORIES = ['Dry Grocery', 'Dairy', 'Bakery', 'Beverages', 'Chilled', 'Produce'];
@@ -277,6 +278,7 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
   const [unkBillRawQty, setUnkBillRawQty] = useState<number>(0);
   const [billBlitz, setBillBlitz] = useState<boolean>(false);
   const [showPriceDesk, setShowPriceDesk] = useState<boolean>(false);
+  const [showPhotoBlitz, setShowPhotoBlitz] = useState<boolean>(false);
   const [captureMode, setCaptureMode] = useState<boolean>(false);
   const [unkShelfZone, setUnkShelfZone] = useState<string>('');
   const [unkPriceHint, setUnkPriceHint] = useState<string>('');
@@ -867,6 +869,27 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
           showToast(d?.error || 'Failed to create product', 'error');
           return;
         }
+        // Step 2: Auto-save captured AI Pack Snap photo (640px JPEG + 80x80 WebP thumb)
+        if (unkImg && unkImg.startsWith('data:image/')) {
+          const capturedSrc = unkImg;
+          const targetId = String(created.id);
+          const targetBc = String(created.barcode || createBarcode || created.id);
+          void compressDualProductPhoto(capturedSrc)
+            .then(({ masterBase64, thumbBase64 }) =>
+              fetch(`${base}/api/products/upload-dual-photo`, {
+                method: 'POST',
+                headers: authHeaders(),
+                body: JSON.stringify({
+                  id: targetId,
+                  barcode: targetBc,
+                  source: 'AI_SNAP',
+                  masterBase64,
+                  thumbBase64
+                })
+              })
+            )
+            .catch(() => {});
+        }
         vibrate(60);
         if (captureMode) {
           showToast(`Captured "${unkName.trim()}" → sent to Owner Price Desk!`, 'success');
@@ -977,6 +1000,7 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
     let totalSellValue = 0;
     let lowStockCount = 0;
     let noCostCount = 0;
+    let noPhotoCount = 0;
     let noSupplierCount = 0;
     let lowMarginCount = 0;
     for (const p of catalog) {
@@ -990,10 +1014,11 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
       }
       if (qty <= 0) lowStockCount++;
       if (cost <= 0) noCostCount++;
+      if (!String(p.image_url || '').trim()) noPhotoCount++;
       if (!String(p.distributorId || '').trim()) noSupplierCount++;
       if (cost > 0 && sell > 0 && ((sell - cost) / sell) * 100 < 10) lowMarginCount++;
     }
-    return { totalUnits, totalCostValue, totalSellValue, lowStockCount, noCostCount, noSupplierCount, lowMarginCount };
+    return { totalUnits, totalCostValue, totalSellValue, lowStockCount, noCostCount, noPhotoCount, noSupplierCount, lowMarginCount };
   }, [catalog]);
 
   const scoreBillLine = useCallback((line: any, queryText: string) => {
@@ -1085,6 +1110,7 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
       }
       if (catalogFilter === 'lowStock') return qty <= 0;
       if (catalogFilter === 'noCost') return cost <= 0;
+      if (catalogFilter === 'noPhoto') return !String(p.image_url || '').trim();
       if (catalogFilter === 'noSupplier') return !String(p.distributorId || '').trim();
       if (catalogFilter === 'lowMargin') return cost > 0 && sell > 0 && ((sell - cost) / sell) * 100 < 10;
       return true;
@@ -1191,6 +1217,13 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
           </div>
         </div>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowPhotoBlitz(true)}
+            className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-sky-500/20 border border-sky-500/50 text-sky-200 cursor-pointer flex items-center gap-1"
+          >
+            <Camera size={12} /> Photos
+          </button>
           <button
             type="button"
             onClick={() => setShowPriceDesk(true)}
@@ -2071,6 +2104,7 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
                 { key: 'newest', label: `New` },
                 { key: 'lowStock', label: `Zero/Neg (${catalogStats.lowStockCount})` },
                 { key: 'noCost', label: `No Cost (${catalogStats.noCostCount})` },
+                { key: 'noPhoto', label: `No Photo (${catalogStats.noPhotoCount})` },
                 { key: 'noSupplier', label: `No Supplier (${catalogStats.noSupplierCount})` },
                 { key: 'lowMargin', label: `Low Margin (${catalogStats.lowMarginCount})` }
               ] as Array<{ key: CatalogFilterKey; label: string }>).map((chip) => (
@@ -2647,6 +2681,18 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
         />
       )}
 
+      {/* SKU PHOTO STUDIO (AUTO-FETCH + PHOTO BLITZ) */}
+      {showPhotoBlitz && (
+        <PhotoBlitzModal
+          base={base}
+          authHeaders={authHeaders}
+          onNeedPin={() => setShowPinModal(true)}
+          onToast={(msg, type = 'info') => showToast(msg, type)}
+          onUpdated={() => void loadCatalog()}
+          onClose={() => setShowPhotoBlitz(false)}
+        />
+      )}
+
       {/* OWNER ARMCHAIR PRICE DESK OVERLAY */}
       {showPriceDesk && (
         <div className="fixed inset-0 z-[80] bg-[#0b090a] flex flex-col">
@@ -2664,7 +2710,7 @@ export const MobileStockApp: React.FC<MobileStockAppProps> = ({ apiBase = '' }) 
 
       {/* MANAGER PIN MODAL */}
       {showPinModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[95] bg-black/80 flex items-center justify-center p-4">
           <form onSubmit={(e) => void handleUnlockPin(e)} className="bg-[#161416] border border-[#2b272a] rounded-2xl p-5 w-full max-w-xs space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-sm font-black flex items-center gap-1.5">

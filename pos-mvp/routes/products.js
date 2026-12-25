@@ -28,7 +28,10 @@ export default async function productRoutes(fastify, options) {
       'priceHintBhd REAL',
       'costEstimated INTEGER DEFAULT 0',
       "entrySource TEXT DEFAULT 'MANUAL'",
-      'stockCountStatus TEXT'
+      'stockCountStatus TEXT',
+      'image_url_thumb TEXT',
+      'imageSource TEXT',
+      'photoLookupTriedAt TEXT'
     ];
     for (const def of cols) {
       try { await db.execute(`ALTER TABLE Product ADD COLUMN ${def}`); } catch {}
@@ -86,6 +89,27 @@ export default async function productRoutes(fastify, options) {
         FROM Product
       `);
 
+      // Last 30 days' sales revenue per product so owner fixes biggest money-makers first
+      const rev30dMap = new Map();
+      const qty30dMap = new Map();
+      try {
+        const revRes = await db.execute(`
+          SELECT i.productId,
+                 COALESCE(SUM(COALESCE(i.total_price, i.priceAtSale * i.quantity)), 0) AS rev30d,
+                 COALESCE(SUM(i.quantity), 0) AS qty30d
+          FROM SaleItem i
+          JOIN Sale s ON i.saleId = s.id
+          WHERE datetime(s.createdAt) >= datetime('now', '-30 days')
+          GROUP BY i.productId
+        `);
+        for (const row of revRes.rows || []) {
+          const pid = String(row.productId || '');
+          if (!pid) continue;
+          rev30dMap.set(pid, roundBhd3(Number(row.rev30d || 0)));
+          qty30dMap.set(pid, roundBhd3(Number(row.qty30d || 0)));
+        }
+      } catch {}
+
       const all = (res.rows || []).map((r) => {
         const sell = roundBhd3(Number(r.sell || 0));
         const cost = roundBhd3(Number(r.cost || 0));
@@ -112,7 +136,9 @@ export default async function productRoutes(fastify, options) {
           isCounter,
           isPending,
           isZero,
-          isMissingCost
+          isMissingCost,
+          rev30d: rev30dMap.get(String(r.id)) || 0,
+          qty30d: qty30dMap.get(String(r.id)) || 0
         };
       });
 
@@ -143,11 +169,16 @@ export default async function productRoutes(fastify, options) {
       }
 
       items.sort((a, b) => {
+        if (scope === 'missingcost') {
+          if (b.rev30d !== a.rev30d) return b.rev30d - a.rev30d;
+          return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        }
         if (a.holdPriority !== b.holdPriority) return b.holdPriority - a.holdPriority;
         if (a.isCounter && b.isCounter) {
           return String(b.counterRequestedAt || '').localeCompare(String(a.counterRequestedAt || ''));
         }
         if (a.isZero !== b.isZero) return a.isZero ? -1 : 1;
+        if (b.rev30d !== a.rev30d) return b.rev30d - a.rev30d;
         return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
       });
 
@@ -310,6 +341,425 @@ export default async function productRoutes(fastify, options) {
     }
   });
 
+  // ── 4-Tier Intelligent Cost Suggestion Engine (BILL → STORE → AI → CATEGORY MEDIAN) ──
+  const normalizeCostName = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const costStopWords = new Set(['the', 'and', 'with', 'for', 'pcs', 'pc', 'pack', 'box', 'bag', 'btl', 'can', 'new', 'mix', 'item', 'items', 'ml', 'gm', 'kg', 'ltr', 'lt', 'oz']);
+  const costTokens = (s) =>
+    Array.from(
+      new Set(
+        normalizeCostName(s)
+          .split(' ')
+          .filter((t) => t.length >= 3 && !costStopWords.has(t) && !/^\d+$/.test(t))
+      )
+    );
+
+  const clampMargin = (m) => Math.max(5, Math.min(65, Number(m) || 25));
+
+  fastify.post('/api/products/suggest-costs', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const b = request.body || {};
+      const reqIds = Array.isArray(b.productIds)
+        ? new Set(b.productIds.map((x) => String(x || '').trim()).filter(Boolean))
+        : null;
+      const useAi = b.useAi !== false;
+      const maxAi = Math.max(0, Math.min(80, Number(b.maxAi ?? 60)));
+
+      const prodRes = await db.execute(`
+        SELECT id, name, barcode, category,
+               COALESCE(purchasePrice, unitCost, 0) AS cost,
+               COALESCE(sellingPrice, 0) AS sell,
+               COALESCE(costEstimated, 0) AS costEstimated,
+               COALESCE(priceStatus, 'LIVE') AS priceStatus
+        FROM Product
+      `);
+      const all = (prodRes.rows || []).map((r) => ({
+        id: String(r.id),
+        name: String(r.name || ''),
+        barcode: r.barcode ? String(r.barcode).trim() : '',
+        category: String(r.category || 'UNCATEGORIZED').toUpperCase(),
+        cost: roundBhd3(Number(r.cost || 0)),
+        sell: roundBhd3(Number(r.sell || 0)),
+        norm: normalizeCostName(r.name),
+        tokens: costTokens(r.name)
+      }));
+
+      // Real store margin medians from products with valid cost & sell
+      const catMargins = {};
+      const allMargins = [];
+      const pricedSiblings = [];
+      for (const p of all) {
+        if (p.sell > 0 && p.cost > 0 && p.cost < p.sell * 0.98) {
+          const m = ((p.sell - p.cost) / p.sell) * 100;
+          if (m >= 3 && m <= 70) {
+            allMargins.push(m);
+            if (!catMargins[p.category]) catMargins[p.category] = [];
+            catMargins[p.category].push(m);
+            pricedSiblings.push({ ...p, marginPct: m });
+          }
+        }
+      }
+      const calcMedian = (arr, fallback = 25) => {
+        if (!arr || arr.length === 0) return fallback;
+        const s = [...arr].sort((x, y) => x - y);
+        return Number(s[Math.floor(s.length / 2)].toFixed(1));
+      };
+      const globalMedian = calcMedian(allMargins, 25);
+      const categoryMedians = {};
+      for (const [c, arr] of Object.entries(catMargins)) {
+        if (arr.length >= 2) categoryMedians[c] = calcMedian(arr, globalMedian);
+      }
+
+      // Tier 1 indexes: DistributorProduct + GoodsReceiptLine
+      const billByProductId = new Map();
+      const billByBarcode = new Map();
+      const billByName = new Map();
+      try {
+        const dpRes = await db.execute(`
+          SELECT productId, COALESCE(lastUnitCost, avgCostWac, 0) AS cost
+          FROM DistributorProduct
+          WHERE COALESCE(lastUnitCost, avgCostWac, 0) > 0
+          ORDER BY COALESCE(lastBillDate, '') DESC
+        `);
+        for (const r of dpRes.rows || []) {
+          const pid = String(r.productId || '').trim();
+          const c = roundBhd3(Number(r.cost || 0));
+          if (pid && c > 0 && !billByProductId.has(pid)) {
+            billByProductId.set(pid, { cost: c, src: 'Supplier catalog (DistributorProduct)' });
+          }
+        }
+      } catch {}
+      try {
+        const glRes = await db.execute(`
+          SELECT productId, barcode, productName, COALESCE(effectiveUnitCost, unitCost, 0) AS cost
+          FROM GoodsReceiptLine
+          WHERE COALESCE(effectiveUnitCost, unitCost, 0) > 0
+          ORDER BY rowid DESC
+          LIMIT 2000
+        `);
+        for (const r of glRes.rows || []) {
+          const c = roundBhd3(Number(r.cost || 0));
+          if (c <= 0) continue;
+          const pid = String(r.productId || '').trim();
+          const bc = String(r.barcode || '').trim();
+          const nm = normalizeCostName(r.productName);
+          if (pid && !billByProductId.has(pid)) billByProductId.set(pid, { cost: c, src: 'Supplier bill line (GRN)' });
+          if (bc && !billByBarcode.has(bc)) billByBarcode.set(bc, { cost: c, src: `Bill barcode ${bc}` });
+          if (nm && nm.length >= 4 && !billByName.has(nm)) billByName.set(nm, { cost: c, src: 'Matched bill item name' });
+        }
+      } catch {}
+
+      const targets = all.filter((p) => {
+        if (p.sell <= 0 || p.cost > 0) return false;
+        if (reqIds && reqIds.size > 0) return reqIds.has(p.id);
+        return true;
+      });
+
+      const resolved = new Map();
+      const needAi = [];
+
+      for (const p of targets) {
+        // Tier 1: Real bill / distributor invoice cost
+        const bHit =
+          billByProductId.get(p.id) ||
+          (p.barcode ? billByBarcode.get(p.barcode) : null) ||
+          (p.norm ? billByName.get(p.norm) : null);
+        if (bHit && bHit.cost > 0 && bHit.cost < p.sell * 1.25) {
+          const marginPct = p.sell > 0 ? Number((((p.sell - bHit.cost) / p.sell) * 100).toFixed(1)) : 0;
+          resolved.set(p.id, {
+            id: p.id,
+            name: p.name,
+            barcode: p.barcode,
+            category: p.category,
+            inferredCategory: null,
+            sellBhd: p.sell,
+            costBhd: roundBhd3(bHit.cost),
+            marginPct,
+            markupPct: bHit.cost > 0 ? Number((((p.sell - bHit.cost) / bHit.cost) * 100).toFixed(1)) : 0,
+            source: 'BILL',
+            confidence: 'HIGH',
+            costEstimated: 0,
+            reason: bHit.src
+          });
+          continue;
+        }
+
+        // Tier 2: Similar sibling product in this store
+        if (p.tokens.length > 0) {
+          let best = null;
+          let bestScore = 0;
+          const pTokSet = new Set(p.tokens);
+          for (const sib of pricedSiblings) {
+            if (sib.id === p.id || sib.tokens.length === 0) continue;
+            let overlap = 0;
+            for (const tk of sib.tokens) {
+              if (pTokSet.has(tk)) overlap++;
+            }
+            if (overlap === 0) continue;
+            const sameBrand = p.tokens[0] === sib.tokens[0] ? 1 : 0;
+            const score = overlap * 2 + (sib.category === p.category ? 0.5 : 0) + sameBrand;
+            if ((overlap >= 2 || (sameBrand && p.tokens[0].length >= 5)) && score > bestScore) {
+              bestScore = score;
+              best = sib;
+            }
+          }
+          if (best && bestScore >= 2.5) {
+            const m = clampMargin(best.marginPct);
+            const estCost = roundBhd3(p.sell * (1 - m / 100));
+            if (estCost > 0 && estCost < p.sell) {
+              resolved.set(p.id, {
+                id: p.id,
+                name: p.name,
+                barcode: p.barcode,
+                category: p.category,
+                inferredCategory: best.category !== 'ESSENTIALS' && best.category !== 'UNCATEGORIZED' ? best.category : null,
+                sellBhd: p.sell,
+                costBhd: estCost,
+                marginPct: Number((((p.sell - estCost) / p.sell) * 100).toFixed(1)),
+                markupPct: Number((((p.sell - estCost) / estCost) * 100).toFixed(1)),
+                source: 'STORE',
+                confidence: 'MEDIUM',
+                costEstimated: 1,
+                reason: `Similar to ${best.name.slice(0, 28)} (${Math.round(m)}% margin)`
+              });
+              continue;
+            }
+          }
+        }
+
+        needAi.push(p);
+      }
+
+      // Tier 3: Gemini AI batch cost & category intelligence (grounded in store's real medians)
+      const apiKey = process.env.GEMINI_API_KEY;
+      let aiUsed = false;
+      const aiQueue = useAi && apiKey && maxAi > 0 ? needAi.slice(0, maxAi) : [];
+      const models = [process.env.GEMINI_OCR_MODEL, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite', 'gemini-flash-latest'].filter(Boolean);
+
+      for (let i = 0; i < aiQueue.length; i += 20) {
+        const chunk = aiQueue.slice(i, i + 20);
+        const payloadItems = chunk.map((x) => ({
+          id: x.id,
+          name: x.name,
+          barcode: x.barcode && !x.barcode.includes('-') ? x.barcode : '',
+          category: x.category,
+          sellBhd: x.sell
+        }));
+        const prompt = [
+          'You are a Bahrain cold-store (mini-supermarket) retail pricing & wholesale cost expert.',
+          'For each product below, estimate the realistic Bahrain wholesale BUYING COST in BHD (3 decimals) given its selling price (sellBhd),',
+          'typical Bahrain cold-store category margin, and the store real median margins below.',
+          'If a barcode or name is recognizable (e.g. GCC dairy, beverage, snack, household), identify its real category.',
+          'Rules:',
+          '- estimatedCostBhd MUST be strictly > 0 and < sellBhd (usually 55% to 86% of sellBhd depending on category).',
+          '- Cigarettes/tobacco/recharge cards have lower margin (5-15%); dairy/bread 18-24%; grocery/snacks 25-32%; beverages/household/produce 28-38%.',
+          '- Return ONLY a JSON array: [{"id":"...","estimatedCostBhd":0.220,"inferredCategory":"DAIRY","reason":"short <=45 chars"}]',
+          `Store real category medians (gross margin %): ${JSON.stringify(categoryMedians)} (global ${globalMedian}%).`,
+          `Products: ${JSON.stringify(payloadItems)}`
+        ].join('\n');
+
+        let aiRows = null;
+        for (const model of models) {
+          try {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), 14000);
+            const r = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ parts: [{ text: prompt }] }],
+                  generationConfig: { response_mime_type: 'application/json', temperature: 0.1 }
+                }),
+                signal: ac.signal
+              }
+            );
+            clearTimeout(timer);
+            if (!r.ok) continue;
+            const d = await r.json();
+            const rawText = d?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parsed = JSON.parse(rawText);
+            if (Array.isArray(parsed)) {
+              aiRows = parsed;
+              aiUsed = true;
+              break;
+            }
+          } catch {}
+        }
+        if (Array.isArray(aiRows)) {
+          const byId = new Map(chunk.map((x) => [x.id, x]));
+          for (const row of aiRows) {
+            const p = byId.get(String(row?.id || ''));
+            if (!p || resolved.has(p.id)) continue;
+            const est = roundBhd3(Number(row?.estimatedCostBhd || 0));
+            // Safety clamp: reject absurd estimates so Tier 4 median handles them cleanly
+            if (!(est > 0 && est >= p.sell * 0.30 && est <= p.sell * 0.97)) continue;
+            const inferredCat = row?.inferredCategory ? String(row.inferredCategory).trim().toUpperCase().slice(0, 24) : null;
+            resolved.set(p.id, {
+              id: p.id,
+              name: p.name,
+              barcode: p.barcode,
+              category: p.category,
+              inferredCategory: inferredCat,
+              sellBhd: p.sell,
+              costBhd: est,
+              marginPct: Number((((p.sell - est) / p.sell) * 100).toFixed(1)),
+              markupPct: Number((((p.sell - est) / est) * 100).toFixed(1)),
+              source: 'AI',
+              confidence: 'MEDIUM',
+              costEstimated: 1,
+              reason: String(row?.reason || 'Bahrain cold-store AI estimate').slice(0, 60)
+            });
+          }
+        }
+      }
+
+      // Tier 4: Deterministic store category median fallback
+      for (const p of targets) {
+        if (resolved.has(p.id)) continue;
+        const m = clampMargin(categoryMedians[p.category] ?? globalMedian);
+        const estCost = roundBhd3(Math.max(0.005, p.sell * (1 - m / 100)));
+        if (estCost >= p.sell) continue;
+        resolved.set(p.id, {
+          id: p.id,
+          name: p.name,
+          barcode: p.barcode,
+          category: p.category,
+          inferredCategory: null,
+          sellBhd: p.sell,
+          costBhd: estCost,
+          marginPct: Number((((p.sell - estCost) / p.sell) * 100).toFixed(1)),
+          markupPct: Number((((p.sell - estCost) / estCost) * 100).toFixed(1)),
+          source: 'CAT',
+          confidence: 'LOW',
+          costEstimated: 1,
+          reason: `${p.category} store median (${m}% margin)`
+        });
+      }
+
+      const suggestions = targets.map((p) => resolved.get(p.id)).filter(Boolean);
+      const summary = {
+        total: suggestions.length,
+        bill: suggestions.filter((x) => x.source === 'BILL').length,
+        store: suggestions.filter((x) => x.source === 'STORE').length,
+        ai: suggestions.filter((x) => x.source === 'AI').length,
+        cat: suggestions.filter((x) => x.source === 'CAT').length,
+        aiRemaining: Math.max(0, needAi.length - aiQueue.length)
+      };
+
+      return reply.send({
+        success: true,
+        aiEnabled: Boolean(apiKey),
+        aiUsed,
+        globalMedian,
+        categoryMedians,
+        summary,
+        suggestions
+      });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to suggest costs' });
+    }
+  });
+
+  // POST /api/products/apply-suggested-costs — Safe Cost-Only Batch Apply (never touches sellingPrice!)
+  fastify.post('/api/products/apply-suggested-costs', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const b = request.body || {};
+      const items = Array.isArray(b.items) ? b.items : [];
+      const applyCategories = b.applyCategories !== false;
+      if (items.length === 0) {
+        return reply.status(400).send({ success: false, error: 'No items provided.' });
+      }
+      const nowIso = new Date().toISOString();
+      const changedBy = request.manager?.name || 'OWNER';
+      let appliedCount = 0;
+      const updated = [];
+
+      for (const it of items) {
+        const pid = String(it?.id || '').trim();
+        const costBhd = roundBhd3(Number(it?.costBhd || 0));
+        if (!pid || costBhd <= 0) continue;
+
+        const prevRes = await db.execute({
+          sql: `SELECT id, name, barcode, category, sellingPrice, purchasePrice, unitCost, vatRate, distributorId FROM Product WHERE id = ? LIMIT 1`,
+          args: [pid]
+        });
+        const prev = prevRes.rows?.[0];
+        if (!prev) continue;
+
+        const sell = roundBhd3(Number(prev.sellingPrice || 0));
+        if (sell > 0 && costBhd >= sell) continue; // safety guard: never invert margin
+
+        const oldCost = roundBhd3(Number(prev.purchasePrice ?? prev.unitCost ?? 0));
+        const curCat = String(prev.category || 'UNCATEGORIZED').toUpperCase();
+        const nextCat =
+          applyCategories &&
+          it.inferredCategory &&
+          (curCat === 'ESSENTIALS' || curCat === 'UNCATEGORIZED')
+            ? String(it.inferredCategory).trim().toUpperCase().slice(0, 24)
+            : curCat;
+        const costEst = it.costEstimated === 0 || it.source === 'BILL' ? 0 : 1;
+
+        await db.execute({
+          sql: `UPDATE Product
+                SET purchasePrice = ?,
+                    unitCost = ?,
+                    costEstimated = ?,
+                    category = ?,
+                    updatedAt = ?
+                WHERE id = ?`,
+          args: [costBhd, costBhd, costEst, nextCat, nowIso, pid]
+        });
+
+        try {
+          await db.orm.ProductPriceHistory.create({
+            id: crypto.randomUUID(),
+            productId: pid,
+            productName: String(prev.name || ''),
+            oldPrice: sell,
+            newPrice: sell,
+            oldCost,
+            newCost: costBhd,
+            changeReason: `Smart Cost (${it.source || 'EST'})`,
+            changedBy,
+            createdAt: new Date(),
+            tenantId: 'tenant_askar_01'
+          });
+        } catch {}
+
+        const updatedObj = {
+          ...prev,
+          purchasePrice: costBhd,
+          unitCost: costBhd,
+          sellingPrice: sell,
+          price: sell,
+          costEstimated: costEst,
+          category: nextCat,
+          updatedAt: nowIso
+        };
+        updated.push(updatedObj);
+        appliedCount++;
+        mirrorProductToCloud(updatedObj).catch(() => {});
+        broadcastWs({ type: 'CATALOG_UPDATED', payload: updatedObj, timestamp: nowIso });
+      }
+
+      try { l1ProductCache?.invalidate?.(); } catch {}
+      if (typeof globalThis.__invalidateReadCaches === 'function') globalThis.__invalidateReadCaches();
+
+      return reply.send({ success: true, appliedCount, updatedCount: updated.length });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to apply suggested costs' });
+    }
+  });
+
   // Persistent Quick Products Configuration
   const QUICK_CONFIG_FILE = path.join(dataDir, 'quick_products_config.json');
 
@@ -434,6 +884,7 @@ export default async function productRoutes(fastify, options) {
       const args = [];
       if (fullUrl) { sets.push('image_url = ?'); args.push(fullUrl); }
       if (thumbUrl) { sets.push('image_url_thumb = ?'); args.push(thumbUrl); }
+      if (body.source) { sets.push('imageSource = ?'); args.push(String(body.source).trim().toUpperCase().slice(0, 24)); }
       args.push(cleanBarcode, rawId, cleanBarcode);
 
       await db.execute({
@@ -476,17 +927,297 @@ export default async function productRoutes(fastify, options) {
     }
   });
 
-  // 2. Catalog listing routes
-  fastify.get('/api/products', async () => {
+  // ── 1c. Multi-Channel SKU Photo Queue & Auto-Fetch Pipeline ─────────────────────────
+  const isRealEanUpc = (bc) => /^\d{8,14}$/.test(String(bc || '').trim());
+  const isUnsplashUrl = (u) => String(u || '').toLowerCase().includes('unsplash.com');
+
+  const loadRev30dMap = async () => {
+    const revMap = new Map();
+    const qtyMap = new Map();
+    try {
+      const revRes = await db.execute(`
+        SELECT i.productId,
+               COALESCE(SUM(COALESCE(i.total_price, i.priceAtSale * i.quantity)), 0) AS rev30d,
+               COALESCE(SUM(i.quantity), 0) AS qty30d
+        FROM SaleItem i
+        JOIN Sale s ON i.saleId = s.id
+        WHERE datetime(s.createdAt) >= datetime('now', '-30 days')
+        GROUP BY i.productId
+      `);
+      for (const r of revRes.rows || []) {
+        const pid = String(r.productId || '');
+        if (!pid) continue;
+        revMap.set(pid, roundBhd3(Number(r.rev30d || 0)));
+        qtyMap.set(pid, roundBhd3(Number(r.qty30d || 0)));
+      }
+    } catch {}
+    return { revMap, qtyMap };
+  };
+
+  fastify.get('/api/products/photo-queue', async (request, reply) => {
+    try {
+      const includeUnsplash = String(request.query?.includeUnsplash || '') === '1';
+      const { revMap, qtyMap } = await loadRev30dMap();
+      const res = await db.execute(`
+        SELECT id, name, barcode, category, image_url, image_url_thumb, imageSource, photoLookupTriedAt,
+               COALESCE(stockQuantity, 0) AS stockQuantity,
+               COALESCE(stockCountStatus, 'COUNTED') AS stockCountStatus,
+               COALESCE(sellingPrice, 0) AS sellingPrice
+        FROM Product
+      `);
+      const all = (res.rows || []).map((r) => {
+        const img = String(r.image_url || '').trim();
+        const hasPhoto = img.length > 5;
+        const unsplash = hasPhoto && isUnsplashUrl(img);
+        const realBarcode = isRealEanUpc(r.barcode);
+        return {
+          id: String(r.id),
+          name: String(r.name || ''),
+          barcode: r.barcode ? String(r.barcode).trim() : '',
+          category: String(r.category || ''),
+          image_url: img || null,
+          image_url_thumb: r.image_url_thumb || null,
+          imageSource: r.imageSource || (unsplash ? 'UNSPLASH' : null),
+          photoLookupTriedAt: r.photoLookupTriedAt || null,
+          stockQuantity: roundBhd3(Number(r.stockQuantity || 0)),
+          stockCountStatus: String(r.stockCountStatus || 'COUNTED'),
+          sellingPrice: roundBhd3(Number(r.sellingPrice || 0)),
+          hasPhoto,
+          isUnsplash: unsplash,
+          isRealBarcode: realBarcode,
+          rev30d: revMap.get(String(r.id)) || 0,
+          qty30d: qtyMap.get(String(r.id)) || 0
+        };
+      });
+
+      const missing = all.filter((x) => !x.hasPhoto);
+      const counts = {
+        total: all.length,
+        withPhoto: all.length - missing.length,
+        missing: missing.length,
+        missingBarcode: missing.filter((x) => x.isRealBarcode).length,
+        missingLocal: missing.filter((x) => !x.isRealBarcode).length,
+        untriedBarcode: missing.filter((x) => x.isRealBarcode && !x.photoLookupTriedAt).length,
+        autoFilled: all.filter((x) => x.imageSource === 'AUTO_API').length,
+        unsplash: all.filter((x) => x.isUnsplash).length
+      };
+
+      const queue = all
+        .filter((x) => !x.hasPhoto || (includeUnsplash && x.isUnsplash))
+        .sort((a, b) => {
+          if (b.rev30d !== a.rev30d) return b.rev30d - a.rev30d;
+          if (a.isRealBarcode !== b.isRealBarcode) return a.isRealBarcode ? -1 : 1;
+          return a.name.localeCompare(b.name);
+        });
+
+      return reply.send({ success: true, counts, items: queue });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Failed to load photo queue' });
+    }
+  });
+
+  const OPEN_FACTS_HOSTS = [
+    'https://world.openfoodfacts.org',
+    'https://world.openproductsfacts.org',
+    'https://world.openbeautyfacts.org'
+  ];
+
+  const fetchOpenFactsProduct = async (barcode) => {
+    for (const host of OPEN_FACTS_HOSTS) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 4500);
+      try {
+        const r = await fetch(
+          `${host}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=image_front_url,image_front_small_url,image_front_thumb_url,image_url,product_name_ar,categories_tags`,
+          { signal: ac.signal, headers: { 'User-Agent': 'AskarColdStorePOS/1.0 (Bahrain)' } }
+        );
+        clearTimeout(timer);
+        if (!r.ok) continue;
+        const d = await r.json();
+        const p = d?.product;
+        if (d?.status !== 1 || !p) continue;
+        const fullUrl = p.image_front_small_url || p.image_front_url || p.image_url || '';
+        const thumbUrl = p.image_front_thumb_url || p.image_front_small_url || fullUrl;
+        if (!fullUrl || !/^https?:\/\//i.test(fullUrl)) continue;
+        const rawCat = Array.isArray(p.categories_tags) && p.categories_tags[0]
+          ? String(p.categories_tags[0]).replace(/^[a-z]{2}:/, '').replace(/-/g, ' ').toUpperCase().slice(0, 24)
+          : null;
+        return {
+          fullUrl,
+          thumbUrl,
+          arabicName: p.product_name_ar ? String(p.product_name_ar).trim() : null,
+          category: rawCat,
+          sourceHost: host.replace('https://world.', '')
+        };
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  };
+
+  const downloadImageToDisk = async (url, targetPath) => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    try {
+      const r = await fetch(url, { signal: ac.signal, headers: { 'User-Agent': 'AskarColdStorePOS/1.0 (Bahrain)' } });
+      clearTimeout(timer);
+      if (!r.ok) return false;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length < 400 || buf.length > 4 * 1024 * 1024) return false;
+      fs.writeFileSync(targetPath, buf);
+      return true;
+    } catch {
+      clearTimeout(timer);
+      return false;
+    }
+  };
+
+  fastify.post('/api/products/auto-fetch-photos', { preHandler: managerAuth }, async (request, reply) => {
+    try {
+      const b = request.body || {};
+      const batchSize = Math.max(1, Math.min(40, Number(b.batchSize ?? 25)));
+      const retryMissed = Boolean(b.retryMissed);
+      const { revMap } = await loadRev30dMap();
+
+      const res = await db.execute(`
+        SELECT id, name, barcode, category, name_ar, image_url, photoLookupTriedAt
+        FROM Product
+        WHERE (image_url IS NULL OR TRIM(image_url) = '')
+      `);
+      const candidates = (res.rows || [])
+        .map((r) => ({
+          id: String(r.id),
+          name: String(r.name || ''),
+          barcode: String(r.barcode || '').trim(),
+          category: r.category ? String(r.category).trim() : '',
+          name_ar: r.name_ar ? String(r.name_ar).trim() : '',
+          tried: Boolean(r.photoLookupTriedAt),
+          rev30d: revMap.get(String(r.id)) || 0
+        }))
+        .filter((x) => isRealEanUpc(x.barcode) && (retryMissed || !x.tried))
+        .sort((a, b2) => b2.rev30d - a.rev30d);
+
+      const batch = candidates.slice(0, batchSize);
+      const productUploadsDir = path.resolve(uploadsStaticDir, 'products');
+      if (!fs.existsSync(productUploadsDir)) {
+        fs.mkdirSync(productUploadsDir, { recursive: true });
+      }
+
+      let filled = 0;
+      let missed = 0;
+      const sampleFilled = [];
+      const nowIso = new Date().toISOString();
+
+      const processOne = async (item) => {
+        const hit = await fetchOpenFactsProduct(item.barcode);
+        if (!hit) {
+          await db.execute({
+            sql: `UPDATE Product SET photoLookupTriedAt = ? WHERE id = ?`,
+            args: [nowIso, item.id]
+          });
+          missed++;
+          return;
+        }
+        const safeBc = item.barcode.replace(/[^a-zA-Z0-9_-]/g, '');
+        const ext = /\.webp(\?|$)/i.test(hit.fullUrl) ? '.webp' : /\.png(\?|$)/i.test(hit.fullUrl) ? '.png' : '.jpg';
+        const fullName = `prod_${safeBc}_auto${ext}`;
+        const fullPath = path.resolve(productUploadsDir, fullName);
+        if (!fullPath.startsWith(productUploadsDir)) {
+          missed++;
+          return;
+        }
+        const okFull = await downloadImageToDisk(hit.fullUrl, fullPath);
+        if (!okFull) {
+          await db.execute({
+            sql: `UPDATE Product SET photoLookupTriedAt = ? WHERE id = ?`,
+            args: [nowIso, item.id]
+          });
+          missed++;
+          return;
+        }
+        const thumbExt = /\.webp(\?|$)/i.test(hit.thumbUrl) ? '.webp' : /\.png(\?|$)/i.test(hit.thumbUrl) ? '.png' : '.jpg';
+        const thumbName = `prod_${safeBc}_auto_thumb${thumbExt}`;
+        const thumbPath = path.resolve(productUploadsDir, thumbName);
+        let thumbPublic = `/uploads/products/${fullName}`;
+        if (hit.thumbUrl !== hit.fullUrl && thumbPath.startsWith(productUploadsDir)) {
+          const okThumb = await downloadImageToDisk(hit.thumbUrl, thumbPath);
+          if (okThumb) thumbPublic = `/uploads/products/${thumbName}`;
+        }
+        const fullPublic = `/uploads/products/${fullName}`;
+
+        await db.execute({
+          sql: `UPDATE Product
+                SET image_url = ?,
+                    image_url_thumb = ?,
+                    imageSource = 'AUTO_API',
+                    photoLookupTriedAt = ?,
+                    name_ar = COALESCE(NULLIF(TRIM(name_ar), ''), ?),
+                    updatedAt = ?
+                WHERE id = ?`,
+          args: [fullPublic, thumbPublic, nowIso, hit.arabicName || null, nowIso, item.id]
+        });
+        filled++;
+        if (sampleFilled.length < 10) {
+          sampleFilled.push({ id: item.id, name: item.name, barcode: item.barcode, url: fullPublic, source: hit.sourceHost });
+        }
+      };
+
+      // Concurrency pool of 5 to be fast yet polite to OpenFoodFacts APIs
+      const concurrency = 5;
+      for (let i = 0; i < batch.length; i += concurrency) {
+        await Promise.all(batch.slice(i, i + concurrency).map(processOne));
+      }
+
+      if (filled > 0) {
+        try { l1ProductCache?.invalidate?.(); } catch {}
+        if (typeof globalThis.__invalidateReadCaches === 'function') globalThis.__invalidateReadCaches();
+        broadcastWs({ type: 'CATALOG_UPDATED', timestamp: nowIso });
+      }
+
+      return reply.send({
+        success: true,
+        checked: batch.length,
+        filled,
+        missed,
+        remaining: Math.max(0, candidates.length - batch.length),
+        sampleFilled
+      });
+    } catch (err) {
+      fastify.log.error(err);
+      return reply.status(500).send({ success: false, error: err?.message || 'Auto-fetch failed' });
+    }
+  });
+
+  // 2. Catalog listing routes (supports optional ?since=<epochMs|iso> lightweight delta)
+  let catalogVersionTs = Date.now();
+  const bumpCatalogVersion = () => { catalogVersionTs = Date.now(); };
+  if (typeof globalThis.__registerReadCacheInvalidator === 'function') {
+    globalThis.__registerReadCacheInvalidator(bumpCatalogVersion);
+  }
+  fastify.get('/api/products', async (request) => {
+    const rawSince = request.query?.since;
+    if (rawSince !== undefined && rawSince !== '') {
+      const sinceNum = Number(rawSince);
+      const sinceMs = Number.isFinite(sinceNum) && sinceNum > 0 ? sinceNum : Date.parse(String(rawSince));
+      if (Number.isFinite(sinceMs) && sinceMs >= catalogVersionTs) {
+        return { unchanged: true, catalogVersion: catalogVersionTs, products: [] };
+      }
+    }
     const [products, distributors] = await Promise.all([
       db.orm.Product.all(),
       db.orm.Distributor.all()
     ]);
     const distMap = new Map(distributors.map(d => [d.id, d]));
-    return products.map(p => ({
+    const mapped = products.map(p => ({
       ...p,
       distributor: p.distributorId ? distMap.get(p.distributorId) || null : null
     }));
+    if (rawSince !== undefined && rawSince !== '') {
+      return { unchanged: false, catalogVersion: catalogVersionTs, products: mapped };
+    }
+    return mapped;
   });
 
   // 3. Quick Products Grid - 100% Explicit Choice (Zero Auto-Fill)

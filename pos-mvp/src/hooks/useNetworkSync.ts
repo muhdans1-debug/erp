@@ -1,7 +1,7 @@
 // pos-mvp/src/hooks/useNetworkSync.ts
 import { useEffect, useState, useRef } from 'react';
 import { pushOfflineSales, scheduleOutboxFlush } from '../services/syncService';
-import { getApiBaseUrl, getResilientApiCandidates, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, discoverMasterServerIp, isLocalPosBackendOrigin, isIsolatedNonFlagshipStore } from '../utils/apiConfig';
+import { getApiBaseUrl, getResilientApiCandidates, DEFAULT_EDGE_API_URL, CLOUD_GATEWAY_URL, LAN_SERVER_URL, discoverMasterServerIp, isLocalPosBackendOrigin, isIsolatedNonFlagshipStore, hasExplicitStoreBinding } from '../utils/apiConfig';
 import { syncClockWithMasterServer, updateClockOffsetFromHeartbeat } from '../utils/time';
 import { showTransactionNotification } from '../utils/pushNotification';
 
@@ -95,6 +95,7 @@ export const useNetworkSync = (
   };
 
   const checkServerHealth = async (): Promise<boolean> => {
+    if (!hasExplicitStoreBinding()) return false;
     const bases = getProbeCandidates();
     for (const base of bases) {
       try {
@@ -157,7 +158,7 @@ export const useNetworkSync = (
           } else {
             wsTarget = isIsolatedNonFlagshipStore() ? '' : '192.168.8.45:3000';
           }
-        } else if (!wsTarget.includes(':')) {
+        } else if (!wsTarget.includes(':') && !wsTarget.endsWith('.ts.net')) {
           wsTarget = `${wsTarget}:3000`;
         }
         if (!wsTarget) return;
@@ -338,8 +339,9 @@ export const useNetworkSync = (
     // 1b. Initiate WebSocket bus connection (auto-routes to local LAN master 192.168.8.45:3000 if edge gateway is configured)
     connectWs();
 
-    // 2. Background Offline Sync Polling (10 seconds)
+    // 2. Background Offline Sync Polling (30s safety net; checkout triggers immediate scheduleOutboxFlush)
     const syncInterval = setInterval(async () => {
+      if (!hasExplicitStoreBinding()) return;
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         const canSync = isCloudModeActive || isServerOnline || (typeof navigator !== 'undefined' && navigator.onLine);
         if (canSync) {
@@ -349,11 +351,11 @@ export const useNetworkSync = (
           }
         }
       }
-    }, 10000);
+    }, 30000);
 
     // 2b. Background HTTP Heartbeat (20s) + LAN Auto-Heal (never stay trapped on Edge after temporary blip)
     const checkHealth = async () => {
-      if (!isMounted) return;
+      if (!isMounted || !hasExplicitStoreBinding()) return;
       const isHealthy = await checkServerHealth();
       if (isHealthy) {
         setIsServerOnline(true);
@@ -381,7 +383,14 @@ export const useNetworkSync = (
       }
     };
     checkHealth();
-    const httpHealthInterval = setInterval(checkHealth, 20000);
+    let healthTick = 0;
+    const httpHealthInterval = setInterval(() => {
+      healthTick++;
+      // Thin Counter Mode: when WebSocket is already OPEN, only run HTTP health safety check every 60s (was 20s)
+      const wsOpen = wsRef.current?.readyState === WebSocket.OPEN;
+      if (wsOpen && healthTick % 3 !== 0) return;
+      void checkHealth();
+    }, 20000);
 
     const handleOnlineFlush = () => {
       scheduleOutboxFlush(150);
@@ -395,7 +404,7 @@ export const useNetworkSync = (
     let lastCounterBeaconTs = 0;
     const seenDeliveredIds = new Set<string>();
     const pollCounterBeacon = async () => {
-      if (!isMounted || (typeof document !== 'undefined' && document.hidden)) return;
+      if (!isMounted || (typeof document !== 'undefined' && document.hidden) || !hasExplicitStoreBinding()) return;
       const candidates = getProbeCandidates();
       const term = (typeof localStorage !== 'undefined' ? localStorage.getItem('terminal_id') : null) || 'T1';
       const posHeaders = { 'x-pos-client': 'store-pos' };
@@ -493,7 +502,11 @@ export const useNetworkSync = (
         } catch {}
       }
     };
-    const counterBeaconInterval = setInterval(pollCounterBeacon, 3500);
+    const counterBeaconInterval = setInterval(() => {
+      // Thin Counter Mode: WebSocket already pushes CUSTOMER_AT_COUNTER live; only poll when WS is down
+      if (wsRef.current?.readyState === WebSocket.OPEN) return;
+      void pollCounterBeacon();
+    }, 8000);
     const onVisibilityWake = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         pollCounterBeacon().catch(() => {});

@@ -12,6 +12,7 @@ import {
   REGIONAL_TIMEZONE
 } from '../utils/time.js';
 import { broadcastTransactionEvent } from '../services/pushNotificationService.js';
+import { recordFinancialAudit } from '../services/financialAuditService.js';
 import { calcProfitAndLoss, calcLineItem, roundBhd, toFils, fromFils } from '../utils/posMath.js';
 import { getWhatsAppConfig } from '../services/whatsappService.js';
 import {
@@ -382,6 +383,18 @@ export default async function reportRoutes(fastify, options) {
         });
       } catch (_) { }
 
+      void recordFinancialAudit({
+        actorId: newExpense.recordedBy || request.manager?.name || 'STAFF',
+        actorRole: request.manager ? 'MANAGER' : 'STAFF',
+        terminalId: String(request.headers?.['x-terminal-id'] || 'T1'),
+        action: 'EXPENSE_CASH_OUT',
+        entityType: 'EXPENSE',
+        entityId: String(newExpense.id),
+        amountBhd: -Number(newExpense.amount || 0),
+        afterState: { category: newExpense.category, type: newExpense.type, vatPaid: newExpense.vatPaid, supplierName: newExpense.supplierName },
+        reasonCode: newExpense.category
+      }).catch(() => {});
+
       return reply.send({ success: true, expense: newExpense, message: 'Expense recorded safely.' });
     } catch (error) {
       request.log.error(error, 'Failed to record expense');
@@ -463,17 +476,49 @@ export default async function reportRoutes(fastify, options) {
       // 1. Calculate Total Revenue & COGS from Sales
       const sales = await SaleRepository.getSalesByDateRange(startIso, endIso);
 
+      // Load product cost confidence map (real vs estimated vs missing cost)
+      const costMetaMap = new Map();
+      try {
+        const pmRes = await db.execute(`
+          SELECT id, COALESCE(purchasePrice, unitCost, 0) AS cost, COALESCE(costEstimated, 0) AS costEstimated
+          FROM Product
+        `);
+        for (const r of pmRes.rows || []) {
+          costMetaMap.set(String(r.id), {
+            cost: Number(r.cost || 0),
+            costEstimated: Number(r.costEstimated || 0)
+          });
+        }
+      } catch {}
+
       let totalRevenue = 0;
       let totalCogs = 0; // Cost of Goods Sold
+      let verifiedRevenue = 0;
+      let estimatedRevenue = 0;
+      let missingCostRevenue = 0;
+      let totalItemRevenue = 0;
 
       sales.forEach((sale) => {
         totalRevenue += Number(sale.total) || 0;
         (sale.items || []).forEach((item) => {
           const qty = Number(item.quantity) || 1;
+          const lineRev = Number(item.total_price ?? ((Number(item.priceAtSale) || 0) * qty)) || 0;
           const unitCost = Number(item.costAtSale ?? item.purchasePriceAtSale ?? 0);
           totalCogs += (qty * unitCost);
+          totalItemRevenue += lineRev;
+          const meta = costMetaMap.get(String(item.productId || ''));
+          if (unitCost <= 0 && (!meta || meta.cost <= 0)) {
+            missingCostRevenue += lineRev;
+          } else if (meta && meta.costEstimated === 1) {
+            estimatedRevenue += lineRev;
+          } else {
+            verifiedRevenue += lineRev;
+          }
         });
       });
+      const costAccuracyPct = totalItemRevenue > 0
+        ? Number(((verifiedRevenue / totalItemRevenue) * 100).toFixed(1))
+        : 100;
 
       // 2. Fetch expenses for this period via indexed SQL query (zero Expense.all() table scan)
       let filteredExpenses = [];
@@ -533,6 +578,13 @@ export default async function reportRoutes(fastify, options) {
           netRetainedCash: pnl.netRetainedCash,
           grossMarginPct: pnl.grossMarginPct,
           operatingMarginPct: pnl.operatingMarginPct,
+          costAccuracy: {
+            pct: costAccuracyPct,
+            verifiedRevenue: Number(verifiedRevenue.toFixed(3)),
+            estimatedRevenue: Number(estimatedRevenue.toFixed(3)),
+            missingCostRevenue: Number(missingCostRevenue.toFixed(3)),
+            totalItemRevenue: Number(totalItemRevenue.toFixed(3))
+          },
           expensesCount: filteredExpenses.length,
           pendingBillsCount,
           recentExpenses: filteredExpenses.slice(0, 50),
@@ -924,8 +976,11 @@ export default async function reportRoutes(fastify, options) {
             WHERE timestamp BETWEEN ? AND ? 
               AND (type IN ('PAYMENT', 'PAYMENT_IN') OR amount < 0)
               AND (COALESCE(reference, '') NOT LIKE 'VOID Reversal%' AND COALESCE(reference, '') NOT LIKE 'Refund Credit Note%' AND COALESCE(reference, '') NOT LIKE 'Mess Equal Split Rebalance%')
+            UNION ALL
+            SELECT 'SUPPLIER_CASH_TILL' as type, id, -ABS(amount) as amount, 'CASH_TILL' as paymentType, createdAt FROM SupplierLedger
+            WHERE paymentMethod = 'CASH_TILL' AND amount < 0 AND createdAt BETWEEN ? AND ?
             ORDER BY createdAt DESC`,
-        args: [start, end, start, end, start, end]
+        args: [start, end, start, end, start, end, start, end]
       });
 
       return { success: true, ledger: unifiedRes.rows || [] };

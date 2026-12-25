@@ -413,6 +413,27 @@ export default function OwnerPnlAndBillsPage({
           <div className="mt-1 text-[11px] text-[#adb5bd]">
             COGS: BD {formatBhd(financials?.totalCogs)}
           </div>
+          {financials?.costAccuracy && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                  Number(financials.costAccuracy.pct ?? 100) >= 85
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : Number(financials.costAccuracy.pct ?? 100) >= 60
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                }`}
+                title={`Verified: BD ${formatBhd(financials.costAccuracy.verifiedRevenue)} | Est: BD ${formatBhd(financials.costAccuracy.estimatedRevenue)} | No Cost: BD ${formatBhd(financials.costAccuracy.missingCostRevenue)}`}
+              >
+                Cost Accuracy: {Number(financials.costAccuracy.pct ?? 100).toFixed(0)}% Real
+              </span>
+              {(Number(financials.costAccuracy.estimatedRevenue || 0) > 0 || Number(financials.costAccuracy.missingCostRevenue || 0) > 0) && (
+                <span className="text-[9.5px] text-[#adb5bd]">
+                  Est {formatBhd(financials.costAccuracy.estimatedRevenue)} · 0-cost {formatBhd(financials.costAccuracy.missingCostRevenue)}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="bg-[#161416] border border-[#2b272a] border-t-2 border-t-rose-500 rounded-2xl p-4">

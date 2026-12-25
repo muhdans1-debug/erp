@@ -1065,8 +1065,8 @@ const j=await res.json();msg.textContent=j.success?'Sent! Ready for next page.':
         effectiveUnitCost: pieceCost
       });
       await db.execute({
-        sql: `UPDATE Product SET stockQuantity = ?, purchasePrice = ?, stockCountStatus = 'COUNTED', updatedAt = ? WHERE id = ?`,
-        args: [afterQty, newWac > 0 ? newWac : prevCost, now, String(prod.id)]
+        sql: `UPDATE Product SET stockQuantity = ?, purchasePrice = ?, stockCountStatus = 'COUNTED', costEstimated = CASE WHEN ? > 0 THEN 0 ELSE costEstimated END, updatedAt = ? WHERE id = ?`,
+        args: [afterQty, newWac > 0 ? newWac : prevCost, newWac > 0 ? newWac : pieceCost, now, String(prod.id)]
       });
       if (prevCost > 0 && pieceCost > prevCost * 1.02) {
         priceCreep = {
@@ -1292,8 +1292,8 @@ const j=await res.json();msg.textContent=j.success?'Sent! Ready for next page.':
         });
 
         await tx.execute({
-          sql: `UPDATE Product SET stockQuantity = ?, purchasePrice = ?, stockCountStatus = 'COUNTED', updatedAt = ? WHERE id = ?`,
-          args: [afterQty, newWac > 0 ? newWac : prevCost, now, prod.id]
+          sql: `UPDATE Product SET stockQuantity = ?, purchasePrice = ?, stockCountStatus = 'COUNTED', costEstimated = CASE WHEN ? > 0 THEN 0 ELSE costEstimated END, updatedAt = ? WHERE id = ?`,
+          args: [afterQty, newWac > 0 ? newWac : prevCost, newWac > 0 ? newWac : pieceCost, now, prod.id]
         });
 
         await recordStockMovement(tx, {

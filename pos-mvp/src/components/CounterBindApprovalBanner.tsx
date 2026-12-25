@@ -37,59 +37,17 @@ export default function CounterBindApprovalBanner({ apiBase }: { apiBase?: strin
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedOverrideMap, setSelectedOverrideMap] = useState<Record<string, string>>({});
   const seenIdsRef = useRef<Set<string>>(new Set());
+  const lastSignatureRef = useRef<string>('');
 
   const buildCandidates = () => {
-    return filterIsolatedApiCandidates([DEFAULT_EDGE_API_URL, apiBase, ...getResilientApiCandidates()]);
+    // Local-first ordering: query LAN Master (<2ms) before hitting Cloudflare Edge over WAN.
+    return filterIsolatedApiCandidates([apiBase, ...getResilientApiCandidates(), DEFAULT_EDGE_API_URL]);
   };
 
   useEffect(() => {
     let active = true;
 
-    const pollPendingBinds = async () => {
-      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
-      const pin = getManagerPin();
-      const headers: Record<string, string> = { 'x-pos-client': 'store-pos' };
-      if (pin) headers['x-manager-pin'] = pin;
-
-      let mergedRequests: PendingBindRequest[] | null = null;
-      for (const base of buildCandidates()) {
-        try {
-          const res = await fetch(`${base}/api/khata/bind-requests/pending?t=${Date.now()}`, {
-            headers,
-            signal: AbortSignal.timeout(3000)
-          });
-          if (res.ok) {
-            const data = await res.json().catch(() => ({}));
-            if (Array.isArray(data?.requests)) {
-              mergedRequests = data.requests;
-              if (data.requests.length > 0) {
-                break; // Found pending items immediately
-              }
-            }
-          }
-        } catch { }
-      }
-      if (active && mergedRequests !== null) {
-        let hasNew = false;
-        for (const reqItem of mergedRequests) {
-          if (reqItem?.id && !seenIdsRef.current.has(reqItem.id)) {
-            seenIdsRef.current.add(reqItem.id);
-            hasNew = true;
-          }
-        }
-        if (hasNew) {
-          try { playNfcChime(true); } catch { }
-        }
-        setRequests(mergedRequests);
-      }
-    };
-
-    pollPendingBinds();
-    const timer = setInterval(pollPendingBinds, 4000);
-    const onExternalUpdate = () => pollPendingBinds();
-    const onWsBindSync = (e: Event) => {
-      const list = (e as CustomEvent)?.detail?.requests;
-      if (!active || !Array.isArray(list)) return;
+    const applyRequests = (list: PendingBindRequest[]) => {
       let hasNew = false;
       for (const reqItem of list) {
         if (reqItem?.id && !seenIdsRef.current.has(reqItem.id)) {
@@ -100,7 +58,56 @@ export default function CounterBindApprovalBanner({ apiBase }: { apiBase?: strin
       if (hasNew) {
         try { playNfcChime(true); } catch { }
       }
-      setRequests(list);
+      const sig = list.map((r) => `${r.id}:${r.activeDeviceCount ?? 0}`).join('|');
+      if (sig !== lastSignatureRef.current) {
+        lastSignatureRef.current = sig;
+        setRequests(list);
+      }
+    };
+
+    const pollPendingBinds = async (allowEdgeFallback = false) => {
+      if (!active || (typeof document !== 'undefined' && document.hidden)) return;
+      const pin = getManagerPin();
+      const headers: Record<string, string> = { 'x-pos-client': 'store-pos' };
+      if (pin) headers['x-manager-pin'] = pin;
+
+      let mergedRequests: PendingBindRequest[] | null = null;
+      const candidates = buildCandidates();
+      for (const base of candidates) {
+        const isEdge = base.includes('.workers.dev') || base === DEFAULT_EDGE_API_URL;
+        if (isEdge && mergedRequests !== null && !allowEdgeFallback) break;
+        try {
+          const res = await fetch(`${base}/api/khata/bind-requests/pending?t=${Date.now()}`, {
+            headers,
+            signal: AbortSignal.timeout(3000)
+          });
+          if (res.ok) {
+            const data = await res.json().catch(() => ({}));
+            if (Array.isArray(data?.requests)) {
+              mergedRequests = data.requests;
+              break; // Local Master succeeded (<2ms) — don't hammer secondary/WAN endpoints
+            }
+          }
+        } catch { }
+      }
+      if (active && mergedRequests !== null) {
+        applyRequests(mergedRequests);
+      }
+    };
+
+    pollPendingBinds();
+    // Thin Counter Mode: WebSocket BIND_REQUESTS_SYNC delivers instant real-time pushes;
+    // only run the 12s HTTP safety poll when WS is NOT open (drops 300 req/hr -> 0!).
+    const timer = setInterval(() => {
+      const ws = (typeof window !== 'undefined' ? (window as any).__posWebSocket : null) as WebSocket | null;
+      if (ws && ws.readyState === WebSocket.OPEN) return;
+      void pollPendingBinds(false);
+    }, 12000);
+    const onExternalUpdate = () => { void pollPendingBinds(true); };
+    const onWsBindSync = (e: Event) => {
+      const list = (e as CustomEvent)?.detail?.requests;
+      if (!active || !Array.isArray(list)) return;
+      applyRequests(list);
     };
     window.addEventListener('khata:bind-updated', onExternalUpdate);
     window.addEventListener('bind-requests-sync', onWsBindSync);

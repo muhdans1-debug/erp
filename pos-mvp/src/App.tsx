@@ -12,20 +12,28 @@ const CorporateSponsorDashboard = lazy(() => import('./pages/CorporateSponsorDas
 const F100Pim = lazy(() => import('./F100Pim'));
 const MobileKhataScreen = lazy(() => import('./pages/MobileKhataScreen'));
 const MobileTapPad = lazy(() => import('./pages/MobileTapPad'));
+const MobileStockApp = lazy(() => import('./pages/MobileStockApp'));
+const MobilePosApp = lazy(() => import('./pages/MobilePosApp'));
+const MobileSrmApp = lazy(() => import('./pages/MobileSrmApp'));
+const OwnerPriceDesk = lazy(() => import('./components/OwnerPriceDesk'));
 const ProducePriceCommander = lazy(() => import('./pages/ProducePriceCommander'));
 const KhataLedger = lazy(() => import('./pages/KhataLedger'));
-const StoreActivationWizard = lazy(() => import('./components/StoreActivationWizard'));
+const AskarAccessGateway = lazy(() => import('./components/AskarAccessGateway'));
 import { useDisasterRecovery } from './hooks/useDisasterRecovery';
 import { useNetworkSync } from './hooks/useNetworkSync';
 import { initOTA, syncCapgoOtaChannel } from './utils/otaUpdater';
+import { startTerminalMdmUplink } from './utils/terminalMdmUplink';
+import CoachLaserOverlay from './components/CoachLaserOverlay';
+import BillingEnforcementOverlay from './components/BillingEnforcementOverlay';
 import { useCartStore } from './store/cartStore';
-import { printNativeSunmiReceipt, printKhataStatement, showToast } from './utils/printer';
+import { printNativeSunmiReceipt, printKhataStatement, isNativeSunmiHardware, showToast } from './utils/printer';
+import { pushOfflineSales } from './services/syncService';
 import { playNfcChime } from './utils/sound';
 import { openCashDrawer } from './services/cashDrawerService';
 import { Printer } from 'capacitor-sunmi-printer';
 import { KeepAwake } from '@capacitor-community/keep-awake';
 import { initNativeOfflineStorage } from './utils/nativeDb';
-import { getApiBaseUrl, getServerIp, getActiveStoreId, DEFAULT_EDGE_API_URL, filterIsolatedApiCandidates } from './utils/apiConfig';
+import { getApiBaseUrl, getServerIp, getActiveStoreId, DEFAULT_EDGE_API_URL, filterIsolatedApiCandidates, hasExplicitStoreBinding, resetStoreScopedSession, isLocalPosBackendOrigin, setActiveStoreBinding } from './utils/apiConfig';
 import { syncClockWithMasterServer, updateClockOffsetFromHeartbeat } from './utils/time';
 import { useBarcodeWedge } from './hooks/useBarcodeWedge';
 import { setManagerSessionPin, clearManagerSessionPin } from './utils/authUtils';
@@ -40,7 +48,28 @@ const CustomerDisplay = registerPlugin<any>('CustomerDisplay');
 export default function App() {
   // Ultra-Speed Hardware Barcode Scanner & Sunmi Native Broadcast Wedge
   useBarcodeWedge();
-  const { planLabel, hasEntitlement } = useTierEntitlements(getApiBaseUrl());
+  const { planLabel, hasEntitlement, flags: entitlementFlags, refresh: refreshEntitlements } = useTierEntitlements(getApiBaseUrl());
+
+  const initialAccessParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const initialPathname = typeof window !== 'undefined' ? window.location.pathname.toLowerCase() : '/';
+  const prefilledActivationCode = (initialAccessParams?.get('code') || '').trim().toUpperCase();
+  const isOnboardRoute = Boolean(
+    initialPathname === '/onboard' ||
+    initialPathname === '/start' ||
+    initialAccessParams?.get('onboard') === '1' ||
+    initialAccessParams?.get('setup') === '1' ||
+    prefilledActivationCode
+  );
+  const isLoginGatewayRoute = Boolean(
+    initialPathname === '/login' ||
+    initialAccessParams?.get('login') === '1' ||
+    !hasExplicitStoreBinding()
+  );
+  const [accessGatewayMode, setAccessGatewayMode] = useState<'login' | 'onboard' | null>(() => {
+    if (isOnboardRoute) return 'onboard';
+    if (isLoginGatewayRoute) return 'login';
+    return null;
+  });
 
   // Initialize global keyboard-aware auto-scrolling (eliminates blind typing on Sunmi 1280x800)
   useEffect(() => {
@@ -120,6 +149,34 @@ export default function App() {
     new URLSearchParams(window.location.search).get('tab') === '60s'
   );
 
+  // Target iPhone / Android Mobile Stock-In & Product Inspector PWA (/stock, /inspect, ?view=stock)
+  const isMobileStockRoute = typeof window !== 'undefined' && (
+    window.location.pathname === '/stock' ||
+    window.location.pathname.startsWith('/stock/') ||
+    window.location.pathname === '/inspect' ||
+    window.location.pathname.startsWith('/inspect/') ||
+    new URLSearchParams(window.location.search).get('view') === 'stock' ||
+    new URLSearchParams(window.location.search).get('view') === 'inspect'
+  );
+
+  // Target Walk-Around Mobile POS PWA (/mpos, /pos-mobile, ?view=mpos)
+  const isMobilePosRoute = typeof window !== 'undefined' && (
+    window.location.pathname === '/mpos' ||
+    window.location.pathname.startsWith('/mpos/') ||
+    window.location.pathname === '/pos-mobile' ||
+    window.location.pathname.startsWith('/pos-mobile/') ||
+    new URLSearchParams(window.location.search).get('view') === 'mpos'
+  );
+
+  // Target Owner-Away Advanced SRM PWA (/srm, /suppliers, ?view=srm)
+  const isMobileSrmRoute = typeof window !== 'undefined' && (
+    window.location.pathname === '/srm' ||
+    window.location.pathname.startsWith('/srm/') ||
+    window.location.pathname === '/suppliers' ||
+    window.location.pathname.startsWith('/suppliers/') ||
+    new URLSearchParams(window.location.search).get('view') === 'srm'
+  );
+
   // Target Store-Wide Khata Ledger Aging Radar (/khata-ledger, ?view=khata-ledger, ?view=radar)
   const isKhataLedgerRoute = typeof window !== 'undefined' && (
     window.location.pathname === '/khata-ledger' ||
@@ -138,16 +195,41 @@ export default function App() {
       isTapPadRoute ||
       isProduceRoute ||
       isPriceChangeRoute ||
-      isKhataLedgerRoute;
-    if (isSpecialRoute) return;
+      isKhataLedgerRoute ||
+      isMobileStockRoute ||
+      isMobilePosRoute ||
+      isMobileSrmRoute;
+    if (isSpecialRoute || !hasExplicitStoreBinding()) return;
     let cancelled = false;
-    const targetApi = getApiBaseUrl();
+    const targetApi = isLocalPosBackendOrigin()
+      ? window.location.origin.replace(/\/$/, '')
+      : getApiBaseUrl();
     if (!targetApi) return;
     fetch(`${targetApi.replace(/\/$/, '')}/api/setup/status`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data && data.success && data.configured === false) {
+        if (cancelled || !data || !data.success) return;
+        if (data.configured === false) {
           setNeedsActivationWizard(true);
+          return;
+        }
+        if (
+          isLocalPosBackendOrigin() &&
+          data.configured === true &&
+          data.storeId &&
+          data.storeId !== 'store_askar_01'
+        ) {
+          const localOrigin = window.location.origin.replace(/\/$/, '');
+          if (getActiveStoreId() !== String(data.storeId)) {
+            setActiveStoreBinding({
+              storeId: String(data.storeId),
+              storeName: String(data.storeName || data.storeId),
+              planTier: String(data.planTier || 'PLAN2_LIVE_EYE'),
+              serverUrl: localOrigin
+            });
+            setApiBase(localOrigin);
+            refreshEntitlements();
+          }
         }
       })
       .catch(() => {});
@@ -256,9 +338,18 @@ export default function App() {
         })();
 
         // Query live fleet to avoid colliding with an already active Counter 3 (Desktop 1)
+        const isStarterSingleCounter = localStorage.getItem('askar_pos_store_tier') === 'PLAN1_STARTER';
+        if (isStarterSingleCounter) {
+          const currentStored = localStorage.getItem('terminal_id');
+          if (!currentStored || currentStored === 'R01' || currentStored === 'T1' || currentStored === 'T4') {
+            localStorage.setItem('terminal_id', 'T3');
+            localStorage.setItem('REGISTER_PREFIX', 'T3');
+          }
+          return;
+        }
         const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
         const firstBase = candidateBases[0] || apiBase;
-        if (firstBase) fetch(`${firstBase}/api/register/cart/live`, { signal: AbortSignal.timeout(3000) })
+        if (firstBase && hasExplicitStoreBinding()) fetch(`${firstBase}/api/register/cart/live`, { signal: AbortSignal.timeout(3000) })
           .then(r => r.json())
           .then(data => {
             const t3 = (data.registers || []).find((r: any) => r.terminalId === 'T3');
@@ -329,6 +420,7 @@ export default function App() {
   // 1. Reliable Lock: Read from localStorage
   const [userRole, setUserRole] = useState<'NONE' | 'CASHIER' | 'MANAGER'>(() => {
     if (typeof window !== 'undefined') {
+      resetStoreScopedSession(getActiveStoreId());
       if (window.location.port === '5175' || window.location.search.includes('view=dashboard')) {
         return 'MANAGER';
       }
@@ -338,7 +430,7 @@ export default function App() {
     return 'NONE';
   });
 
-  const [apiBase] = useState(() => getApiBaseUrl());
+  const [apiBase, setApiBase] = useState(() => getApiBaseUrl());
 
   // Disaster Recovery Protocol: Cloud Traffic Light & Physical Backup
   const {
@@ -350,19 +442,83 @@ export default function App() {
     exportDatabaseBackup,
   } = useDisasterRecovery(apiBase);
 
-  // Initialize Capgo Over-The-Air (OTA) updater for silent remote hot-swaps
+  const performSyncRef = useRef(performSync);
   useEffect(() => {
-    initOTA();
+    performSyncRef.current = performSync;
+  }, [performSync]);
+
+  // Initialize Capgo Over-The-Air (OTA) updater & Terminal MDM Uplink for Android/Web
+  useEffect(() => {
     initPushNotifications().catch(() => { });
-    if (Capacitor.isNativePlatform()) {
-      syncCapgoOtaChannel({
-        storeId: getActiveStoreId(),
-        isCheckoutActive: () => {
-          const st = useCartStore.getState();
-          return (st.items?.length || 0) > 0 || (st.carts || []).some((c) => (c.items?.length || 0) > 0);
+    const checkBusy = () => {
+      const st = useCartStore.getState();
+      return (st.items?.length || 0) > 0 || (st.carts || []).some((c) => (c.items?.length || 0) > 0);
+    };
+    startTerminalMdmUplink({
+      apiBase: getApiBaseUrl(),
+      isCheckoutActive: checkBusy,
+    });
+    (async () => {
+      await initOTA().catch(() => { });
+      if (Capacitor.isNativePlatform()) {
+        await new Promise((r) => setTimeout(r, 1500));
+        await syncCapgoOtaChannel({
+          storeId: getActiveStoreId(),
+          isCheckoutActive: checkBusy
+        }).catch(() => { });
+      }
+    })();
+
+    const onMdmTestPrint = async () => {
+      try {
+        if (!isNativeSunmiHardware()) {
+          showToast('🖨️ MDM Test Print signal received (Sunmi thermal printer not attached)', 'info');
+          return;
         }
-      }).catch(() => { });
-    }
+        const ok = await printNativeSunmiReceipt({
+          invoiceNo: `MDM-TEST-${Date.now().toString().slice(-4)}`,
+          total: 0,
+          subtotal: 0,
+          vat: 0,
+          paymentMode: 'CASH',
+          cashierName: 'MDM Remote',
+          saleDate: new Date().toISOString(),
+          items: [
+            {
+              name: 'Askar MDM Test Print OK',
+              price: 0,
+              qty: 1,
+              vatRate: 0
+            }
+          ]
+        });
+        showToast(ok ? '🖨️ MDM Test Print Sent' : '⚠️ Sunmi printer did not respond', ok ? 'success' : 'error');
+      } catch (err) {
+        console.warn('[MDM] Test print failed:', err);
+        showToast('⚠️ Test print error', 'error');
+      }
+    };
+
+    const onMdmFlushSync = async () => {
+      try {
+        const pushed = await pushOfflineSales().catch(() => 0);
+        const synced = await performSyncRef.current?.().catch(() => ({ success: false, message: 'Sync error' }));
+        showToast(
+          `🔄 MDM Sync Done${pushed > 0 ? ` (${pushed} offline sales flushed)` : synced?.success ? ' (Replica OK)' : ''}`,
+          'success'
+        );
+      } catch (err) {
+        console.warn('[MDM] Flush sync failed:', err);
+        showToast('⚠️ MDM Sync failed', 'error');
+      }
+    };
+
+    window.addEventListener('askar-mdm-test-print', onMdmTestPrint);
+    window.addEventListener('askar-mdm-flush-sync', onMdmFlushSync);
+    return () => {
+      window.removeEventListener('askar-mdm-test-print', onMdmTestPrint);
+      window.removeEventListener('askar-mdm-flush-sync', onMdmFlushSync);
+    };
   }, []);
 
   // ⚡ Native Android SQLite Initialization (immunizes offline transactions against browser cache evictions)
@@ -853,25 +1009,57 @@ export default function App() {
       status: (cart && cart.length > 0) ? 'ACTIVE_CART' : (isF100Device && f100Mode === 'pim' ? 'PIM_ACTIVE' : 'IDLE'),
       updatedAt: new Date().toISOString()
     };
-    const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
-    for (const base of candidateBases) {
-      fetch(`${base}/api/register/cart/live`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
-        body: JSON.stringify(cartPayload)
-      })
-        .then(res => res.json())
-        .then(data => {
-          if (data && data.commands) processRemoteCommands(data.commands);
+    const candidateBases = hasExplicitStoreBinding()
+      ? filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL])
+      : [];
+    // Debounce live cart pushes by 300ms so rapid Sunmi D2 Mini scanning never floods 2.4 GHz Wi-Fi
+    const winAny = window as any;
+    if (winAny.__askarCartLiveTimer) clearTimeout(winAny.__askarCartLiveTimer);
+    winAny.__askarCartLiveTimer = setTimeout(() => {
+      for (const base of candidateBases) {
+        fetch(`${base}/api/register/cart/live`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-pos-client': 'store-pos' },
+          body: JSON.stringify(cartPayload)
         })
-        .catch(() => { });
-    }
+          .then(res => res.json())
+          .then(data => {
+            if (data && data.commands) processRemoteCommands(data.commands);
+          })
+          .catch(() => { });
+      }
+    }, 300);
   };
+
+  // ⚡ Twice-Daily Silent Heap Reset (04:00 AM + 13:30 PM midday, strictly when cart is empty)
+  // Keeps Sunmi D2 Mini Android 8.1 WebView fresh before both morning & evening rushes
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const nightlyTimer = setInterval(() => {
+      try {
+        const now = new Date();
+        const hr = now.getHours();
+        const min = now.getMinutes();
+        const slot =
+          hr === 4 && min <= 5 ? '0400'
+            : hr === 13 && min >= 30 && min <= 35 ? '1330'
+              : null;
+        if (!slot) return;
+        const current = latestCartRef.current || {};
+        if (Array.isArray(current.cart) && current.cart.length > 0) return;
+        const slotKey = `${now.toISOString().slice(0, 10)}_${slot}`;
+        if (localStorage.getItem('askar_last_heap_reload_slot') === slotKey) return;
+        localStorage.setItem('askar_last_heap_reload_slot', slotKey);
+        window.location.reload();
+      } catch {}
+    }, 60000);
+    return () => clearInterval(nightlyTimer);
+  }, []);
 
   // ⚡ Autonomous Multi-Terminal Register Spy Heartbeat (Guarantees ONLINE status across fleet)
   useEffect(() => {
     const sendAutonomousHeartbeat = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if ((typeof document !== 'undefined' && document.hidden) || !hasExplicitStoreBinding()) return;
       const { resolvedTerminalId, resolvedTerminalName, cashierName } = getResolvedTerminalInfo();
       const current = latestCartRef.current || {};
       const candidateBases = filterIsolatedApiCandidates([apiBase, DEFAULT_EDGE_API_URL]);
@@ -930,12 +1118,21 @@ export default function App() {
       }
     };
 
-    sendAutonomousHeartbeat();
-    syncClockWithMasterServer().catch(() => { });
-    const interval = setInterval(sendAutonomousHeartbeat, 15000);
-    const clockSyncInterval = setInterval(() => {
+    if (hasExplicitStoreBinding()) {
+      sendAutonomousHeartbeat();
       syncClockWithMasterServer().catch(() => { });
-    }, 60000);
+    }
+    const interval = setInterval(() => {
+      // Thin Counter Mode: when live WS is healthy, avoid flooding HTTP heartbeats every 15s
+      const ws = (typeof window !== 'undefined' ? (window as any).__posWebSocket : null) as WebSocket | null;
+      if (ws && ws.readyState === WebSocket.OPEN && Math.random() < 0.66) return;
+      sendAutonomousHeartbeat();
+    }, 15000);
+    const clockSyncInterval = setInterval(() => {
+      if (hasExplicitStoreBinding()) {
+        syncClockWithMasterServer().catch(() => { });
+      }
+    }, 10 * 60 * 1000);
 
     const handleTerminalSwitched = () => {
       sendAutonomousHeartbeat();
@@ -1081,25 +1278,26 @@ export default function App() {
     return typeof window !== 'undefined' ? (localStorage.getItem('askar_shift_id') || localStorage.getItem('active_shift_id')) : null;
   });
 
-  // If Cashier, check if shift is already active on backend
+  // Hydrate any already-open store shift whenever Cashier or Manager signs in cleanly
   useEffect(() => {
-    if (userRole === 'CASHIER') {
-      fetch(`${apiBase}/api/shifts/current?t=${Date.now()}`, { cache: 'no-store' })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.hasActiveShift && data.shift) {
-            setActiveShiftId(data.shift.id);
-            localStorage.setItem('askar_shift_id', data.shift.id);
-            localStorage.setItem('active_shift_id', data.shift.id);
-          } else {
-            setActiveShiftId(null);
-            localStorage.removeItem('askar_shift_id');
-            localStorage.removeItem('active_shift_id');
-          }
-        })
-        .catch(() => { });
-    }
-  }, [apiBase, userRole]);
+    if (accessGatewayMode || (userRole !== 'CASHIER' && userRole !== 'MANAGER')) return;
+    const curStore = getActiveStoreId();
+    if (!curStore) return;
+    fetch(`${apiBase}/api/shifts/current?t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.hasActiveShift && data.shift) {
+          setActiveShiftId(data.shift.id);
+          localStorage.setItem('askar_shift_id', data.shift.id);
+          localStorage.setItem('active_shift_id', data.shift.id);
+        } else if (userRole === 'CASHIER') {
+          setActiveShiftId(null);
+          localStorage.removeItem('askar_shift_id');
+          localStorage.removeItem('active_shift_id');
+        }
+      })
+      .catch(() => {});
+  }, [apiBase, userRole, accessGatewayMode]);
 
   // Securely update state and storage together
   const handleLogin = (role: 'CASHIER' | 'MANAGER', employee?: { id: string; name: string; pin?: string }) => {
@@ -1154,6 +1352,42 @@ export default function App() {
       <Suspense fallback={<div className="min-h-screen bg-slate-900 text-white flex items-center justify-center font-bold">Loading Produce Commander...</div>}>
         {renderGlobalNotifBanner()}
         <ProducePriceCommander apiBase={apiBase} initialMode="catalog" />
+      </Suspense>
+    );
+  }
+
+  // --- VIEW 0F: MOBILE STOCK-IN & PRODUCT INSPECTOR PWA (/stock, /inspect) ---
+  if (isMobileStockRoute) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-emerald-300 flex items-center justify-center font-bold">Loading Askar Stock...</div>}>
+        <MobileStockApp apiBase={apiBase} />
+      </Suspense>
+    );
+  }
+
+  // --- VIEW 0G: WALK-AROUND MOBILE POS PWA (/mpos, /pos-mobile) ---
+  if (isMobilePosRoute) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-emerald-300 flex items-center justify-center font-bold">Loading Askar POS...</div>}>
+        <MobilePosApp apiBase={apiBase} />
+      </Suspense>
+    );
+  }
+
+  // --- VIEW 0H: OWNER-AWAY ADVANCED SRM PWA (/srm, /suppliers) ---
+  if (isMobileSrmRoute) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-emerald-300 flex items-center justify-center font-bold">Loading Askar SRM...</div>}>
+        <MobileSrmApp apiBase={apiBase} />
+      </Suspense>
+    );
+  }
+
+  // --- VIEW 0I: OWNER ARMCHAIR PRICE DESK (/price-desk) ---
+  if (typeof window !== 'undefined' && /^\/price-desk(\/|$)/i.test(window.location.pathname)) {
+    return (
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-amber-300 flex items-center justify-center font-bold">Loading Price Desk...</div>}>
+        <OwnerPriceDesk apiBase={apiBase} standalone />
       </Suspense>
     );
   }
@@ -1296,15 +1530,35 @@ export default function App() {
     );
   };
 
-  // --- VIEW 1: THE SECURE LOGIN LOCK (For POS Terminal :5173) ---
-  if (needsActivationWizard) {
+  // --- VIEW 1: CLOUD SAAS ACCESS GATEWAY (Onboard / Cloud Login / Unbound Domain) ---
+  if (accessGatewayMode || needsActivationWizard) {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-white flex items-center justify-center font-bold">Loading Askar One Setup...</div>}>
-        <StoreActivationWizard
+      <Suspense fallback={<div className="min-h-screen bg-[#0b090a] text-white flex items-center justify-center font-bold">Loading Askar POS Access...</div>}>
+        <AskarAccessGateway
           apiBase={apiBase}
-          onActivated={(info) => {
+          initialMode={needsActivationWizard ? 'onboard' : (accessGatewayMode || 'login')}
+          prefilledCode={prefilledActivationCode}
+          onAuthenticated={(info) => {
             setNeedsActivationWizard(false);
-            window.location.href = `/?store=${encodeURIComponent(info.storeId)}`;
+            setAccessGatewayMode(null);
+            const resolvedApi = isLocalPosBackendOrigin()
+              ? window.location.origin.replace(/\/$/, '')
+              : DEFAULT_EDGE_API_URL;
+            setApiBase(resolvedApi);
+            handleLogin(info.role, info.employee);
+            const isFreshDayZero = localStorage.getItem('askar_day0_welcome_store') === info.storeId;
+            if (isFreshDayZero) {
+              localStorage.removeItem('askar_shift_id');
+              localStorage.removeItem('active_shift_id');
+              setActiveShiftId(null);
+            } else {
+              const savedShift = localStorage.getItem('askar_shift_id') || localStorage.getItem('active_shift_id');
+              setActiveShiftId(savedShift || null);
+            }
+            try {
+              window.history.replaceState({}, '', `/?store=${encodeURIComponent(info.storeId)}`);
+            } catch {}
+            refreshEntitlements();
           }}
         />
       </Suspense>
@@ -1316,7 +1570,12 @@ export default function App() {
       <>
         {renderGlobalNotifBanner()}
         {renderManagerScanOverlay()}
-        <LoginScreen onLogin={handleLogin} apiBase={apiBase} />
+        <CoachLaserOverlay />
+        <LoginScreen
+          onLogin={handleLogin}
+          apiBase={apiBase}
+          onOpenOnboardingGateway={(m = 'onboard') => setAccessGatewayMode(m)}
+        />
       </>
     );
   }
@@ -1327,6 +1586,12 @@ export default function App() {
       <div className="h-screen w-full relative bg-slate-900 overflow-hidden">
         {renderGlobalNotifBanner()}
         {renderManagerScanOverlay()}
+        <CoachLaserOverlay />
+        <BillingEnforcementOverlay
+          subscriptionSuspended={Boolean(entitlementFlags?.SubscriptionSuspended)}
+          maintenanceMode={Boolean(entitlementFlags?.MaintenanceMode)}
+          onRefreshEntitlements={refreshEntitlements}
+        />
         {activeLock && (
           <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[9999] bg-amber-600 text-white px-4 py-2 rounded-xl shadow-2xl flex items-center gap-2 border border-amber-400 font-bold text-xs">
             <span className="w-2 h-2 rounded-full bg-white" />

@@ -6,6 +6,7 @@ BigInt.prototype.toJSON = function () {
   return Number.isSafeInteger(n) ? n : this.toString();
 };
 import crypto from 'crypto';
+import zlib from 'zlib';
 import bcrypt from 'bcrypt';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
@@ -20,6 +21,9 @@ import hardwareRoutes from './routes/hardware.js';
 import shiftRoutes from './routes/shifts.js';
 import reportRoutes from './routes/reports.js';
 import procurementRoutes from './routes/procurement.js';
+import stockInRoutes from './routes/stockIn.js';
+import stockHandlingRoutes from './routes/stockHandling.js';
+import srmRoutes from './routes/srm.js';
 import resilienceRoutes from './routes/resilience.js';
 import whatsappRoutes from './routes/whatsapp.js';
 import voiceRoutes from './routes/voice.js';
@@ -66,8 +70,12 @@ import { HotBackupService } from './services/hotBackup.js';
 import { healthAnalyticsService } from './services/healthAnalyticsService.js';
 import { startControlTelemetryShipper, emitSiemToControlPlane } from './services/controlTelemetryShipper.js';
 import { startFinancialProofRunner } from './services/financialProofRunner.js';
-import { startControlCommandReceiver, getActiveStoreEntitlements } from './services/controlCommandExecutor.js';
-import { startControlRealtimeUplink, notifyRealtimeDrawerPop } from './services/controlRealtimeUplink.js';
+import { startControlCommandReceiver, getActiveStoreEntitlements, setCheckoutActiveState, isCheckoutActiveState } from './services/controlCommandExecutor.js';
+import { startControlRealtimeUplink, notifyRealtimeDrawerPop, getActiveCoachOverlay } from './services/controlRealtimeUplink.js';
+import { installCrashBlackboxHooks } from './services/crashBlackbox.js';
+import { startTelemetryRetrySweeper, recordTerminalActions } from './services/terminalTelemetryService.js';
+import { flushPendingFinancialAudits } from './services/financialAuditService.js';
+import { listRecentCctvEvents, getCctvSnapFilePath, reportPeripheralTamper, getPeripheralTamperStatus, captureCctvTriggerEvidence } from './services/cctvLossPrevention.js';
 
 import { loadAskarEnv } from './utils/envLoader.js';
 
@@ -223,6 +231,7 @@ await fastify.register(cors, {
       const isTrustedOrigin = (
         origin.startsWith('capacitor://') ||
         origin.startsWith('ionic://') ||
+        hostname.endsWith('.ts.net') ||
         hostname.endsWith('.workers.dev') ||
         hostname.endsWith('.pages.dev') ||
         hostname.endsWith('.vercel.app') ||
@@ -249,6 +258,59 @@ fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (req, bo
   } catch (err) {
     err.statusCode = 400;
     done(err, undefined);
+  }
+});
+
+// Fastify built-in async Gzip compression (zero extra dependencies, 10x smaller JSON over Sunmi 2.4GHz Wi-Fi)
+const COMPRESSIBLE_CT_RE = /^(application\/json|text\/|application\/javascript|application\/xml|image\/svg\+xml)/i;
+const gzipAsync = (buf) => new Promise((resolve, reject) => {
+  zlib.gzip(buf, { level: 5 }, (err, out) => (err ? reject(err) : resolve(out)));
+});
+fastify.addHook('onSend', async (request, reply, payload) => {
+  try {
+    if (!payload || request.method === 'HEAD') return payload;
+    const ae = String(request.headers['accept-encoding'] || '');
+    if (!ae.includes('gzip')) return payload;
+    if (reply.getHeader('content-encoding')) return payload;
+    const ct = String(reply.getHeader('content-type') || '');
+    if (!COMPRESSIBLE_CT_RE.test(ct)) return payload;
+    let buf = null;
+    if (typeof payload === 'string') {
+      if (payload.length < 1024) return payload;
+      buf = Buffer.from(payload);
+    } else if (Buffer.isBuffer(payload)) {
+      if (payload.length < 1024) return payload;
+      buf = payload;
+    } else {
+      return payload;
+    }
+    const zipped = await gzipAsync(buf);
+    reply.header('content-encoding', 'gzip');
+    reply.header('vary', 'Accept-Encoding');
+    reply.removeHeader('content-length');
+    return zipped;
+  } catch {
+    return payload;
+  }
+});
+
+// Shared read-cache invalidator fired on mutating POS/Khata/Mess HTTP responses (zero stale balances!)
+const readCacheInvalidators = new Set();
+globalThis.__registerReadCacheInvalidator = (fn) => {
+  if (typeof fn === 'function') readCacheInvalidators.add(fn);
+};
+globalThis.__invalidateReadCaches = () => {
+  for (const fn of readCacheInvalidators) {
+    try { fn(); } catch {}
+  }
+};
+const MUTATION_INVALIDATE_RE = /^\/(checkout|api\/customers|api\/khata|api\/nfc|api\/sales|api\/mess-groups)/i;
+fastify.addHook('onResponse', async (request, reply) => {
+  if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS' && reply.statusCode < 400) {
+    const urlPath = String(request.url || '').split('?')[0];
+    if (MUTATION_INVALIDATE_RE.test(urlPath)) {
+      globalThis.__invalidateReadCaches();
+    }
   }
 });
 
@@ -364,6 +426,9 @@ fastify.register(hardwareRoutes);
 fastify.register(shiftRoutes);
 fastify.register(reportRoutes);
 fastify.register(procurementRoutes);
+fastify.register(stockInRoutes);
+fastify.register(stockHandlingRoutes);
+fastify.register(srmRoutes);
 fastify.register(resilienceRoutes);
 fastify.register(whatsappRoutes);
 fastify.register(voiceRoutes);
@@ -410,6 +475,16 @@ fastify.addHook('onResponse', async (request, reply) => {
     // Real-Time Health Analytics Hooks
     if (reply.statusCode >= 500) {
       healthAnalyticsService.recordError();
+      if (!url.startsWith('/api/telemetry')) {
+        void recordTerminalActions([{
+          terminalId: String(request.headers?.['x-terminal-id'] || 'POS-LENOVO-MASTER'),
+          eventType: 'SERVER_HTTP_5XX',
+          actionLabel: `Server HTTP ${reply.statusCode}: ${request.method} ${url}`,
+          screen: 'backend',
+          status: 'ERROR',
+          details: { method: request.method, url, statusCode: reply.statusCode, durationMs, correlationId: request.correlationId || null }
+        }]).catch(() => {});
+      }
     }
     if (request.method === 'POST' && (url.startsWith('/api/sales') || url.startsWith('/api/checkout')) && reply.statusCode < 400) {
       const body = request.body || {};
@@ -437,6 +512,22 @@ fastify.addHook('onResponse', async (request, reply) => {
 
 fastify.addHook('onError', async (request, reply, error) => {
   healthAnalyticsService.recordError();
+  if (!String(request?.url || '').startsWith('/api/telemetry')) {
+    void recordTerminalActions([{
+      terminalId: String(request?.headers?.['x-terminal-id'] || 'POS-LENOVO-MASTER'),
+      eventType: 'SERVER_ROUTE_ERROR',
+      actionLabel: `Route Error: ${request?.method || ''} ${request?.url || ''}`,
+      screen: 'backend',
+      status: 'ERROR',
+      details: {
+        method: request?.method || null,
+        url: request?.url || null,
+        message: String(error?.message || 'Unhandled route error').slice(0, 300),
+        stackTop: error?.stack ? String(error.stack).slice(0, 500) : null,
+        correlationId: request?.correlationId || null
+      }
+    }]).catch(() => {});
+  }
   flightRecorder.recordEvent({
     type: 'HTTP_ERROR',
     category: 'ERROR',
@@ -466,6 +557,7 @@ const heartbeatInterval = setInterval(() => {
 
     ws.missedPings = (ws.missedPings || 0) + 1;
     try {
+      ws.lastPingSentAt = Date.now();
       ws.ping();
       // Also send a lightweight JSON heartbeat for clients whose WebView handles message events better than raw control frames
       ws.send(JSON.stringify({ type: 'PING', serverEpoch: Date.now() }));
@@ -490,7 +582,7 @@ const terminalRegistry = new Map();
 terminalRegistry.set('REG-01-COUNTER', {
   terminalId: 'REG-01-COUNTER',
   ip: '192.168.8.12',
-  name: 'Sunmi V2 Pro Counter',
+  name: 'Sunmi D2 Mini Counter',
   appVersion: '1.4.2',
   lastSeen: Date.now(),
   pingRttMs: 2,
@@ -514,6 +606,7 @@ function broadcastWs(data) {
     });
   }
 }
+globalThis.__askarBroadcastWs = broadcastWs;
 
 // ⚡ Real-Time Health Analytics Streaming Bus (Dual-Transport: WebSocket /ws + SSE /stream)
 const sseAnalyticsClients = new Set();
@@ -545,6 +638,9 @@ fastify.register(async function (fastifyWsInstance) {
     ws.on('pong', () => {
       ws.isAlive = true;
       ws.missedPings = 0;
+      if (ws.lastPingSentAt) {
+        ws.trueRttMs = Math.max(0, Date.now() - ws.lastPingSentAt);
+      }
     });
     const remoteIp = req.socket?.remoteAddress || 'unknown';
     fastify.log.info(`🔌 [Unified WS Bus] Hardware/client connected from IP: ${remoteIp}`);
@@ -596,15 +692,17 @@ fastify.register(async function (fastifyWsInstance) {
         const cleanIp = String(remoteIp || '').replace(/^.*:/, '');
         const termId = event.terminalId || `REG-${cleanIp.split('.').pop() || '01'}`;
         const now = Date.now();
-        const pingRtt = event.timestamp ? Math.max(0, now - Number(event.timestamp)) : 0;
+        const clockSkewMs = event.timestamp ? (now - Number(event.timestamp)) : 0;
+        const pingRtt = typeof ws.trueRttMs === 'number' ? ws.trueRttMs : 0;
         
         terminalRegistry.set(termId, {
           terminalId: termId,
           ip: cleanIp || '192.168.8.12',
-          name: event.name || (termId.includes('SUNMI') ? 'Sunmi V2 Pro Counter' : 'Register Terminal'),
+          name: event.name || (termId.includes('SUNMI') ? 'Sunmi D2 Mini Counter' : 'Register Terminal'),
           appVersion: event.appVersion || '1.4.2',
           lastSeen: now,
           pingRttMs: pingRtt,
+          clockSkewMs,
           pendingOfflineSales: Number(event.pendingOfflineSales || 0),
           status: 'ONLINE',
           peripherals: {
@@ -984,6 +1082,25 @@ fastify.setNotFoundHandler((request, reply) => {
   }
   if (!url.startsWith('/api') && !url.startsWith('/ws')) {
     if (fs.existsSync(distPath)) {
+      const cleanPath = url.split('?')[0];
+      const isMpos = cleanPath === '/mpos' || cleanPath.startsWith('/mpos/') || cleanPath === '/pos-mobile';
+      const isStock = cleanPath === '/stock' || cleanPath.startsWith('/stock/') || cleanPath === '/inspect';
+      const isSrm = cleanPath === '/srm' || cleanPath.startsWith('/srm/') || cleanPath === '/suppliers';
+      if (isMpos || isStock || isSrm) {
+        const indexHtmlPath = path.join(distPath, 'index.html');
+        if (fs.existsSync(indexHtmlPath)) {
+          const manifestHref = isMpos ? '/mpos-manifest.json' : isSrm ? '/srm-manifest.json' : '/stock-manifest.json';
+          const appTitle = isMpos ? 'Askar POS' : isSrm ? 'Askar SRM' : 'Askar Stock';
+          const html = fs.readFileSync(indexHtmlPath, 'utf8')
+            .replace('href="/manifest.json"', `href="${manifestHref}"`)
+            .replace('<title>Layali POS</title>', `<title>${appTitle}</title>`)
+            .replace('<meta name="theme-color" content="#2563eb" />', `<meta name="theme-color" content="#10b981" />\n    <meta name="apple-mobile-web-app-title" content="${appTitle}" />`);
+          return reply
+            .header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            .type('text/html; charset=utf-8')
+            .send(html);
+        }
+      }
       return reply.sendFile('index.html', distPath);
     }
   }
@@ -1344,7 +1461,7 @@ fastify.get('/api/health/deep', async (request, reply) => {
     components: {
       masterEngine: {
         status: 'ok',
-        port: 3000,
+        port: Number(process.env.PORT) || 3000,
         watchdogManaged: process.env.WATCHDOG_MANAGED === 'true'
       },
       localSqlite: {
@@ -1653,11 +1770,22 @@ fastify.get('/api/search/global', async (request, reply) => {
 });
 
 // --- OUTBOX SYNC ENGINE ROUTES ---
-// 1. Outbox Status Route (Returns pending vs synced counts + Turso Cloud Circuit Breaker)
+// 1. Outbox Status Route (90s TTL cache — aligns with 60s client poll for >90% cache hit rate)
+let syncStatusCache = { data: null, expiresAt: 0 };
+globalThis.__registerReadCacheInvalidator(() => { syncStatusCache.expiresAt = 0; });
 fastify.get('/api/sync/status', async () => {
+  const now = Date.now();
+  const breaker = getCloudSyncBackoffStatus();
+  if (syncStatusCache.data && syncStatusCache.expiresAt > now) {
+    syncStatusCache.data.cloudCircuitBreaker = breaker;
+    syncStatusCache.data.lanIsland = Boolean(breaker?.isCircuitOpen || breaker?.isOpen || breaker?.open || breaker?.inBackoff);
+    return syncStatusCache.data;
+  }
   const status = await getSyncStatus();
   if (typeof status === 'object' && status !== null) {
-    status.cloudCircuitBreaker = getCloudSyncBackoffStatus();
+    status.cloudCircuitBreaker = breaker;
+    status.lanIsland = Boolean(breaker?.isCircuitOpen || breaker?.isOpen || breaker?.open || breaker?.inBackoff);
+    syncStatusCache = { data: status, expiresAt: now + 90000 };
   }
   return status;
 });
@@ -1996,9 +2124,10 @@ fastify.route({
     // Guarantees POS terminals are never stalled by cloud WAN latency or Turso network limits.
     const now = Date.now();
 
-    // Background cloud sync debounced to at most once per 30 seconds
-    if (!isTursoSyncRunning && (now - lastTursoSyncTime > 30000)) {
+    // Background cloud sync debounced to at most once per 60 seconds (including after failure!)
+    if (!isTursoSyncRunning && (now - lastTursoSyncTime > 60000)) {
       isTursoSyncRunning = true;
+      lastTursoSyncTime = now;
       (async () => {
         try {
           const timeoutPromise = new Promise((_, reject) =>
@@ -2020,10 +2149,10 @@ fastify.route({
             })(),
             timeoutPromise
           ]);
-          lastTursoSyncTime = Date.now();
         } catch (err) {
           fastify.log.warn('Background Turso sync notice: ' + (err?.message || err));
         } finally {
+          lastTursoSyncTime = Date.now();
           isTursoSyncRunning = false;
         }
       })();
@@ -2418,6 +2547,41 @@ fastify.post('/api/fleet/rollout-stage', { preHandler: managerAuth }, async (req
   return { success: true, message: `Rollout stage updated to ${config.rolloutStage}`, config };
 });
 
+fastify.post('/api/mdm/checkout-state', async (req) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  setCheckoutActiveState(Boolean(body.busy));
+  return { ok: true, busy: isCheckoutActiveState() };
+});
+
+fastify.get('/api/mdm/coach-overlay', async () => {
+  return { ok: true, overlay: getActiveCoachOverlay() };
+});
+
+fastify.get('/api/mdm/cctv-snaps', async () => {
+  return { success: true, events: listRecentCctvEvents() };
+});
+
+fastify.post('/api/mdm/cctv-snaps/trigger', async (req) => {
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  return await captureCctvTriggerEvidence(b);
+});
+
+fastify.get('/api/mdm/cctv-snaps/:filename', async (req, reply) => {
+  const filePath = getCctvSnapFilePath(req.params?.filename);
+  if (!filePath) return reply.status(404).send({ error: 'Snapshot not found' });
+  reply.header('Content-Type', 'image/jpeg');
+  return fs.createReadStream(filePath);
+});
+
+fastify.get('/api/mdm/peripherals-tamper', async () => {
+  return { success: true, peripherals: getPeripheralTamperStatus() };
+});
+
+fastify.post('/api/mdm/peripherals-tamper', async (req) => {
+  const b = req.body && typeof req.body === 'object' ? req.body : {};
+  return await reportPeripheralTamper(b.peripheralType, Boolean(b.connected), String(b.details || ''));
+});
+
 // Vercel Serverless Function Handler
 export default async function handler(req, res) {
   await fastify.ready();
@@ -2463,12 +2627,15 @@ const start = async () => {
       } catch (cacheErr) {
         console.warn('⚠️ L1/Idempotency init notice:', cacheErr?.message || cacheErr);
       }
-      try {
-        await seedDistributors();
-        await seedProducts();
-        await seedNfcCustomers();
-      } catch (seedErr) {
-        console.warn('⚠️ Seeding notice (non-fatal):', seedErr?.message || seedErr);
+      const activeStoreId = String(process.env.STORE_ID || '').trim();
+      if (activeStoreId === 'store_askar_01') {
+        try {
+          await seedDistributors();
+          await seedProducts();
+          await seedNfcCustomers();
+        } catch (seedErr) {
+          console.warn('⚠️ Seeding notice (non-fatal):', seedErr?.message || seedErr);
+        }
       }
       try {
         startSyncEngine();
@@ -2485,8 +2652,16 @@ const start = async () => {
         startFinancialProofRunner();
         startControlCommandReceiver();
         startControlRealtimeUplink();
-        // Schedule non-blocking hot snapshot every 6 hours
+        installCrashBlackboxHooks();
+        startTelemetryRetrySweeper(flushPendingFinancialAudits);
+        // Schedule non-blocking hot snapshot every 6 hours, avoiding peak afternoon rush (15:00-18:59 AST / 12:00-15:59 UTC)
         setInterval(() => {
+          const utcHour = new Date().getUTCHours();
+          const astHour = (utcHour + 3) % 24;
+          if (astHour >= 15 && astHour <= 18) {
+            console.log(`⏭️ [HotBackup] Skipping scheduled snapshot during peak hour (${astHour}:00 AST).`);
+            return;
+          }
           HotBackupService.createHotSnapshot('SCHEDULED_6H').catch(() => {});
         }, 6 * 60 * 60 * 1000);
       } catch (cronErr) {

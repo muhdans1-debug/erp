@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { DEFAULT_EDGE_API_URL, DEFAULT_STORE_ID, getActiveStoreId, hasExplicitStoreBinding } from '../utils/apiConfig';
 
 export interface StoreBrandProfile {
   displayName?: string;
@@ -90,6 +91,14 @@ function loadCached() {
         return parsed;
       }
     }
+    if (!hasExplicitStoreBinding()) {
+      return {
+        storeId: '',
+        planTier: 'PLAN1_STARTER',
+        brandProfile: null,
+        flags: DEFAULT_PLAN1_FLAGS
+      };
+    }
     const storedId = localStorage.getItem('askar_pos_store_id');
     const storedTier = localStorage.getItem('askar_pos_store_tier');
     if ((storedId && storedId !== 'store_askar_01') || storedTier === 'PLAN1_STARTER') {
@@ -122,25 +131,39 @@ export function useTierEntitlements(apiBase = ''): TierEntitlementsState {
   const [loading, setLoading] = useState(false);
 
   const refresh = useCallback(async () => {
+    const activeBoundStore = getActiveStoreId();
+    if (!activeBoundStore) {
+      setStoreId('');
+      setPlanTier('PLAN1_STARTER');
+      setFlags(DEFAULT_PLAN1_FLAGS);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    const cleanBase = String(apiBase || '').replace(/\/$/, '');
+    const isCustomBoundStore = Boolean(activeBoundStore && activeBoundStore !== DEFAULT_STORE_ID);
+    const rawBase = String(apiBase || '').trim().replace(/\/$/, '');
+    const cleanBase = rawBase || (isCustomBoundStore ? DEFAULT_EDGE_API_URL : '');
     const candidates = [
-      `${cleanBase}/api/system/entitlements`,
-      `${cleanBase}/api/store/config`
+      `${cleanBase}/api/system/entitlements?fresh=1`,
+      `${cleanBase}/api/store/config?fresh=1`
     ];
     let allNotFound = true;
     for (const url of candidates) {
       try {
-        const res = await fetch(url, { cache: 'no-store' });
+        const res = await fetch(url, {
+          cache: 'no-store',
+          ...(isCustomBoundStore ? { headers: { 'x-store-id': activeBoundStore } } : {})
+        });
         if (res.status !== 404) allNotFound = false;
         if (!res.ok) continue;
         const data = await res.json();
         const resolvedFlags = data?.flags || data?.featureFlags;
         if (data?.success && resolvedFlags && typeof resolvedFlags === 'object' && Object.keys(resolvedFlags).length > 0) {
-          const nextTier = String(data?.planTier || 'PLAN3_AUTOPILOT');
-          const nextStore = String(data?.storeId || 'store_askar_01');
+          const nextTier = String(data?.planTier || (isCustomBoundStore ? 'PLAN1_STARTER' : 'PLAN3_AUTOPILOT'));
+          const nextStore = String(data?.storeId || activeBoundStore || DEFAULT_STORE_ID);
           const nextBrand: StoreBrandProfile | null = data?.brandProfile || null;
-          const mergedFlags = { ...DEFAULT_PLAN3_FLAGS, ...resolvedFlags };
+          const fallbackDefaults = nextTier === 'PLAN1_STARTER' ? DEFAULT_PLAN1_FLAGS : DEFAULT_PLAN3_FLAGS;
+          const mergedFlags = { ...fallbackDefaults, ...resolvedFlags };
           setStoreId(nextStore);
           setPlanTier(nextTier);
           setBrandProfile(nextBrand);
@@ -182,8 +205,8 @@ export function useTierEntitlements(apiBase = ''): TierEntitlementsState {
       }
     }
     // Pre-tier Store #1 Lenovo server (192.168.8.45:3000) returns 404 on entitlement endpoints:
-    // ensure no stale Starter cache ever overrides an untouched Plan 3 server.
-    if (allNotFound) {
+    // ensure no stale Starter cache ever overrides an untouched Plan 3 server — EXCEPT when explicitly bound to a non-Flagship store.
+    if (allNotFound && !isCustomBoundStore) {
       setStoreId('store_askar_01');
       setPlanTier('PLAN3_AUTOPILOT');
       setFlags(DEFAULT_PLAN3_FLAGS);
@@ -194,6 +217,30 @@ export function useTierEntitlements(apiBase = ''): TierEntitlementsState {
 
   useEffect(() => {
     refresh();
+    let lastAutoSyncAt = Date.now();
+    const syncIfStale = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoSyncAt < 5 * 60_000) return;
+      lastAutoSyncAt = now;
+      refresh();
+    };
+    const intervalId = setInterval(syncIfStale, 30 * 60_000);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', syncIfStale);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', syncIfStale);
+    }
+    return () => {
+      clearInterval(intervalId);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', syncIfStale);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', syncIfStale);
+      }
+    };
   }, [refresh]);
 
   const hasEntitlement = useCallback(

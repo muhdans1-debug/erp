@@ -74,6 +74,15 @@ export const OwnerPriceDesk: React.FC<OwnerPriceDeskProps> = ({
   const [lastSaved, setLastSaved] = useState<any | null>(null);
   const [sessionPriced, setSessionPriced] = useState(0);
 
+  // Smart Cost Engine sheet state
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [smartLoading, setSmartLoading] = useState(false);
+  const [smartApplying, setSmartApplying] = useState(false);
+  const [smartRows, setSmartRows] = useState<any[]>([]);
+  const [smartSummary, setSmartSummary] = useState<any>(null);
+  const [smartSelected, setSmartSelected] = useState<Set<string>>(() => new Set());
+  const [smartApplyCats, setSmartApplyCats] = useState(true);
+
   // Standalone PIN prompt
   const [pinModal, setPinModal] = useState(false);
   const [pinDraft, setPinDraft] = useState('');
@@ -293,6 +302,72 @@ export const OwnerPriceDesk: React.FC<OwnerPriceDeskProps> = ({
     });
   };
 
+  const runSmartSuggest = async (retryPin?: string) => {
+    const pin = retryPin || getManagerPin();
+    if (!pin) {
+      runWithPin((p) => void runSmartSuggest(p));
+      return;
+    }
+    setSmartOpen(true);
+    setSmartLoading(true);
+    try {
+      const r = await fetch(`${base}/api/products/suggest-costs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({ useAi: true, maxAi: 60 })
+      });
+      if (r.status === 401 || r.status === 403) {
+        setSmartLoading(false);
+        runWithPin((p) => void runSmartSuggest(p));
+        return;
+      }
+      const d = await r.json();
+      if (!r.ok || !d?.success) throw new Error(d?.error || 'Smart suggest failed');
+      const list = Array.isArray(d.suggestions) ? d.suggestions : [];
+      setSmartRows(list);
+      setSmartSummary({ ...(d.summary || {}), aiEnabled: d.aiEnabled, aiUsed: d.aiUsed, globalMedian: d.globalMedian });
+      setSmartSelected(new Set(list.map((x: any) => String(x.id))));
+    } catch (e: any) {
+      notify(e?.message || 'Smart cost suggestion failed', 'error');
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const applySmartCosts = async (retryPin?: string) => {
+    const pin = retryPin || getManagerPin();
+    if (!pin) {
+      runWithPin((p) => void applySmartCosts(p));
+      return;
+    }
+    const chosen = smartRows.filter((x) => smartSelected.has(String(x.id)));
+    if (chosen.length === 0) return;
+    setSmartApplying(true);
+    try {
+      const r = await fetch(`${base}/api/products/apply-suggested-costs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-manager-pin': pin },
+        body: JSON.stringify({ items: chosen, applyCategories: smartApplyCats })
+      });
+      if (r.status === 401 || r.status === 403) {
+        setSmartApplying(false);
+        runWithPin((p) => void applySmartCosts(p));
+        return;
+      }
+      const d = await r.json();
+      if (!r.ok || !d?.success) throw new Error(d?.error || 'Apply failed');
+      notify(`Saved cost for ${d.appliedCount} items (real bills verified, estimates flagged)`, 'success');
+      setSmartOpen(false);
+      setSmartRows([]);
+      setSmartSelected(new Set());
+      void loadQueue();
+    } catch (e: any) {
+      notify(e?.message || 'Failed to apply costs', 'error');
+    } finally {
+      setSmartApplying(false);
+    }
+  };
+
   const costNum = Number(costStr || 0);
   const sellNum = Number(sellStr || 0);
   const marginPct = sellNum > 0 && costNum > 0 ? Math.round(((sellNum - costNum) / sellNum) * 100) : null;
@@ -315,6 +390,16 @@ export const OwnerPriceDesk: React.FC<OwnerPriceDeskProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {Number(counts.missingCost || 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => void runSmartSuggest()}
+              className="px-2 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/50 text-violet-200 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+              title="AI + Bill + Store smart cost fill"
+            >
+              <Sparkles size={12} /> Smart Cost
+            </button>
+          )}
           {lastSaved && (
             <button type="button" onClick={handleUndo} className="p-1.5 rounded-lg bg-[#1a1719] border border-[#2b272a] text-amber-300 cursor-pointer" title="Undo last">
               <Undo2 size={14} />
@@ -413,6 +498,11 @@ export const OwnerPriceDesk: React.FC<OwnerPriceDeskProps> = ({
                     )}
                     {current.shelfZone && (
                       <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/35 text-sky-200 text-[8.5px] font-black">{current.shelfZone}</span>
+                    )}
+                    {Number(current.rev30d || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[8.5px] font-black">
+                        30d: BD {Number(current.rev30d).toFixed(3)}
+                      </span>
                     )}
                   </div>
                   <div className="text-sm font-black leading-snug text-white">{current.name}</div>
@@ -603,6 +693,139 @@ export const OwnerPriceDesk: React.FC<OwnerPriceDeskProps> = ({
           </>
         )}
       </div>
+
+      {/* SMART COST PREVIEW SHEET */}
+      {smartOpen && (
+        <div className="fixed inset-0 z-[85] bg-black/85 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-[#121012] border border-[#2b272a] rounded-t-2xl sm:rounded-2xl w-full max-w-lg max-h-[88dvh] flex flex-col">
+            <div className="px-4 py-3 border-b border-[#2b272a] flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0">
+                <div className="text-sm font-black flex items-center gap-1.5 text-violet-200">
+                  <Sparkles size={15} /> Smart Cost Engine
+                </div>
+                <div className="text-[10px] text-[#adb5bd] mt-0.5">
+                  Bill history → Store siblings → Gemini AI → Category median
+                </div>
+              </div>
+              <button type="button" onClick={() => setSmartOpen(false)} className="p-1.5 rounded-lg bg-[#1a1719] border border-[#2b272a] cursor-pointer">
+                <X size={14} />
+              </button>
+            </div>
+
+            {smartSummary && !smartLoading && (
+              <div className="px-4 py-2 border-b border-[#221f21] bg-[#0e0c0d] flex flex-wrap items-center gap-1.5 text-[9.5px] font-black shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">BILL {smartSummary.bill || 0}</span>
+                <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/40">STORE {smartSummary.store || 0}</span>
+                <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/40">AI {smartSummary.ai || 0}</span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">CAT {smartSummary.cat || 0}</span>
+                <label className="ml-auto flex items-center gap-1 text-[#ced4da] font-bold cursor-pointer">
+                  <input type="checkbox" checked={smartApplyCats} onChange={(e) => setSmartApplyCats(e.target.checked)} />
+                  Fix Category
+                </label>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5">
+              {smartLoading ? (
+                <div className="py-12 text-center space-y-2 text-xs text-[#adb5bd]">
+                  <RefreshCw size={22} className="animate-spin mx-auto text-violet-300" />
+                  <div>Analyzing bills, store siblings &amp; Bahrain wholesale benchmarks...</div>
+                </div>
+              ) : smartRows.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#adb5bd]">No missing-cost items found.</div>
+              ) : (
+                smartRows.map((row: any) => {
+                  const sid = String(row.id);
+                  const checked = smartSelected.has(sid);
+                  const badgeCls =
+                    row.source === 'BILL'
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : row.source === 'STORE'
+                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        : row.source === 'AI'
+                          ? 'bg-violet-500/20 text-violet-300 border-violet-500/40'
+                          : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+                  return (
+                    <button
+                      key={sid}
+                      type="button"
+                      onClick={() =>
+                        setSmartSelected((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(sid)) next.delete(sid);
+                          else next.add(sid);
+                          return next;
+                        })
+                      }
+                      className={`w-full text-left rounded-xl border px-2.5 py-2 flex items-start gap-2 cursor-pointer ${
+                        checked ? 'bg-[#1a1719] border-violet-500/45' : 'bg-[#0b090a] border-[#221f21] opacity-60'
+                      }`}
+                    >
+                      <input type="checkbox" readOnly checked={checked} className="mt-1 shrink-0 accent-violet-500" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className={`px-1.5 py-0.5 rounded border text-[8.5px] font-black ${badgeCls}`}>{row.source}</span>
+                          <span className="text-[11px] font-black text-white truncate">{row.name}</span>
+                        </div>
+                        <div className="text-[9.5px] text-[#adb5bd] mt-0.5 truncate">
+                          {row.reason}
+                          {row.inferredCategory && row.inferredCategory !== row.category ? ` · → ${row.inferredCategory}` : ''}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 font-mono">
+                        <div className="text-[9.5px] text-[#adb5bd]">Sell {Number(row.sellBhd || 0).toFixed(3)}</div>
+                        <div className="text-[11px] font-black text-emerald-300">Cost {Number(row.costBhd || 0).toFixed(3)}</div>
+                        <div className="text-[9px] text-amber-300">{row.marginPct}% mgn</div>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {!smartLoading && smartRows.length > 0 && (
+              <div className="p-3 border-t border-[#2b272a] bg-[#0e0c0d] space-y-2 shrink-0">
+                <div className="flex gap-1.5 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setSmartSelected(new Set(smartRows.map((x: any) => String(x.id))))}
+                    className="px-2.5 py-1 rounded-lg bg-[#1a1719] border border-[#2b272a] cursor-pointer"
+                  >
+                    Select All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartSelected(new Set(smartRows.filter((x: any) => x.source === 'BILL' || x.source === 'STORE' || x.source === 'AI').map((x: any) => String(x.id))))}
+                    className="px-2.5 py-1 rounded-lg bg-[#1a1719] border border-[#2b272a] text-sky-300 cursor-pointer"
+                  >
+                    Bill + Store + AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartSelected(new Set())}
+                    className="px-2.5 py-1 rounded-lg bg-[#1a1719] border border-[#2b272a] text-[#adb5bd] cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  {Number(smartSummary?.aiRemaining || 0) > 0 && (
+                    <span className="ml-auto self-center text-[9.5px] text-amber-300">
+                      +{smartSummary.aiRemaining} more for AI next run
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={smartApplying || smartSelected.size === 0}
+                  onClick={() => void applySmartCosts()}
+                  className="w-full py-2.5 rounded-xl bg-violet-500 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  {smartApplying ? 'Saving Costs...' : `Apply ${smartSelected.size} Costs (Keep Selling Prices)`}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* STANDALONE PIN MODAL */}
       {pinModal && (

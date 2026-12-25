@@ -1697,7 +1697,8 @@ export async function pullCloudDeltas() {
               sql: `INSERT INTO SaleItem (
                 id, tenantId, saleId, productId, quantity, priceAtSale, costAtSale,
                 vatRateAtSale, vatAmount, total_price
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO NOTHING`,
               args: [
                 item.id,
                 item.tenantId || cs.tenantId || 'tenant_askar_01',

@@ -19,8 +19,27 @@ function resolveClientTerminalId(): string {
 
 const TELEMETRY_QUEUE_KEY = 'askar_terminal_telemetry_queue_v1';
 const SESSION_ID_KEY = 'askar_terminal_session_id_v1';
-const MAX_LOCAL_QUEUE = 500;
+const MAX_LOCAL_QUEUE = 2500;
 const BATCH_SIZE = 25;
+
+let activeTraceId: string | null = null;
+let activeTraceExpiresAt = 0;
+
+export function startTerminalTrace(prefix = 'trc'): string {
+  const id = `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  activeTraceId = id;
+  activeTraceExpiresAt = Date.now() + 3 * 60_000;
+  return id;
+}
+
+export function getActiveTerminalTraceId(): string | null {
+  if (!activeTraceId) return null;
+  if (Date.now() > activeTraceExpiresAt) {
+    activeTraceId = null;
+    return null;
+  }
+  return activeTraceId;
+}
 
 export type TerminalEventStatus = 'INFO' | 'SUCCESS' | 'BLOCKED' | 'WARN' | 'ERROR';
 
@@ -35,6 +54,7 @@ export interface TerminalActionEventInput {
   invoiceNo?: string | null;
   amount?: number | null;
   status?: TerminalEventStatus;
+  traceId?: string | null;
   details?: Record<string, any> | null;
 }
 
@@ -44,6 +64,7 @@ export interface QueuedTerminalActionEvent extends TerminalActionEventInput {
   sessionId: string;
   appVersion: string;
   clientTs: string;
+  traceId?: string | null;
   detailsJson?: string | null;
 }
 
@@ -102,8 +123,30 @@ function loadQueue(): QueuedTerminalActionEvent[] {
   return inMemoryQueue;
 }
 
+function isCriticalEventType(ev: QueuedTerminalActionEvent): boolean {
+  const t = String(ev?.eventType || '');
+  return (
+    t !== 'UI_CLICK' &&
+    t !== 'UI_HOTKEY'
+  );
+}
+
 function saveQueue(next: QueuedTerminalActionEvent[]): void {
-  const capped = next.length > MAX_LOCAL_QUEUE ? next.slice(next.length - MAX_LOCAL_QUEUE) : next;
+  let capped = next;
+  if (next.length > MAX_LOCAL_QUEUE) {
+    // Drop oldest non-critical UI clicks first so zero financial/NFC/error events are lost offline
+    const excess = next.length - MAX_LOCAL_QUEUE;
+    let dropped = 0;
+    const filtered: QueuedTerminalActionEvent[] = [];
+    for (const item of next) {
+      if (dropped < excess && !isCriticalEventType(item)) {
+        dropped++;
+        continue;
+      }
+      filtered.push(item);
+    }
+    capped = filtered.length > MAX_LOCAL_QUEUE ? filtered.slice(filtered.length - MAX_LOCAL_QUEUE) : filtered;
+  }
   inMemoryQueue = capped;
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
   try {
@@ -180,6 +223,10 @@ export async function flushTerminalTelemetry(forceAll = false): Promise<number> 
       shipped += batch.length;
     }
 
+    if (!forceAll && loadQueue().length > 0 && typeof window !== 'undefined') {
+      scheduleTelemetryFlush(750);
+    }
+
     return shipped;
   } finally {
     isFlushing = false;
@@ -210,6 +257,12 @@ export function logTerminalAction(input: TerminalActionEventInput): QueuedTermin
       input.status === 'ERROR' ||
       input.status === 'BLOCKED';
 
+    const traceId = input.traceId || (isCritical ? getActiveTerminalTraceId() : null);
+    const mergedDetails =
+      traceId && (!input.details || !input.details.traceId)
+        ? { ...(input.details || {}), traceId }
+        : input.details || null;
+
     const record: QueuedTerminalActionEvent = {
       ...input,
       id: makeEventId(),
@@ -217,8 +270,9 @@ export function logTerminalAction(input: TerminalActionEventInput): QueuedTermin
       sessionId: getSessionId(),
       appVersion: getAppVersion(),
       status: input.status || 'INFO',
+      traceId,
       clientTs: getRegionalIsoString(),
-      detailsJson: input.details ? JSON.stringify(input.details).slice(0, 4000) : null
+      detailsJson: mergedDetails ? JSON.stringify(mergedDetails).slice(0, 4000) : null
     };
 
     const next = [...loadQueue(), record];
@@ -311,21 +365,46 @@ export function installGlobalClickAndHotkeyAudit(getContext: () => GlobalAuditCo
     void flushTerminalTelemetry(true);
   };
 
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'visible' && getPendingTelemetryCount() > 0) {
+      void flushTerminalTelemetry(true);
+    }
+  };
+
+  const onPageHide = () => {
+    try {
+      const pending = loadQueue();
+      if (pending.length === 0 || typeof navigator?.sendBeacon !== 'function') return;
+      const candidates = getResilientApiCandidates();
+      const base = candidates?.[0];
+      if (!base) return;
+      const batch = pending.slice(0, BATCH_SIZE);
+      navigator.sendBeacon(
+        `${base}/api/telemetry/actions`,
+        new Blob([JSON.stringify({ events: batch })], { type: 'application/json' })
+      );
+    } catch {}
+  };
+
   document.addEventListener('click', onClick, { capture: true, passive: true });
   window.addEventListener('keydown', onKeyDown, { capture: true, passive: true });
   window.addEventListener('online', onOnline);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  window.addEventListener('pagehide', onPageHide);
 
   const periodicInterval = setInterval(() => {
     if (getPendingTelemetryCount() > 0) {
       void flushTerminalTelemetry(false);
     }
-  }, 15000);
+  }, 180000);
 
   return () => {
     listenersInstalled = false;
     document.removeEventListener('click', onClick, { capture: true });
     window.removeEventListener('keydown', onKeyDown, { capture: true });
     window.removeEventListener('online', onOnline);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('pagehide', onPageHide);
     clearInterval(periodicInterval);
   };
 }
